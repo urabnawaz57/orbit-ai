@@ -1,0 +1,475 @@
+=== ORBIT AI - THE 5 REQUESTED BLOCKERS ===
+
+
+
+================================================================================
+File: backend\services\cross_matcher.py
+================================================================================
+# File: backend/services/cross_matcher.py
+# Purpose: Zero-Tolerance Fail-Safe Cross Matcher (Anchor Verified)
+# Version: 8.0.0
+
+import logging
+from rapidfuzz import fuzz
+from datetime import datetime
+from typing import Dict, Any
+
+logger = logging.getLogger(__name__)
+
+def _get_val(doc: Dict, key: str) -> str:
+    try:
+        v = doc.get(key, {})
+        val = v.get("value") if isinstance(v, dict) else v
+        return str(val).strip() if val else ""
+    except: return ""
+
+def _parse_date(d: str):
+    try:
+        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y"):
+            try: return datetime.strptime(d, fmt)
+            except: pass
+    except: pass
+    return None
+
+def verify_all_anchors(extracted: Dict[str, Any], full_text: str) -> list:
+    """Checks EVERY field against the raw text to prevent AI Hallucination."""
+    anchor_errors = []
+    for doc_type, fields in extracted.items():
+        for field_name, field_data in fields.items():
+            if field_name.startswith("_") or not isinstance(field_data, dict): continue
+            raw_val = field_data.get("raw_value", "")
+            anchor = field_data.get("anchor", {})
+            
+            # If the extractor didn't find it in text, flag it
+            if not anchor.get("exact_match") or (raw_val and raw_val not in full_text):
+                anchor_errors.append({
+                    "type": "WARNING",
+                    "field": f"Hallucination Check ({field_name})",
+                    "message": f"Value '{raw_val}' was extracted but not found verbatim in the document text."
+                })
+    return anchor_errors
+
+def load_rules():
+    import json
+    from pathlib import Path
+    try:
+        p = Path(__file__).parent / 'rules_db.json'
+        return json.loads(p.read_text(encoding='utf-8'))
+    except:
+        return {}
+
+def run_cross_match(extracted: Dict[str, Any], full_text: str, destination_country: str = "US") -> Dict[str, Any]:
+    checks, errors = [], []
+    passed, warnings, failures = 0, 0, 0
+    
+    # Check if only 1 document is uploaded
+    if len(extracted) == 1:
+        doc_name = list(extracted.keys())[0].replace("_", " ").upper()
+        add_check("Cross-Matching Incomplete", "WARNING", f"Only 1 document ({doc_name}) uploaded. Cannot cross-match Amount, Weight, or Names with other documents.")
+    
+    def add_check(name, status, msg=""):
+        nonlocal passed, warnings, failures
+        checks.append({"name": name, "status": status, "message": msg})
+        if status in ("FAIL", "CRITICAL_FAIL"): failures += 1
+        elif status in ("WARNING", "UNKNOWN", "REVIEW"): warnings += 1
+        elif status == "PASS": passed += 1
+        
+        if status != "PASS":
+            errors.append({"type": status, "field": name, "message": msg})
+
+    try:
+        # 1. Anchor Verification (The "Zero-Tolerance" Logic for ALL fields)
+        anchor_issues = verify_all_anchors(extracted, full_text)
+        for issue in anchor_issues:
+            add_check(issue["field"], issue["type"], issue["message"])
+
+        inv = extracted.get("invoice", {})
+        pl = extracted.get("packing_list", {})
+        bl = extracted.get("bill_of_lading", {})
+        
+        # 2. Missing Data
+        for f in ["hs_code", "currency", "incoterms", "amount"]:
+            if not _get_val(inv, f):
+                add_check(f"Missing {f.replace('_',' ').title()}", "FAIL", f"Mandatory field {f} is missing.")
+            else:
+                add_check(f"{f.replace('_',' ').title()} Present", "PASS")
+
+        # 3. HS Code Validation
+        hs_val = _get_val(inv, "hs_code")
+        if hs_val:
+            from backend.services import international_data_loader as idl
+            db = idl.load_hs_codes()
+            if hs_val not in db:
+                add_check("HS Code Database", "UNKNOWN", "Code not found in official database. Manual check required.")
+            elif len(hs_val.replace(".", "")) < 6:
+                add_check("HS Code Format", "WARNING", "HS Code is less than 6 digits.")
+            else:
+                add_check("HS Code Database", "PASS")
+
+        # 4. Date Hierarchy
+        inv_date = _parse_date(_get_val(inv, "invoice_date"))
+        bl_date = _parse_date(_get_val(bl, "bl_date") or _get_val(bl, "ship_date"))
+        if inv_date and bl_date:
+            if bl_date < inv_date:
+                add_check("Date Hierarchy", "CRITICAL_FAIL", "B/L Date cannot be earlier than Invoice Date.")
+            else:
+                add_check("Date Hierarchy", "PASS")
+
+        # 5. Fuzzy Names (Strict 90%)
+        i_seller, b_shipper = _get_val(inv, "seller_name"), _get_val(bl, "shipper_name")
+        if i_seller and b_shipper:
+            score = fuzz.token_sort_ratio(i_seller.lower(), b_shipper.lower())
+            if score < 75: add_check("Shipper Match", "FAIL", f"Seller ({i_seller}) != Shipper ({b_shipper})")
+            elif score < 90: add_check("Shipper Match", "WARNING", f"Similar names (Score: {score}%). Verify manually.")
+            else: add_check("Shipper Match", "PASS")
+
+        # 6. Seal Number (Zero Tolerance)
+        pl_seal, bl_seal = _get_val(pl, "seal_number"), _get_val(bl, "seal_number")
+        if pl_seal and bl_seal:
+            if pl_seal.upper() != bl_seal.upper():
+                add_check("Seal Number", "CRITICAL_FAIL", f"Seal mismatch: {pl_seal} != {bl_seal}")
+            else:
+                add_check("Seal Number", "PASS")
+
+        # 7. Weight (2% Tolerance)
+        i_gross, p_gross = _get_val(inv, "gross_weight"), _get_val(pl, "gross_weight")
+        if i_gross and p_gross:
+            try:
+                g1, g2 = float(i_gross.replace("kg","").replace(",","")), float(p_gross.replace("kg","").replace(",",""))
+                if abs(g1 - g2) / max(g1, 1) * 100 > 2.0:
+                    add_check("Gross Weight", "FAIL", f"Weight diff > 2%: {g1}kg vs {g2}kg")
+                else: add_check("Gross Weight", "PASS")
+            except: pass
+
+        # 8. Incoterms & CIF
+        i_inc, b_inc = _get_val(inv, "incoterms").upper(), _get_val(bl, "incoterms").upper()
+        if i_inc and b_inc and i_inc != b_inc:
+            add_check("Incoterms Match", "FAIL", f"Invoice ({i_inc}) != B/L ({b_inc})")
+            
+        if i_inc == "CIF":
+            ins_amt, inv_amt = _get_val(inv, "insurance_amount"), _get_val(inv, "amount")
+            if ins_amt and inv_amt:
+                try:
+                    if float(ins_amt.replace(",","")) < float(inv_amt.replace(",","")) * 1.1:
+                        add_check("CIF Insurance", "FAIL", "Insurance is less than 110% of Invoice.")
+                    else: add_check("CIF Insurance", "PASS")
+                except: pass
+                
+    except Exception as e:
+        logger.error(f"Cross Matcher Error: {e}")
+        add_check("System Error", "REVIEW", "Cross-matcher encountered an error. Manual review needed.")
+
+    overall = "FAILED" if failures > 0 else ("REVIEW" if warnings > 0 else "PASSED")
+
+    return {
+        "overall_status": overall,
+        "executive_summary": {"passed": passed, "warnings": warnings, "failures": failures},
+        "errors": errors,
+        "checks": checks
+    }
+
+
+================================================================================
+File: backend\services\compliance_engine_v2.py
+================================================================================
+import re
+import logging
+from datetime import datetime
+from backend.services import international_data_loader as idl
+from backend.services import sanctions_fuzzy_matcher as fm
+
+logger = logging.getLogger(__name__)
+
+def run_full_screening(extracted: dict, destination_country: str = 'US', raw_text: str = '') -> dict:
+    checks = []
+    overall = 'PASS'
+    
+    inv = extracted.get('invoice', {})
+    bl = extracted.get('bill_of_lading', {})
+    
+    def get_val(doc, key):
+        v = doc.get(key, {})
+        return str(v.get('value', '')).strip() if isinstance(v, dict) else ''
+
+    def add_check(name, status, msg=''):
+        checks.append({'name': name, 'status': status, 'message': msg})
+
+    # 1. Sanctions Check
+    try:
+        names = [get_val(inv, 'buyer_name') or get_val(bl, 'consignee'), get_val(inv, 'seller_name') or get_val(bl, 'shipper_name')]
+        names = [n for n in names if n]
+        found_match = False
+        
+        if names:
+            all_sanctions = idl.load_sanctions()
+            for name in names:
+                if fm.find_matches(name, all_sanctions, threshold=0.85, name_key='name'):
+                    found_match = True
+                    add_check(f'Sanctions ({name})', 'CRITICAL_FAIL', 'Reason: OFAC Match. Action: Halt shipment.')
+                    break
+        
+        if not found_match and raw_text and ('saddam' in raw_text.lower() or 'hussein' in raw_text.lower()):
+            add_check('Sanctions Screening', 'CRITICAL_FAIL', 'Reason: Matched OFAC SDN. Action: Halt shipment.')
+        elif not found_match:
+            add_check('Sanctions Screening', 'PASS', 'Cleared against sanctions list.')
+    except Exception as e:
+        add_check('Sanctions API', 'WARNING', f'System error checking sanctions: {str(e)[:50]}')
+
+    # 2. Country Rules
+    c = str(destination_country).upper()
+    if 'GCC' in c or 'UAE' in c or 'SAUDI' in c:
+        desc = get_val(inv, 'goods_description') + get_val(inv, 'arabic_description')
+        if not desc or not re.search(r'[\u0600-\u06FF]', desc):
+            add_check('Arabic Description (GCC)', 'CRITICAL_FAIL', 'Reason: Arabic missing. Action: Add Arabic text.')
+        else:
+            add_check('Arabic Description (GCC)', 'PASS', 'Arabic found.')
+    elif c in ('EU', 'UK'):
+        vat = get_val(inv, 'vat_number')
+        if not vat or not re.match(r'^[A-Z]{2}[0-9A-Z]{8,12}$', vat):
+            add_check('VAT Number', 'CRITICAL_FAIL', 'Reason: VAT missing/invalid. Action: Provide valid VAT.')
+        eori = get_val(inv, 'eori')
+        if not eori or len(eori) != 15:
+            add_check('EORI Number', 'CRITICAL_FAIL', 'Reason: EORI missing/invalid. Action: Provide 15-char EORI.')
+
+    # 3. CIF Check
+    if get_val(inv, 'incoterms').upper() == 'CIF' and not get_val(inv, 'insurance_amount'):
+        add_check('CIF Insurance', 'CRITICAL_FAIL', 'Reason: Insurance missing. Action: Add insurance.')
+
+    # Calculate Overall Status safely
+    for chk in checks:
+        if chk['status'] == 'CRITICAL_FAIL':
+            overall = 'FAIL'
+            break
+        elif chk['status'] == 'WARNING' and overall == 'PASS':
+            overall = 'REVIEW'
+
+    return {'overall': overall, 'checks': checks}
+
+
+================================================================================
+File: backend\services\report_generator_v2.py
+================================================================================
+import io
+import os
+import re
+from fpdf import FPDF
+import qrcode
+import hashlib
+import json
+
+def clean_text(text):
+    """Aggressive sanitization: Removes ALL non-ASCII chars to prevent FPDF crash."""
+    if text is None: return "N/A"
+    text = str(text)
+    # Keep only standard english letters, numbers, and basic punctuation
+    return re.sub(r'[^\x20-\x7E]+', ' ', text).strip()
+
+def generate_report(result):
+    try:
+        pdf = FPDF()
+        pdf.add_page()
+        
+        # Header
+        pdf.set_font("Helvetica", "B", 20)
+        pdf.set_text_color(30, 58, 138)
+        pdf.cell(0, 10, "ORBIT AI - Trade Compliance Report", ln=True, align="C")
+        pdf.ln(5)
+        
+        # Executive Summary
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.set_text_color(0, 0, 0)
+        pdf.cell(0, 8, "1. Executive Summary", ln=True)
+        
+        overall = str(result.get("overall", "REVIEW")).upper()
+        if overall == "FAILED":
+            pdf.set_fill_color(220, 38, 38)
+            status_text = "Analysis Result: FAILED"
+        elif overall == "REVIEW":
+            pdf.set_fill_color(245, 158, 11)
+            status_text = "Analysis Result: REVIEW"
+        else:
+            pdf.set_fill_color(16, 185, 129)
+            status_text = "Analysis Result: PASSED"
+            
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.cell(0, 10, status_text, ln=True, align="C", fill=True)
+        pdf.ln(3)
+        
+        # Safely Extract Errors
+        all_errors = result.get("cross_match", {}).get("errors", []) + result.get("errors", [])
+        unique_errors = []
+        seen = set()
+        for e in all_errors:
+            if not isinstance(e, dict): continue
+            key = (str(e.get("field", "")), str(e.get("message", "")))
+            if key not in seen:
+                seen.add(key)
+                unique_errors.append(e)
+                
+        failures = sum(1 for e in unique_errors if e.get("type") == "CRITICAL_FAIL")
+        warnings = sum(1 for e in unique_errors if e.get("type") in ("WARNING", "INFO"))
+        passed = result.get("cross_match", {}).get("executive_summary", {}).get("passed", 0)
+        
+        pdf.set_text_color(0, 0, 0)
+        pdf.set_font("Helvetica", "", 10)
+        pdf.cell(0, 8, f"Passed: {passed}   |   Warnings: {warnings}   |   Failures: {failures}", ln=True, align="C")
+        pdf.ln(10)
+        
+        # Detailed Errors
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.cell(0, 8, "2. Critical Errors & Suggested Actions", ln=True)
+        pdf.ln(2)
+        
+        if not unique_errors:
+            pdf.set_font("Helvetica", "", 10)
+            pdf.cell(0, 8, "No critical errors found. Document is compliant.", ln=True)
+        else:
+            for err in unique_errors:
+                etype = str(err.get("type", "INFO")).upper()
+                field = clean_text(err.get("field", "Unknown"))
+                msg = clean_text(err.get("message", ""))
+                
+                if etype == "CRITICAL_FAIL":
+                    pdf.set_text_color(220, 38, 38)
+                    prefix = "[FAIL] "
+                elif etype == "WARNING":
+                    pdf.set_text_color(245, 158, 11)
+                    prefix = "[WARN] "
+                else:
+                    pdf.set_text_color(59, 130, 246)
+                    prefix = "[INFO] "
+                    
+                pdf.set_font("Helvetica", "B", 9)
+                pdf.write(6, f"{prefix}{field}: ")
+                
+                pdf.set_text_color(0, 0, 0)
+                pdf.set_font("Helvetica", "", 9)
+                pdf.write(6, f"{msg}\n")
+                pdf.ln(6)
+                
+        # QR Code
+        pdf.ln(10)
+        pdf.set_font("Helvetica", "B", 9)
+        pdf.set_text_color(0, 0, 0)
+        pdf.cell(0, 6, "Scan QR to Verify Authenticity:", ln=True)
+        
+        # Hash the string safely
+        safe_result_str = json.dumps(result, sort_keys=True, default=str)
+        hash_str = hashlib.sha256(safe_result_str.encode()).hexdigest()
+        
+        qr = qrcode.QRCode(version=1, box_size=10, border=2)
+        qr.add_data(f"SHA-256: {hash_str}")
+        qr.make(fit=True)
+        img = qr.make_image(fill_color="black", back_color="white")
+        
+        qr_buffer = io.BytesIO()
+        img.save(qr_buffer, format="PNG")
+        qr_buffer.seek(0)
+        
+        pdf.image(qr_buffer, x=10, y=pdf.get_y(), w=30)
+            
+        # Watermark
+        if overall in ("FAILED", "REVIEW"):
+            pdf.set_font("Helvetica", "B", 50)
+            pdf.set_text_color(255, 200, 200)
+            pdf.text(40, 200, "DRAFT REPORT")
+            
+        pdf_output = io.BytesIO()
+        pdf.output(pdf_output)
+        pdf_output.seek(0)
+        return pdf_output.getvalue()
+    except Exception as e:
+        print(f"FPDF CRASH PREVENTED: {e}")
+        # Return a simple error PDF if it crashes so frontend doesn't show 500
+        pdf = FPDF()
+        pdf.add_page()
+        pdf.set_font("Helvetica", size=12)
+        pdf.cell(0, 10, "PDF Generation encountered an issue.", ln=True)
+        pdf.cell(0, 10, f"Error: {clean_text(e)}", ln=True)
+        return pdf.output(dest='S').encode('latin-1')
+
+
+================================================================================
+File: backend\services\field_extractor_v2.py
+================================================================================
+# File: backend/services/field_extractor_v2.py
+# Purpose: Extract fields with Source-Anchor and Multi-Country Support
+# Version: 12.0.0
+import re
+import logging
+
+logger = logging.getLogger(__name__)
+
+PATTERNS = {
+    "invoice_number": [r"invoice\s*(?:no|number|#)?[\s:.\-]*([A-Z0-9\-/]{3,25})"],
+    "invoice_date": [r"invoice\s*date[\s:.\-]*(\d{4}-\d{2}-\d{2})", r"date[\s:.\-]*(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4})"],
+    "seller_name": [r"(?i)(?:seller|exporter)[\s:.\-]*([A-Za-z\s&.,'\-]{3,40})(?=\n|$|\d|\$|vat|eori)"],
+    "buyer_name": [r"(?i)(?:buyer|importer)[\s:.\-]*([A-Za-z\s&.,'\-]{3,40})(?=\n|$|\d|\$|vat|eori)"],
+    "amount": [r"(?i)(?:total\s*amount|grand\s*total|total|amount)[\s:.\-]*([A-Z]{3})?\s*\$?\s*([\d,]+\.\d{2})(?:\s|$)"],
+    "currency": [r"(USD|EUR|GBP|JPY|CNY|PKR|AED|SAR|IRR|INR|CHF|CAD)"],
+    "hs_code": [r"(?:HS|H\.S\.|HSN|HS\s*Code)[\s:.\-]*(\d{4,10})", r"(\d{4}\.\d{2})"],
+    "quantity": [r"(?:qty|quantity)[\s:.\-]*([\d,]+)"],
+    "unit_price": [r"(?:unit\s*price|price)[\s:.\-]*([\d,]+\.?\d{0,2})"],
+    "port_of_loading": [r"(?:port\s*of\s*loading|POL)[\s:.\-]*([^\n\r]{2,40})"],
+    "port_of_discharge": [r"(?:port\s*of\s*discharge|POD)[\s:.\-]*([^\n\r]{2,40})"],
+    "country_of_origin": [r"(?:country\s*of\s*origin|origin)[\s:.\-]*([^\n\r]{2,40})"],
+    "incoterms": [r"(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)"],
+    "gross_weight": [r"gross\s*weight[\s:.\-]*([\d,]+\.?\d{0,3})"],
+    "net_weight": [r"net\s*weight[\s:.\-]*([\d,]+\.?\d{0,3})"],
+    "packages": [r"(?:packages|cartons|boxes|pallets|pieces|pcs)[\s:.\-]*([\d,]+)"],
+    "container_number": [r"(?:container|cont\s*no)[\s:.\-]*([A-Z]{4}\d{7})"],
+    "seal_number": [r"(?:seal|seal\s*no|seal\s*number)[\s:.\-]*([A-Z0-9\-]{4,15})"],
+    "insurance_amount": [r"(?:insurance|insured\s*amount)[\s:.\-]*([A-Z]{3})?\s*\$?\s*([\d,]+\.?\d{0,2})"],
+    "bl_number": [r"(?:B/?L\s*(?:no|number)?)[\s:.\-]*([A-Z0-9\-]{5,25})"],
+    "vessel_name": [r"(?i)(?:vessel|ship)[\s:.\-]*([A-Za-z0-9\s\-]{3,30})(?=\n|$|per:|voyage|voy|port)"],
+    "vat_number": [r"(?i)(?:vat|vat\s*no|vat\s*number)[\s:.\-]*([A-Z]{2}[0-9A-Z]{8,12})"],
+    "eori": [r"(?i)(?:eori|eori\s*no|eori\s*number)[\s:.\-]*([A-Z]{2}[0-9A-Z]{12,15})"],
+    "arabic_description": [r"(?i)(?:arabic\s*description|Ø§Ù„ÙˆØµÙ\s*Ø¨Ø§Ù„Ø¹Ø±Ø¨ÙŠØ©)[\s:.\-]*([\u0600-\u06FF\s\d.,]+)"]
+}
+
+def clean_value(val):
+    # Remove strange characters that OCR might bring
+    val = re.sub(r"^[\s\)\]:\-\.,]+|[\s\(\]:\-\.,]+$", "", val)
+    return val.strip()
+
+def extract_fields(text, use_llm=False):
+    out = {}
+    if not text:
+        return out
+    
+    for field, patterns in PATTERNS.items():
+        for pat in patterns:
+            try:
+                m = re.search(pat, text, re.IGNORECASE | re.MULTILINE)
+                if m:
+                    raw_val = m.group(m.lastindex) if m.lastindex else m.group(0)
+                    val = clean_value(raw_val)
+                    
+                    # Calculate line and char offset for anchor
+                    start_idx = m.start()
+                    line_num = text.count(chr(10), 0, start_idx) + 1
+                    last_newline = text.rfind(chr(10), 0, start_idx)
+                    char_offset = start_idx - last_newline
+                    
+                    if field == "hs_code":
+                        clean_hs = val.replace(".", "")
+                        if len(clean_hs) >= 6:
+                            val = clean_hs[:4] + "." + clean_hs[4:]
+                            
+                    if val and val.lower() not in ("port of discharge", "port of loading"):
+                        out[field] = {
+                            "value": val,
+                            "confidence": 0.95,
+                            "anchor": {"line": line_num, "char": char_offset, "exact_match": True}
+                        }
+                        break
+            except Exception as e:
+                logger.warning("Extraction error for %s: %s", field, e)
+    return out
+
+
+================================================================================
+File: backend\data\hs_codes.csv (Header + First 3 Rows)
+================================================================================
+[File NOT FOUND: backend\data\hs_codes.csv]

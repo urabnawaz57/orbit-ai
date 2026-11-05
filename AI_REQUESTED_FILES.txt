@@ -1,0 +1,645 @@
+=== ORBIT AI - AI REQUESTED FILES FOR SURGICAL PATCH ===
+
+
+
+================================================================================
+File: backend\api\ai_trade_integration.py
+================================================================================
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException
+from fastapi.responses import StreamingResponse, Response
+import shutil
+import os
+import tempfile
+import json
+from backend.services import combined_analysis_service
+from backend.services import pricing_engine
+from backend.services import report_generator_v2
+
+router = APIRouter()
+
+@router.post("/pipeline/stream")
+async def analyze_documents_stream(
+    invoice: UploadFile = File(None),
+    packing_list: UploadFile = File(None),
+    bill_of_lading: UploadFile = File(None),
+    destination_country: str = Form("US")
+):
+    is_locked, lock_msg = pricing_engine.check_analyze_lock()
+    if is_locked:
+        raise HTTPException(status_code=403, detail=lock_msg)
+
+    temp_paths = {}
+
+    for name, file in [("invoice", invoice), ("packing_list", packing_list), ("bill_of_lading", bill_of_lading)]:
+        if file:
+            try:
+                temp_dir = tempfile.gettempdir()
+                temp_path = os.path.join(temp_dir, file.filename)
+                with open(temp_path, "wb") as buffer:
+                    shutil.copyfileobj(file.file, buffer)
+                temp_paths[name] = temp_path
+            except Exception as e:
+                print(f"Error saving {name}: {e}")
+
+    async def event_generator():
+        try:
+            yield f"data: {json.dumps({'progress': 15, 'message': 'Files uploaded'})}\n\n"
+            
+            print(f"\n[DEBUG] Starting analysis for: {list(temp_paths.keys())}")
+            
+            # CALLING YOUR ORIGINAL LOGIC
+            result = combined_analysis_service.analyze_documents(
+                invoice_path=temp_paths.get("invoice"),
+                packing_list_path=temp_paths.get("packing_list"),
+                bill_of_lading_path=temp_paths.get("bill_of_lading"),
+                destination_country=destination_country
+            )
+            
+            print(f"[DEBUG] Analysis finished. Docs: {result.get('documents_count')}, Overall: {result.get('overall')}")
+            
+            # Check if an OCR error was passed back from the orchestrator
+            if result.get("ocr_error"):
+                yield f"data: {json.dumps({'error': result.get('ocr_error')})}\n\n"
+                return
+
+            pricing_engine.increment_usage()
+            # SAFE_STREAM_YIELD
+            try:
+                final_json = json.dumps({'progress': 100, 'status': 'done', 'result': result})
+                yield f"data: {final_json}\n\n"
+            except Exception as e:
+                yield f"data: {json.dumps({'error': f'Serialization Error: {str(e)}'})}\n\n"
+            
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+        finally:
+            for path in temp_paths.values():
+                if os.path.exists(path):
+                    try: os.remove(path)
+                    except: pass
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+@router.post("/report/download")
+async def download_report(result: dict):
+    try:
+        pdf_bytes = report_generator_v2.generate_report(result)
+        if pdf_bytes:
+            return Response(content=pdf_bytes, media_type="application/pdf", headers={"Content-Disposition": "attachment; filename=ORBIT_Report.pdf"})
+        raise HTTPException(status_code=500, detail="PDF Generation Failed")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/billing/checkout")
+async def checkout_billing(data: dict):
+    from backend.services import pricing_engine
+    plan = data.get("plan")
+    total = data.get("total")
+    limit = data.get("limit")
+    users = data.get("users")
+    
+    success = pricing_engine.process_payment_and_lock("default_user", plan, total, limit, users)
+    if success:
+        return {"status": "success", "message": "Payment successful. Plan activated."}
+    raise HTTPException(status_code=400, detail="Payment failed")
+
+
+================================================================================
+File: backend\services\international_data_loader.py
+================================================================================
+# File: backend/services/international_data_loader.py
+# Purpose: Load international datasets (HS 6,940 / LOCODE 116k / UN+EU+OFAC sanctions)
+# Version: 1.0.0
+# Dependencies: standard library only
+
+import csv, json, os, logging, xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Dict, List, Optional, Any
+
+logger = logging.getLogger(__name__)
+ROOT = Path(__file__).resolve().parents[2]
+DATA = ROOT / "data"
+
+# ─── Caches ───
+_hs_cache: Optional[Dict[str, str]] = None
+_locode_cache: Optional[Dict[str, Dict[str, Any]]] = None
+_sanctions_cache: Optional[List[Dict[str, Any]]] = None
+
+def load_hs_codes() -> Dict[str, str]:
+    """Load 6,940 HS codes from datasets/harmonized-system."""
+    global _hs_cache
+    if _hs_cache is not None:
+        return _hs_cache
+    result: Dict[str, str] = {}
+    path = DATA / "hs" / "harmonized-system.csv"
+    if not path.exists():
+        logger.warning("HS CSV not found: %s", path); _hs_cache = result; return result
+    try:
+        with path.open(encoding="utf-8", errors="ignore") as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                code = (row.get("hscode") or "").strip()
+                desc = (row.get("description") or "").strip()
+                if code and desc:
+                    result[code] = desc
+        logger.info("HS codes loaded: %d", len(result))
+    except Exception as e:
+        logger.error("HS load failed: %s", e)
+    _hs_cache = result
+    return result
+
+def load_locode() -> Dict[str, Dict[str, Any]]:
+    """Load 116,213 UN/LOCODE locations."""
+    global _locode_cache
+    if _locode_cache is not None:
+        return _locode_cache
+    result: Dict[str, Dict[str, Any]] = {}
+    path = DATA / "locode" / "unlocode.csv"
+    if not path.exists():
+        logger.warning("LOCODE CSV not found: %s", path); _locode_cache = result; return result
+    try:
+        with path.open(encoding="utf-8", errors="ignore") as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                country = (row.get("Country") or "").strip()
+                loc = (row.get("Location") or "").strip()
+                if not country or not loc: continue
+                code = (country + loc).upper()
+                result[code] = {
+                    "name": (row.get("Name") or "").strip(),
+                    "name_ascii": (row.get("NameWoDiacritics") or "").strip(),
+                    "country": country,
+                    "subdivision": (row.get("Subdivision") or "").strip(),
+                    "function": (row.get("Function") or "").strip(),
+                    "coordinates": (row.get("Coordinates") or "").strip(),
+                    "status": (row.get("Status") or "").strip(),
+                }
+        logger.info("LOCODE loaded: %d", len(result))
+    except Exception as e:
+        logger.error("LOCODE load failed: %s", e)
+    _locode_cache = result
+    return result
+
+def _parse_un_xml(path: Path) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    try:
+        tree = ET.parse(path)
+        root = tree.getroot()
+        for ind in root.iter("INDIVIDUAL"):
+            names = []
+            for n in ind.iter("NAME"):
+                if n.text: names.append(n.text.strip())
+            if not names: continue
+            aliases = []
+            for a in ind.iter("ALIAS_NAME"):
+                if a.text: aliases.append(a.text.strip())
+            countries = [c.text.strip() for c in ind.iter("COUNTRY") if c.text]
+            out.append({"name": names[0], "aliases": aliases, "country": countries[0] if countries else "", "source": "UN"})
+        for ent in root.iter("ENTITY"):
+            names = []
+            for n in ent.iter("NAME"):
+                if n.text: names.append(n.text.strip())
+            if not names: continue
+            aliases = []
+            for a in ent.iter("ALIAS_NAME"):
+                if a.text: aliases.append(a.text.strip())
+            out.append({"name": names[0], "aliases": aliases, "country": "", "source": "UN"})
+    except Exception as e:
+        logger.error("UN XML parse failed: %s", e)
+    return out
+
+def _parse_eu_xml(path: Path) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    try:
+        tree = ET.parse(path)
+        root = tree.getroot()
+        for node in root.iter():
+            tag = node.tag.split("}")[-1]
+            if tag == "nameAlias":
+                if node.text: 
+                    out.append({"name": node.text.strip(), "aliases": [], "country": "", "source": "EU"})
+    except Exception as e:
+        logger.error("EU XML parse failed: %s", e)
+    return out
+
+def load_sanctions() -> List[Dict[str, Any]]:
+    """Load OFAC + UN + EU sanctions into a unified list."""
+    global _sanctions_cache
+    if _sanctions_cache is not None:
+        return _sanctions_cache
+    out: List[Dict[str, Any]] = []
+
+    # UN
+    p = DATA / "sanctions" / "UN_CONSOLIDATED.xml"
+    if p.exists():
+        items = _parse_un_xml(p)
+        out.extend(items)
+        logger.info("UN sanctions: %d", len(items))
+
+    # EU
+    p = DATA / "sanctions" / "EU_CONSOLIDATED.xml"
+    if p.exists():
+        items = _parse_eu_xml(p)
+        out.extend(items)
+        logger.info("EU sanctions: %d", len(items))
+
+    # OFAC SDN CSV
+    p = DATA / "sanctions" / "OFAC_SDN.csv"
+    if p.exists():
+        try:
+            with p.open(encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    parts = line.split(",")
+                    if len(parts) > 1:
+                        name = parts[1].strip().strip('"')
+                        if name and name.lower() != "sdn_name":
+                            out.append({"name": name, "aliases": [], "country": "", "source": "OFAC"})
+            logger.info("OFAC total list loaded")
+        except Exception as e:
+            logger.error("OFAC parse failed: %s", e)
+
+    # US Consolidated
+    p = DATA / "sanctions" / "US_CONSOLIDATED.csv"
+    if p.exists():
+        try:
+            with p.open(encoding="utf-8", errors="ignore") as f:
+                reader = csv.DictReader(f)
+                for row in reader:
+                    name = row.get("name") or row.get("Name") or ""
+                    if name and name.strip():
+                        out.append({"name": name.strip(), "aliases": [], "country": "", "source": "US_CONSOLIDATED"})
+        except Exception as e:
+            logger.error("US Consolidated parse failed: %s", e)
+
+    logger.info("Total sanctions entities: %d", len(out))
+    _sanctions_cache = out
+    return out
+
+def stats() -> Dict[str, Any]:
+    return {
+        "hs_codes": len(load_hs_codes()),
+        "locode": len(load_locode()),
+        "sanctions": len(load_sanctions()),
+    }
+
+def lookup_hs(code: str) -> Optional[str]:
+    if not code: return None
+    all_h = load_hs_codes()
+    c = str(code).replace(".", "").replace(" ", "")
+    for l in (8, 6, 4, 2):
+        key = c[:l]
+        if key in all_h:
+            return all_h[key]
+    return None
+
+def lookup_port(locode: str) -> Optional[Dict[str, Any]]:
+    if not locode: return None
+    return load_locode().get(locode.upper())
+
+def search_ports(name: str, limit: int = 20) -> List[Dict[str, Any]]:
+    if not name: return []
+    q = name.lower()
+    out = []
+    for code, data in load_locode().items():
+        if q in data["name"].lower() or q in data["name_ascii"].lower():
+            out.append({"code": code, **data})
+            if len(out) >= limit: break
+    return out
+
+def search_hs(keyword: str, limit: int = 30) -> List[Dict[str, str]]:
+    if not keyword: return []
+    q = keyword.lower()
+    out = []
+    for code, desc in load_hs_codes().items():
+        if q in desc.lower():
+            out.append({"code": code, "description": desc})
+            if len(out) >= limit: break
+    return out
+
+
+================================================================================
+File: backend\services\sanctions_fuzzy_matcher.py
+================================================================================
+# File: backend/services/sanctions_fuzzy_matcher.py
+# Purpose: Multi-algorithm sanctions name matcher - Jaro-Winkler, Levenshtein, Soundex, token-set
+# Version: 1.0.0
+# Dependencies: logging, unicodedata, re, typing
+
+import re
+import unicodedata
+import logging
+from typing import Dict, List, Optional, Any, Tuple
+
+logger = logging.getLogger(__name__)
+
+ARABIC_TRANSLIT = {"a":"ا","b":"ب","t":"ت","th":"ث","j":"ج","h":"ح","kh":"خ","d":"د","dh":"ذ","r":"ر","z":"ز","s":"س","sh":"ش","s2":"ص","d2":"ض","t2":"ط","z2":"ظ","a2":"ع","gh":"غ","f":"ف","q":"ق","k":"ك","l":"ل","m":"م","n":"ن","h2":"ه","w":"و","y":"ي"}
+
+def _strip_accents(text: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", text)
+    return "".join(c for c in nfkd if not unicodedata.combining(c))
+
+def _normalize(name: str) -> str:
+    if not name or not isinstance(name, str):
+        return ""
+    n = _strip_accents(name.lower())
+    n = re.sub(r"[^\w\s]", " ", n)
+    n = re.sub(r"\s+", " ", n).strip()
+    return n
+
+def _tokens(name: str) -> List[str]:
+    return sorted(set(_normalize(name).split()))
+
+def _soundex(token: str) -> str:
+    if not token:
+        return ""
+    token = token.upper()
+    codes = {"B":"1","F":"1","P":"1","V":"1","C":"2","G":"2","J":"2","K":"2","Q":"2","S":"2","X":"2","Z":"2","D":"3","T":"3","L":"4","M":"5","N":"5","R":"6"}
+    first = token[0]
+    rest = ""
+    prev = codes.get(first, "")
+    for ch in token[1:]:
+        code = codes.get(ch, "")
+        if code and code != prev:
+            rest += code
+        if ch not in "HW":
+            prev = code
+    return (first + rest + "000")[:4]
+
+def _levenshtein(a: str, b: str) -> int:
+    if not a: return len(b)
+    if not b: return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(cur[j-1] + 1, prev[j] + 1, prev[j-1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+def _jaro_winkler(s1: str, s2: str) -> float:
+    if not s1 or not s2:
+        return 0.0
+    if s1 == s2:
+        return 1.0
+    len1, len2 = len(s1), len(s2)
+    match_dist = max(len1, len2) // 2 - 1
+    match_dist = max(0, match_dist)
+    s1_matches = [False] * len1
+    s2_matches = [False] * len2
+    matches = 0
+    for i in range(len1):
+        start = max(0, i - match_dist)
+        end = min(i + match_dist + 1, len2)
+        for j in range(start, end):
+            if s2_matches[j]: continue
+            if s1[i] != s2[j]: continue
+            s1_matches[i] = True
+            s2_matches[j] = True
+            matches += 1
+            break
+    if matches == 0:
+        return 0.0
+    t = 0
+    k = 0
+    for i in range(len1):
+        if not s1_matches[i]: continue
+        while not s2_matches[k]: k += 1
+        if s1[i] != s2[k]: t += 1
+        k += 1
+    t //= 2
+    jaro = (matches / len1 + matches / len2 + (matches - t) / matches) / 3
+    prefix = 0
+    for i in range(min(4, len1, len2)):
+        if s1[i] == s2[i]: prefix += 1
+        else: break
+    return jaro + prefix * 0.1 * (1 - jaro)
+
+def similarity(a: str, b: str) -> Dict[str, float]:
+    try:
+        na, nb = _normalize(a), _normalize(b)
+        if not na or not nb:
+            return {"jaro_winkler": 0.0, "levenshtein_ratio": 0.0, "token_set": 0.0, "soundex_match": 0.0, "combined": 0.0}
+        jw = _jaro_winkler(na, nb)
+        lev = _levenshtein(na, nb)
+        lev_ratio = 1.0 - (lev / max(len(na), len(nb)))
+        ta, tb = set(_tokens(a)), set(_tokens(b))
+        token_set = len(ta & tb) / len(ta | tb) if (ta | tb) else 0.0
+        sa = _soundex(ta.pop()) if ta else ""
+        sb = _soundex(tb.pop()) if tb else ""
+        sex = 1.0 if sa and sa == sb else 0.0
+        combined = (jw * 0.4) + (lev_ratio * 0.3) + (token_set * 0.2) + (sex * 0.1)
+        return {
+            "jaro_winkler": round(jw, 4),
+            "levenshtein_ratio": round(lev_ratio, 4),
+            "token_set": round(token_set, 4),
+            "soundex_match": sex,
+            "combined": round(combined, 4),
+        }
+    except Exception as e:
+        logger.error("similarity failed: %s", e, exc_info=True)
+        return {"jaro_winkler": 0.0, "levenshtein_ratio": 0.0, "token_set": 0.0, "soundex_match": 0.0, "combined": 0.0}
+
+def find_matches(query: str, candidates: List[Dict[str, Any]], threshold: float = 0.85, name_key: str = "name") -> List[Dict[str, Any]]:
+    try:
+        if not query or not candidates:
+            return []
+        results = []
+        for c in candidates:
+            cand_name = c.get(name_key, "")
+            if not cand_name: continue
+            sim = similarity(query, cand_name)
+            if sim["combined"] >= threshold:
+                results.append({"candidate": c, "score": sim["combined"], "breakdown": sim})
+        results.sort(key=lambda x: x["score"], reverse=True)
+        return results
+    except Exception as e:
+        logger.error("find_matches failed: %s", e, exc_info=True)
+        return []
+
+def batch_screen(queries: List[str], candidates: List[Dict[str, Any]], threshold: float = 0.85) -> Dict[str, List[Dict[str, Any]]]:
+    try:
+        return {q: find_matches(q, candidates, threshold) for q in queries if q}
+    except Exception as e:
+        logger.error("batch_screen failed: %s", e, exc_info=True)
+        return {}
+
+def explain_algorithm() -> Dict[str, str]:
+    return {
+        "jaro_winkler": "Transposition-tolerant, prefix bonus - good for minor typos",
+        "levenshtein_ratio": "Edit distance - good for missing/extra chars",
+        "token_set": "Word set overlap - good for reordered names",
+        "soundex_match": "Phonetic - good for transliteration variants (Muhammad/Mohammed)",
+        "combined": "Weighted: 40% JW + 30% Lev + 20% Token + 10% Soundex",
+    }
+
+================================================================================
+File: backend\main.py
+================================================================================
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from backend.api import ai_trade_integration, admin_system, user_system
+
+app = FastAPI(title="Orbit AI Backend")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(ai_trade_integration.router, prefix="/api/ai-trade-integration")
+app.include_router(admin_system.router, prefix="/api/admin")
+app.include_router(user_system.router, prefix="/api/user")
+
+@app.get("/")
+def read_root():
+    return {"status": "ok"}
+
+
+================================================================================
+File: backend\services\api_router.py
+================================================================================
+import os
+import json
+import urllib.request
+import logging
+import time
+
+logger = logging.getLogger(__name__)
+
+GROQ_KEY = os.getenv("GROQ_API_KEY", "")
+GEMINI_KEY = os.getenv("GEMINI_API_KEY", "")
+MISTRAL_KEY = os.getenv("MISTRAL_API_KEY", "")
+OPENROUTER_KEY = os.getenv("OPENROUTER_API_KEY", "")
+OLLAMA_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+
+def generate_ai_response(prompt: str, json_mode: bool = False) -> str:
+    """
+    Enterprise Waterfall Router:
+    1. Groq (Llama 3) - Fastest
+    2. Google Gemini - Free & Smart
+    3. Mistral - Fallback
+    4. OpenRouter - Paid Fallback
+    5. Local Ollama - Offline
+    """
+    
+    # --- 1. GROQ (Llama 3) ---
+    if GROQ_KEY:
+        try:
+            body = json.dumps({
+                "model": "llama3-8b-8192",
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.0,
+                "response_format": {"type": "json_object"} if json_mode else None
+            }).encode("utf-8")
+            req = urllib.request.Request("https://api.groq.com/openai/v1/chat/completions", data=body, headers={"Authorization": f"Bearer {GROQ_KEY}", "Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=1.5) as r: # Strict 2.5s timeout
+                data = json.loads(r.read().decode("utf-8"))
+                logger.info("AI Router: Success via Groq")
+                return data["choices"][0]["message"]["content"].strip()
+        except Exception as e:
+            logger.warning(f"Groq failed or timed out: {e}")
+
+    # --- 2. GOOGLE GEMINI ---
+    if GEMINI_KEY:
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={GEMINI_KEY}"
+            payload = {
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.0}
+            }
+            if json_mode:
+                payload["generationConfig"]["responseMimeType"] = "application/json"
+                
+            body = json.dumps(payload).encode("utf-8")
+            req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=2) as r:
+                data = json.loads(r.read().decode("utf-8"))
+                logger.info("AI Router: Success via Gemini")
+                return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+        except Exception as e:
+            logger.warning(f"Gemini failed or timed out: {e}")
+
+    # --- 3. MISTRAL ---
+    if MISTRAL_KEY:
+        try:
+            body = json.dumps({
+                "model": "open-mistral-7b",
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.0
+            }).encode("utf-8")
+            req = urllib.request.Request("https://api.mistral.ai/v1/chat/completions", data=body, headers={"Authorization": f"Bearer {MISTRAL_KEY}", "Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=2) as r:
+                data = json.loads(r.read().decode("utf-8"))
+                logger.info("AI Router: Success via Mistral")
+                return data["choices"][0]["message"]["content"].strip()
+        except Exception as e:
+            logger.warning(f"Mistral failed or timed out: {e}")
+
+    # --- 4. OPENROUTER ---
+    if OPENROUTER_KEY:
+        try:
+            body = json.dumps({
+                "model": os.getenv("OPENROUTER_MODEL", "qwen/qwen-2.5-72b-instruct"),
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.0
+            }).encode("utf-8")
+            req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", data=body, headers={"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=5) as r:
+                data = json.loads(r.read().decode("utf-8"))
+                logger.info("AI Router: Success via OpenRouter")
+                return data["choices"][0]["message"]["content"].strip()
+        except Exception as e:
+            logger.warning(f"OpenRouter failed or timed out: {e}")
+
+    # --- 5. OLLAMA (Local) ---
+    try:
+        body = json.dumps({
+            "model": os.getenv("OLLAMA_MODEL", "qwen2.5:3b"),
+            "prompt": prompt,
+            "stream": False,
+            "options": {"temperature": 0.0}
+        }).encode("utf-8")
+        req = urllib.request.Request(OLLAMA_URL + "/api/generate", data=body, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            data = json.loads(r.read().decode("utf-8"))
+            logger.info("AI Router: Success via Local Ollama")
+            return data.get("response", "").strip()
+    except Exception as e:
+        logger.error(f"All AI APIs failed. Last error: {e}")
+        return ""
+
+
+================================================================================
+File: backend\requirements.txt
+================================================================================
+fastapi
+uvicorn[standard]
+python-multipart
+pdfplumber
+pytesseract
+easyocr
+pdf2image
+Pillow
+opencv-python-headless
+fpdf2
+pandas
+openpyxl
+rapidfuzz
+httpx
+supabase
+pyjwt
+slowapi
+python-dotenv
+qrcode
+
+
+================================================================================
+File: backend\data\hs_codes.csv (Header + First 3 Rows)
+================================================================================
+[File NOT FOUND: backend\data\hs_codes.csv - Confirm if it exists]

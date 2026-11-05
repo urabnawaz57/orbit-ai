@@ -1,0 +1,25 @@
+{
+  "shipping_lines": {
+    "Maersk": {
+      "free_days": 7,
+      "daily_rate": 150,
+      "currency": "USD"
+    },
+    "MSC": {
+      "free_days": 5,
+      "daily_rate": 120,
+      "currency": "USD"
+    },
+    "Default": {
+      "free_days": 7,
+      "daily_rate": 100,
+      "currency": "USD"
+    }
+  },
+  "default_duty_rates": {
+    "US": 0.035,
+    "EU": 0.05,
+    "UK": 0.05,
+    "GCC": 0.05
+  }
+}

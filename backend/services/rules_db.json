@@ -1,0 +1,121 @@
+{
+  "US": {
+    "mandatory_fields": [
+      "currency",
+      "hs_code",
+      "incoterms",
+      "isf_reference"
+    ],
+    "specific_checks": [
+      "USD_Currency_Check",
+      "De_Minimis_US",
+      "FDA_Check",
+      "ISF_Check"
+    ],
+    "strictness": "HIGH"
+  },
+  "EU": {
+    "mandatory_fields": [
+      "vat_number",
+      "eori",
+      "incoterms",
+      "country_of_origin",
+      "hs_code"
+    ],
+    "specific_checks": [
+      "VAT_Format_EU",
+      "EORI_Length",
+      "CE_Marking",
+      "CBAM_Check"
+    ],
+    "strictness": "HIGH"
+  },
+  "UK": {
+    "mandatory_fields": [
+      "vat_number",
+      "eori",
+      "incoterms",
+      "country_of_origin",
+      "hs_code"
+    ],
+    "specific_checks": [
+      "VAT_Format_UK",
+      "EORI_Length",
+      "UKCA_Marking",
+      "CBAM_Check"
+    ],
+    "strictness": "HIGH"
+  },
+  "GCC": {
+    "mandatory_fields": [
+      "arabic_description",
+      "country_of_origin",
+      "hs_code"
+    ],
+    "specific_checks": [
+      "Arabic_Regex",
+      "SASO_SABER_Cert",
+      "Halal_Check"
+    ],
+    "strictness": "HIGH"
+  },
+  "PK": {
+    "mandatory_fields": [
+      "country_of_origin",
+      "hs_code",
+      "incoterms"
+    ],
+    "specific_checks": [
+      "Pakistan_Origin_Check",
+      "NTN_Check",
+      "E_Form_Check"
+    ],
+    "strictness": "HIGH"
+  },
+  "CN": {
+    "mandatory_fields": [
+      "country_of_origin",
+      "hs_code",
+      "incoterms"
+    ],
+    "specific_checks": [
+      "CIQ_Check",
+      "Chinese_Language_Desc",
+      "GACC_Registration"
+    ],
+    "strictness": "HIGH"
+  },
+  "DEFAULT": {
+    "mandatory_fields": [
+      "hs_code",
+      "incoterms",
+      "country_of_origin",
+      "goods_description"
+    ],
+    "specific_checks": [
+      "Generic_HS_Format",
+      "Generic_Origin_Check"
+    ],
+    "strictness": "MEDIUM"
+  },
+  "export_origin_rules": {
+    "PK": {
+      "mandatory_fields": [
+        "e_form_number",
+        "ntn"
+      ],
+      "specific_checks": [
+        "E_Form_Present",
+        "Exporter_NTN_Present"
+      ],
+      "strictness": "HIGH",
+      "note": "Pakistan EXPORT requires E-Form (State Bank) and NTN (FBR)"
+    },
+    "DEFAULT": {
+      "mandatory_fields": [],
+      "specific_checks": [],
+      "strictness": "LOW",
+      "note": "No specific export-origin rules configured"
+    }
+  }
+}

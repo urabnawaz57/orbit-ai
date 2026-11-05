@@ -1,0 +1,23 @@
+// File: frontend/app/layout.tsx
+// Purpose: Root layout with Navbar + ToastProvider
+import type { Metadata } from "next";
+import "./globals.css";
+import AppShell from "@/components/AppShell";
+import { ToastProvider } from "@/lib/toast";
+
+export const metadata: Metadata = {
+  title: "ORBIT Trust Core",
+  description: "Secure escrow for buyers and sellers — SafePay",
+};
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en">
+      <body>
+        <ToastProvider>
+          <AppShell>{children}</AppShell>
+        </ToastProvider>
+      </body>
+    </html>
+  );
+}

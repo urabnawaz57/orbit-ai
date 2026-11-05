@@ -1,0 +1,9 @@
+{
+    "default_user": {
+        "plan": "Business",
+        "limit": 1000,
+        "used": 7,
+        "expiry": "2026-11-20T04:50:56.345195",
+        "active": true
+    }
+}

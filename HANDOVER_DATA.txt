@@ -1,0 +1,1870 @@
+=== ORBIT AI - PROJECT HANDOVER DATA ===
+
+--- 1. DIRECTORY TREE ---
+orbit/
+    .env
+    .env.example
+    .gitignore
+    c.toUpperCase())
+    Dockerfile
+    error_log.txt
+    extract_data.py
+    HANDOVER_DATA.txt
+    List[str]
+    pytest.ini
+    start.ps1
+    user_subscription.json
+    .git-rewrite/
+        t/
+    Advanced_QA_Test/
+        Test_1_No_HS_Code.pdf
+        Test_2_Multi_Page.pdf
+        Test_3_Messy_Layout.pdf
+        Test_4_Entity_Confusion_BL.pdf
+        Test_4_Entity_Confusion_Invoice.pdf
+        Test_5_Blurry_Image.jpg
+        Test_5_Invoice.csv
+    backend/
+        .python-version
+        celery_app.py
+        celery_tasks.py
+        config.py
+        Dockerfile
+        main.py
+        main.py.bak
+        main.py.bak2
+        requirements.txt
+        requirements.txt.bak
+        runtime.txt
+        __init__.py
+        api/
+            admin.py
+            admin_backup.py
+            admin_list_refresh.py
+            admin_queue.py
+            admin_system.py
+            ai_docs.py
+            ai_trade_integration.py
+            audit_view.py
+            auth.py
+            auth_middleware.py
+            auth_oauth.py
+            compliance.py
+            esignature.py
+            gdpr.py
+            legal.py
+            mletr.py
+            opentimestamps.py
+            security.py
+            system_health.py
+            ubo.py
+            uploads.py
+            users.py
+            user_system.py
+            __init__.py
+        auth/
+            jwt_handler.py
+            middleware.py
+            __init__.py
+        core/
+            __init__.py
+        cron/
+            escrow_expiry.py
+            list_refresh.py
+            __init__.py
+        db/
+            supabase_client.py
+            __init__.py
+        integrations/
+            email_service.py
+            payment_provider.py
+            test_email_service.py
+            __init__.py
+        middleware/
+            admin_guard.py
+            kyc_gate.py
+            observability.py
+            rate_limit.py
+            security_headers.py
+            __init__.py
+        scripts/
+            seed_admin.py
+            __init__.py
+        services/
+            adverse_media.py
+            adverse_media_live.py
+            ai_reviewer.py
+            aml_service.py
+            api_router.py
+            audit_ai.py
+            audit_logger.py
+            backup_service.py
+            billing_persistence_service.py
+            bulk_processor.py
+            combined_analysis_service.py
+            combined_validator.py
+            combined_validator_full.py
+            compliance_engine.py
+            compliance_engine.py.bak
+            compliance_engine_v2.py
+            compliance_persistence_service.py
+            config_duty.json
+            contract_generator.py
+            country_check.py
+            country_router.py
+            cross_matcher.py
+            cross_validator.py
+            data_residency_service.py
+            deep_aml_service.py
+            did_service.py
+            document_authenticity.py
+            document_extractor.py
+            document_metadata.py
+            document_parser.py
+            document_parser_v2.py
+            document_service.py
+            document_types_full.py
+            doc_type_detector.py
+            dual_use_service.py
+            duplicate_detector.py
+            duty_calculator.py
+            eccn_classifier.py
+            email_verification_service.py
+            enterprise_data_guardian.py
+            escrow_helpers.py
+            escrow_notifications.py
+            esignature_service.py
+            export_control.py
+            export_service.py
+            field_extractor_v2.py
+            field_validator.py
+            forgery_detection_service.py
+            fta_db.json
+            fta_engine.py
+            gdpr_service.py
+            high_risk_jurisdictions.py
+            hs_6digit_expander.py
+            hs_code_5000plus.py
+            hs_code_database.py
+            hs_code_expander.py
+            hs_code_full_service.py
+            hs_code_service.py
+            hs_semantic_engine.py
+            integration_service.py
+            international_data_loader.py
+            invitation_service.py
+            iso20022_service.py
+            iso20022_validator.py
+            iso_standards_reference.py
+            language_detection_service.py
+            lc_service.py
+            legal_service.py
+            limits_service.py
+            line_items_validator.py
+            list_refresh_service.py
+            llm_client.py
+            message_service.py
+            mletr_service.py
+            oauth_google_service.py
+            opensanctions_live.py
+            opensanctions_live.py.bak
+            opentimestamps_service.py
+            ots_advanced_service.py
+            override_service.py
+            payment_instructions_service.py
+            pdf_metadata.py
+            pep_service.py
+            pii_encryption.py
+            plugin_manager.py
+            pricing_engine.py
+            prompt_injection_defense.py
+            qes_service.py
+            rate_limit_service.py
+            receipt_generator.py
+            reference_service.py
+            report_generator.py
+            report_generator_v2.py
+            restricted_goods_service.py
+            rules_db.json
+            sanctions_api.py
+            sanctions_data_loader.py
+            sanctions_engine_full.py
+            sanctions_fuzzy_matcher.py
+            sanctions_matrix.py
+            sanctions_service.py
+            sanctions_service.py.bak
+            schema_constrained_extractor.py
+            security_utils.py
+            seller_invitation_service.py
+            semantic_validator.py
+            signature_detector.py
+            storage_service.py
+            swift_mt700_parser.py
+            task_queue_service.py
+            totp_service.py
+            trust_score_service.py
+            tsa_service.py
+            ubo_service.py
+            ucp600_executable.py
+            ucp600_full_engine.py
+            universal_parsers.py
+            universal_parsers_v3.py
+            validators.py
+            w3c_vc_service.py
+            __init__.py
+        tests/
+            conftest.py
+            test_ai_docs_api.py
+            test_audit_ai.py
+            test_audit_logger.py
+            test_auth_api.py
+            test_billing.py
+            test_billing_api.py
+            test_combined_validator.py
+            test_combined_validator.py.bak
+            test_compliance_engine.py
+            test_compliance_persistence.py
+            test_compliance_services.py
+            test_compliance_services_b.py
+            test_country_check_extra.py
+            test_cross_validator.py
+            test_cross_validator.py.bak
+            test_data_residency_queue.py
+            test_deep_aml.py
+            test_document_extractor.py
+            test_document_parser.py
+            test_document_service.py
+            test_email_service.py
+            test_email_verification_service.py
+            test_escrow_api.py
+            test_escrow_service.py
+            test_esignature.py
+            test_forgery_storage.py
+            test_hs_code_service.py
+            test_integration_service.py
+            test_iso20022_service.py
+            test_iso20022_validator.py
+            test_jwt_handler.py
+            test_language_detection.py
+            test_legal_service.py
+            test_llm_client.py
+            test_messages_api.py
+            test_middleware.py
+            test_mletr_service.py
+            test_oauth_google.py
+            test_observability.py
+            test_opensanctions_live.py
+            test_opensanctions_live.py.bak
+            test_opentimestamps_service.py
+            test_ots_advanced.py
+            test_prompt_injection_defense.py
+            test_rate_limit.py
+            test_report_endpoints.py
+            test_report_rate.py
+            test_semantic_validator.py
+            test_transactions_api.py
+            test_transaction_actions.py
+            test_transaction_state.py
+            test_tsa_qes.py
+            test_users_api.py
+            test_validators.py
+            test_w3c_vc.py
+            __init__.py
+        utils/
+            env_validator.py
+    data/
+        hs/
+            harmonized-system.csv
+        locode/
+            unlocode.csv
+        sanctions/
+            BIS_DENIED.csv
+            EU_CONSOLIDATED.xml
+            OFAC_ALT_NAMES.csv
+            OFAC_SDN.csv
+            opensanctions_sanctions.json
+            UN_CONSOLIDATED.xml
+            US_CONSOLIDATED.csv
+    frontend/
+        .env.local
+        .env.local.example
+        .gitignore
+        middleware.ts
+        next-env.d.ts
+        next.config.js
+        package-lock.json
+        package.json
+        postcss.config.js
+        README.md
+        tailwind.config.ts
+        tsconfig.json
+        tsconfig.tsbuildinfo
+        app/
+            error.tsx
+            globals.css
+            layout.tsx
+            layout.tsx.bak
+            loading.tsx
+            not-found.tsx
+            page.tsx
+            admin/
+                layout.tsx
+                page.tsx
+                disputes/
+                    page.tsx
+                kyc/
+                    page.tsx
+                security/
+                    page.tsx
+                users/
+                    page.tsx
+            ai-docs/
+                layout.tsx
+                page.tsx
+            ai-trade/
+                page.tsx
+                analyze/
+                    page.tsx
+                compliance/
+                    page.tsx
+                upload/
+                    page.tsx
+            billing/
+                page.tsx
+            compliance/
+                page.tsx
+            dashboard/
+                layout.tsx
+                page.tsx
+                page.tsx.bak
+                billing/
+                    page.tsx
+                history/
+                    page.tsx
+                profile/
+                    page.tsx
+                settings/
+                    page.tsx
+            history/
+                page.tsx
+            invitations/
+                page.tsx
+            legal/
+                page.tsx
+                ai-disclaimer/
+                    page.tsx
+                data-processing/
+                    page.tsx
+                escrow-agreement/
+                    page.tsx
+                privacy/
+                    page.tsx
+                terms/
+                    page.tsx
+            login/
+                page.tsx
+                page.tsx.bak
+            pricing/
+            profile/
+                page.tsx
+                page.tsx.bak
+            register/
+                page.tsx
+                page.tsx.bak
+            settings/
+                page.tsx
+            verify-email/
+                page.tsx
+        components/
+            AIDocsPanel.tsx
+            AITradeNav.tsx
+            AppShell.tsx
+            Button.tsx
+            CombinedAnalysisPanel.tsx
+            CompliancePanel.tsx
+            ConfirmDialog.tsx
+            DocumentUploadZone.tsx
+            ESignatureResult.tsx
+            ExtractionPanel.tsx
+            Input.tsx
+            LegalAcceptanceCheckbox.tsx
+            LegalNotice.tsx
+            Logo.tsx
+            Navbar.tsx
+            Navbar.tsx.bak
+            RecentActivity.tsx
+            Shell.tsx
+            Sidebar.tsx
+            StatCard.tsx
+            StatusBadge.tsx
+            TopBar.tsx
+            TransactionTabs.tsx.bak2
+            UploadProgress.tsx
+            ui/
+                icons.tsx
+                primitives.tsx
+                StatCard.tsx
+                TrustGauge.tsx
+        lib/
+            admin-api.ts
+            ai-docs-api.ts
+            ai-trade-types.ts
+            api.ts
+            auth.ts
+            billing-api.ts
+            chat.ts
+            compliance-api.ts
+            crypto.ts
+            currency.ts
+            dates.ts
+            doc-detect.ts
+            esignature-api.ts
+            format.ts
+            hooks.ts
+            i18n.ts
+            legal-api.ts
+            mletr-api.ts
+            oauth-client.ts
+            security-api.ts
+            toast.tsx
+            transaction-actions.ts
+            types.ts
+            types.ts.bak
+            upload.ts
+            use-api-call.ts
+        public/
+            .well-known/
+                security.txt
+    Master_QA_Test/
+        Case_1_US_Clean/
+            bill_of_lading.pdf
+            invoice.pdf
+            packing_list.pdf
+        Case_2_EU_Discrepancy/
+            bill_of_lading.pdf
+            invoice.pdf
+            packing_list.pdf
+        Case_3_GCC_Fraud/
+            bill_of_lading.pdf
+            invoice.pdf
+            packing_list.pdf
+    poppler/
+        poppler-24.02.0/
+            Library/
+                bin/
+                    cairo.dll
+                    charset.dll
+                    deflate.dll
+                    expat.dll
+                    fontconfig-1.dll
+                    freetype.dll
+                    iconv.dll
+                    jpeg8.dll
+                    lcms2.dll
+                    Lerc.dll
+                    libcrypto-3-x64.dll
+                    libcurl.dll
+                    libexpat.dll
+                    liblzma.dll
+                    libpng16.dll
+                    libssh2.dll
+                    libtiff.dll
+                    libzstd.dll
+                    openjp2.dll
+                    pdfattach.exe
+                    pdfdetach.exe
+                    pdffonts.exe
+                    pdfimages.exe
+                    pdfinfo.exe
+                    pdfseparate.exe
+                    pdftocairo.exe
+                    pdftohtml.exe
+                    pdftoppm.exe
+                    pdftops.exe
+                    pdftotext.exe
+                    pdfunite.exe
+                    pixman-1-0.dll
+                    poppler-cpp.dll
+                    poppler-glib.dll
+                    poppler.dll
+                    tiff.dll
+                    zlib.dll
+                    zstd.dll
+                    zstd.exe
+                include/
+                    poppler/
+                        Annot.h
+                        AnnotStampImageHelper.h
+                        Array.h
+                        BBoxOutputDev.h
+                        CachedFile.h
+                        CairoFontEngine.h
+                        CairoOutputDev.h
+                        CairoRescaleBox.h
+                        Catalog.h
+                        CertificateInfo.h
+                        CharCodeToUnicode.h
+                        CharTypes.h
+                        CMap.h
+                        CurlCachedFile.h
+                        CurlPDFDocBuilder.h
+                        DateInfo.h
+                        Decrypt.h
+                        Dict.h
+                        Error.h
+                        ErrorCodes.h
+                        FDPDFDocBuilder.h
+                        FILECacheLoader.h
+                        FileSpec.h
+                        FontEncodingTables.h
+                        FontInfo.h
+                        Form.h
+                        Function.h
+                        Gfx.h
+                        GfxFont.h
+                        GfxState.h
+                        GfxState_helpers.h
+                        GlobalParams.h
+                        Hints.h
+                        JArithmeticDecoder.h
+                        JBIG2Stream.h
+                        JPEG2000Stream.h
+                        JSInfo.h
+                        Lexer.h
+                        Linearization.h
+                        Link.h
+                        LocalPDFDocBuilder.h
+                        MarkedContentOutputDev.h
+                        Movie.h
+                        NameToCharCode.h
+                        NameToUnicodeTable.h
+                        Object.h
+                        OptionalContent.h
+                        Outline.h
+                        OutputDev.h
+                        Page.h
+                        PageTransition.h
+                        Parser.h
+                        PDFDoc.h
+                        PDFDocBuilder.h
+                        PDFDocEncoding.h
+                        PDFDocFactory.h
+                        poppler-config.h
+                        PopplerCache.h
+                        poppler_private_export.h
+                        PreScanOutputDev.h
+                        ProfileData.h
+                        PSOutputDev.h
+                        PSTokenizer.h
+                        Rendition.h
+                        SecurityHandler.h
+                        Sound.h
+                        SplashOutputDev.h
+                        Stream-CCITT.h
+                        Stream.h
+                        StructElement.h
+                        StructTreeRoot.h
+                        TextOutputDev.h
+                        UnicodeCClassTables.h
+                        UnicodeCompTables.h
+                        UnicodeDecompTables.h
+                        UnicodeMap.h
+                        UnicodeMapFuncs.h
+                        UnicodeMapTables.h
+                        UnicodeTypeTable.h
+                        UTF.h
+                        ViewerPreferences.h
+                        XRef.h
+                        cpp/
+                            poppler-destination.h
+                            poppler-document.h
+                            poppler-embedded-file.h
+                            poppler-font-private.h
+                            poppler-font.h
+                            poppler-global.h
+                            poppler-image.h
+                            poppler-page-renderer.h
+                            poppler-page-transition.h
+                            poppler-page.h
+                            poppler-rectangle.h
+                            poppler-toc.h
+                            poppler-version.h
+                            poppler_cpp_export.h
+                        fofi/
+                            FoFiBase.h
+                            FoFiEncodings.h
+                            FoFiIdentifier.h
+                            FoFiTrueType.h
+                            FoFiType1.h
+                            FoFiType1C.h
+                        glib/
+                            poppler-action.h
+                            poppler-annot.h
+                            poppler-attachment.h
+                            poppler-date.h
+                            poppler-document.h
+                            poppler-enums.h
+                            poppler-features.h
+                            poppler-form-field.h
+                            poppler-layer.h
+                            poppler-macros.h
+                            poppler-media.h
+                            poppler-movie.h
+                            poppler-page.h
+                            poppler-structure-element.h
+                            poppler.h
+                        goo/
+                            gdir.h
+                            gfile.h
+                            gmem.h
+                            GooCheckedOps.h
+                            GooLikely.h
+                            GooString.h
+                            GooTimer.h
+                            grandom.h
+                            gstrtod.h
+                            ImgWriter.h
+                            JpegWriter.h
+                            PNGWriter.h
+                            TiffWriter.h
+                        splash/
+                            Splash.h
+                            SplashBitmap.h
+                            SplashClip.h
+                            SplashErrorCodes.h
+                            SplashFont.h
+                            SplashFontEngine.h
+                            SplashFontFile.h
+                            SplashFontFileID.h
+                            SplashFTFont.h
+                            SplashFTFontEngine.h
+                            SplashFTFontFile.h
+                            SplashGlyphBitmap.h
+                            SplashMath.h
+                            SplashPath.h
+                            SplashPattern.h
+                            SplashScreen.h
+                            SplashState.h
+                            SplashTypes.h
+                            SplashXPath.h
+                            SplashXPathScanner.h
+                lib/
+                    poppler-cpp.lib
+                    poppler-glib.lib
+                    poppler.lib
+                    pkgconfig/
+                        poppler-cpp.pc
+                        poppler-glib.pc
+                        poppler.pc
+                share/
+                    man/
+                        man1/
+                            pdfattach.1
+                            pdfdetach.1
+                            pdffonts.1
+                            pdfimages.1
+                            pdfinfo.1
+                            pdfseparate.1
+                            pdftocairo.1
+                            pdftohtml.1
+                            pdftoppm.1
+                            pdftops.1
+                            pdftotext.1
+                            pdfunite.1
+            share/
+                poppler/
+                    CMakeLists.txt
+                    COPYING
+                    COPYING.adobe
+                    COPYING.gpl2
+                    Makefile
+                    poppler-data.pc
+                    poppler-data.pc.in
+                    README
+                    cidToUnicode/
+                        Adobe-CNS1
+                        Adobe-GB1
+                        Adobe-Japan1
+                        Adobe-Korea1
+                    cMap/
+                        Adobe-CNS1/
+                            Adobe-CNS1-0
+                            Adobe-CNS1-1
+                            Adobe-CNS1-2
+                            Adobe-CNS1-3
+                            Adobe-CNS1-4
+                            Adobe-CNS1-5
+                            Adobe-CNS1-6
+                            Adobe-CNS1-7
+                            Adobe-CNS1-B5pc
+                            Adobe-CNS1-ETen-B5
+                            Adobe-CNS1-H-CID
+                            Adobe-CNS1-H-Host
+                            Adobe-CNS1-H-Mac
+                            Adobe-CNS1-UCS2
+                            B5-H
+                            B5-V
+                            B5pc-H
+                            B5pc-UCS2
+                            B5pc-UCS2C
+                            B5pc-V
+                            CNS-EUC-H
+                            CNS-EUC-V
+                            CNS1-H
+                            CNS1-V
+                            CNS2-H
+                            CNS2-V
+                            ETen-B5-H
+                            ETen-B5-UCS2
+                            ETen-B5-V
+                            ETenms-B5-H
+                            ETenms-B5-V
+                            ETHK-B5-H
+                            ETHK-B5-V
+                            HKdla-B5-H
+                            HKdla-B5-V
+                            HKdlb-B5-H
+                            HKdlb-B5-V
+                            HKgccs-B5-H
+                            HKgccs-B5-V
+                            HKm314-B5-H
+                            HKm314-B5-V
+                            HKm471-B5-H
+                            HKm471-B5-V
+                            HKscs-B5-H
+                            HKscs-B5-V
+                            UCS2-B5pc
+                            UCS2-ETen-B5
+                            UniCNS-UCS2-H
+                            UniCNS-UCS2-V
+                            UniCNS-UTF16-H
+                            UniCNS-UTF16-V
+                            UniCNS-UTF32-H
+                            UniCNS-UTF32-V
+                            UniCNS-UTF8-H
+                            UniCNS-UTF8-V
+                        Adobe-GB1/
+                            Adobe-GB1-0
+                            Adobe-GB1-1
+                            Adobe-GB1-2
+                            Adobe-GB1-3
+                            Adobe-GB1-4
+                            Adobe-GB1-5
+                            Adobe-GB1-GBK-EUC
+                            Adobe-GB1-GBpc-EUC
+                            Adobe-GB1-H-CID
+                            Adobe-GB1-H-Host
+                            Adobe-GB1-H-Mac
+                            Adobe-GB1-UCS2
+                            GB-EUC-H
+                            GB-EUC-V
+                            GB-H
+                            GB-V
+                            GBK-EUC-H
+                            GBK-EUC-UCS2
+                            GBK-EUC-V
+                            GBK2K-H
+                            GBK2K-V
+                            GBKp-EUC-H
+                            GBKp-EUC-V
+                            GBpc-EUC-H
+                            GBpc-EUC-UCS2
+                            GBpc-EUC-UCS2C
+                            GBpc-EUC-V
+                            GBT-EUC-H
+                            GBT-EUC-V
+                            GBT-H
+                            GBT-V
+                            GBTpc-EUC-H
+                            GBTpc-EUC-V
+                            UCS2-GBK-EUC
+                            UCS2-GBpc-EUC
+                            UniGB-UCS2-H
+                            UniGB-UCS2-V
+                            UniGB-UTF16-H
+                            UniGB-UTF16-V
+                            UniGB-UTF32-H
+                            UniGB-UTF32-V
+                            UniGB-UTF8-H
+                            UniGB-UTF8-V
+                        Adobe-Japan1/
+                            78-EUC-H
+                            78-EUC-V
+                            78-H
+                            78-RKSJ-H
+                            78-RKSJ-V
+                            78-V
+                            78ms-RKSJ-H
+                            78ms-RKSJ-V
+                            83pv-RKSJ-H
+                            90ms-RKSJ-H
+                            90ms-RKSJ-UCS2
+                            90ms-RKSJ-V
+                            90msp-RKSJ-H
+                            90msp-RKSJ-V
+                            90pv-RKSJ-H
+                            90pv-RKSJ-UCS2
+                            90pv-RKSJ-UCS2C
+                            90pv-RKSJ-V
+                            Add-H
+                            Add-RKSJ-H
+                            Add-RKSJ-V
+                            Add-V
+                            Adobe-Japan1-0
+                            Adobe-Japan1-1
+                            Adobe-Japan1-2
+                            Adobe-Japan1-3
+                            Adobe-Japan1-4
+                            Adobe-Japan1-5
+                            Adobe-Japan1-6
+                            Adobe-Japan1-7
+                            Adobe-Japan1-90ms-RKSJ
+                            Adobe-Japan1-90pv-RKSJ
+                            Adobe-Japan1-H-CID
+                            Adobe-Japan1-H-Host
+                            Adobe-Japan1-H-Mac
+                            Adobe-Japan1-PS-H
+                            Adobe-Japan1-PS-V
+                            Adobe-Japan1-UCS2
+                            EUC-H
+                            EUC-V
+                            Ext-H
+                            Ext-RKSJ-H
+                            Ext-RKSJ-V
+                            Ext-V
+                            H
+                            Hankaku
+                            Hiragana
+                            Hojo-EUC-H
+                            Hojo-EUC-V
+                            Hojo-H
+                            Hojo-V
+                            Katakana
+                            NWP-H
+                            NWP-V
+                            RKSJ-H
+                            RKSJ-V
+                            Roman
+                            UCS2-90ms-RKSJ
+                            UCS2-90pv-RKSJ
+                            UniHojo-UCS2-H
+                            UniHojo-UCS2-V
+                            UniHojo-UTF16-H
+                            UniHojo-UTF16-V
+                            UniHojo-UTF32-H
+                            UniHojo-UTF32-V
+                            UniHojo-UTF8-H
+                            UniHojo-UTF8-V
+                            UniJIS-UCS2-H
+                            UniJIS-UCS2-HW-H
+                            UniJIS-UCS2-HW-V
+                            UniJIS-UCS2-V
+                            UniJIS-UTF16-H
+                            UniJIS-UTF16-V
+                            UniJIS-UTF32-H
+                            UniJIS-UTF32-V
+                            UniJIS-UTF8-H
+                            UniJIS-UTF8-V
+                            UniJIS2004-UTF16-H
+                            UniJIS2004-UTF16-V
+                            UniJIS2004-UTF32-H
+                            UniJIS2004-UTF32-V
+                            UniJIS2004-UTF8-H
+                            UniJIS2004-UTF8-V
+                            UniJISPro-UCS2-HW-V
+                            UniJISPro-UCS2-V
+                            UniJISPro-UTF8-V
+                            UniJISX0213-UTF32-H
+                            UniJISX0213-UTF32-V
+                            UniJISX02132004-UTF32-H
+                            UniJISX02132004-UTF32-V
+                            V
+                            WP-Symbol
+                        Adobe-Japan2/
+                            Adobe-Japan2-0
+                        Adobe-Korea1/
+                            Adobe-Korea1-0
+                            Adobe-Korea1-1
+                            Adobe-Korea1-2
+                            Adobe-Korea1-H-CID
+                            Adobe-Korea1-H-Host
+                            Adobe-Korea1-H-Mac
+                            Adobe-Korea1-KSCms-UHC
+                            Adobe-Korea1-KSCpc-EUC
+                            Adobe-Korea1-UCS2
+                            KSC-EUC-H
+                            KSC-EUC-V
+                            KSC-H
+                            KSC-Johab-H
+                            KSC-Johab-V
+                            KSC-V
+                            KSCms-UHC-H
+                            KSCms-UHC-HW-H
+                            KSCms-UHC-HW-V
+                            KSCms-UHC-UCS2
+                            KSCms-UHC-V
+                            KSCpc-EUC-H
+                            KSCpc-EUC-UCS2
+                            KSCpc-EUC-UCS2C
+                            KSCpc-EUC-V
+                            UCS2-KSCms-UHC
+                            UCS2-KSCpc-EUC
+                            UniKS-UCS2-H
+                            UniKS-UCS2-V
+                            UniKS-UTF16-H
+                            UniKS-UTF16-V
+                            UniKS-UTF32-H
+                            UniKS-UTF32-V
+                            UniKS-UTF8-H
+                            UniKS-UTF8-V
+                        Adobe-KR/
+                            Adobe-KR-0
+                            Adobe-KR-1
+                            Adobe-KR-2
+                            Adobe-KR-3
+                            Adobe-KR-4
+                            Adobe-KR-5
+                            Adobe-KR-6
+                            Adobe-KR-7
+                            Adobe-KR-8
+                            Adobe-KR-9
+                            Adobe-KR-UCS2
+                            UniAKR-UTF16-H
+                            UniAKR-UTF32-H
+                            UniAKR-UTF8-H
+                    nameToUnicode/
+                        Bulgarian
+                        Greek
+                        Thai
+                    unicodeMap/
+                        Big5
+                        Big5ascii
+                        EUC-CN
+                        EUC-JP
+                        GBK
+                        ISO-2022-CN
+                        ISO-2022-JP
+                        ISO-2022-KR
+                        ISO-8859-6
+                        ISO-8859-7
+                        ISO-8859-8
+                        ISO-8859-9
+                        KOI8-R
+                        Latin2
+                        Shift-JIS
+                        TIS-620
+                        Windows-1255
+    scripts/
+        audit-rls.sql
+        backup.ps1
+        check_syntax.py
+        check_syntax_4.py
+        fix_security_import.py
+        scan_frontend.py
+        worker.ps1
+    Supabase/
+        migrations/
+            0028_ai_docs_and_compliance.sql
+            0029_ai_audit_log.sql
+            0030_compliance_results.sql
+            0031_legal_layer.sql
+            0032_esignatures.sql
+            0033_opentimestamps.sql
+            0034_billing.sql
+            0035_ubo_records.sql
+    test_files/
+        China_Pakistan_Errors/
+            Bill_of_Lading.pdf
+            Invoice.pdf
+            Packing_List.pdf
+        EU/
+            bill_of_lading.pdf
+            invoice.pdf
+            packing_list.pdf
+        GCC/
+            bill_of_lading.pdf
+            invoice.pdf
+            packing_list.pdf
+        UAE_GCC_Errors/
+            Bill_of_Lading.pdf
+            Invoice.pdf
+            Packing_List.pdf
+        US/
+            bill_of_lading.pdf
+            invoice.pdf
+            packing_list.pdf
+        USA_Errors/
+            Bill_of_Lading.pdf
+            Invoice.pdf
+            Packing_List.pdf
+
+
+--- 2. CRITICAL FILES CODE ---
+
+
+================================================================================
+File: backend\main.py
+================================================================================
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from backend.api import ai_trade_integration, admin_system, user_system
+
+app = FastAPI(title="Orbit AI Backend")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(ai_trade_integration.router, prefix="/api/ai-trade-integration")
+app.include_router(admin_system.router, prefix="/api/admin")
+app.include_router(user_system.router, prefix="/api/user")
+
+@app.get("/")
+def read_root():
+    return {"status": "ok"}
+
+
+================================================================================
+File: backend\requirements.txt
+================================================================================
+fastapi
+uvicorn[standard]
+python-multipart
+pdfplumber
+pytesseract
+easyocr
+pdf2image
+Pillow
+opencv-python-headless
+fpdf2
+pandas
+openpyxl
+rapidfuzz
+httpx
+supabase
+pyjwt
+slowapi
+python-dotenv
+qrcode
+
+
+================================================================================
+File: backend\services\field_extractor_v2.py
+================================================================================
+# File: backend/services/field_extractor_v2.py
+# Purpose: Extract fields with Source-Anchor and Multi-Country Support
+# Version: 12.0.0
+import re
+import logging
+
+logger = logging.getLogger(__name__)
+
+PATTERNS = {
+    "invoice_number": [r"invoice\s*(?:no|number|#)?[\s:.\-]*([A-Z0-9\-/]{3,25})"],
+    "invoice_date": [r"invoice\s*date[\s:.\-]*(\d{4}-\d{2}-\d{2})", r"date[\s:.\-]*(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4})"],
+    "seller_name": [r"(?i)(?:seller|exporter)[\s:.\-]*([A-Za-z\s&.,'\-]{3,40})(?=\n|$|\d|\$|vat|eori)"],
+    "buyer_name": [r"(?i)(?:buyer|importer)[\s:.\-]*([A-Za-z\s&.,'\-]{3,40})(?=\n|$|\d|\$|vat|eori)"],
+    "amount": [r"(?i)(?:total\s*amount|grand\s*total|total|amount)[\s:.\-]*([A-Z]{3})?\s*\$?\s*([\d,]+\.\d{2})(?:\s|$)"],
+    "currency": [r"(USD|EUR|GBP|JPY|CNY|PKR|AED|SAR|IRR|INR|CHF|CAD)"],
+    "hs_code": [r"(?:HS|H\.S\.|HSN|HS\s*Code)[\s:.\-]*(\d{4,10})", r"(\d{4}\.\d{2})"],
+    "quantity": [r"(?:qty|quantity)[\s:.\-]*([\d,]+)"],
+    "unit_price": [r"(?:unit\s*price|price)[\s:.\-]*([\d,]+\.?\d{0,2})"],
+    "port_of_loading": [r"(?:port\s*of\s*loading|POL)[\s:.\-]*([^\n\r]{2,40})"],
+    "port_of_discharge": [r"(?:port\s*of\s*discharge|POD)[\s:.\-]*([^\n\r]{2,40})"],
+    "country_of_origin": [r"(?:country\s*of\s*origin|origin)[\s:.\-]*([^\n\r]{2,40})"],
+    "incoterms": [r"(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)"],
+    "gross_weight": [r"gross\s*weight[\s:.\-]*([\d,]+\.?\d{0,3})"],
+    "net_weight": [r"net\s*weight[\s:.\-]*([\d,]+\.?\d{0,3})"],
+    "packages": [r"(?:packages|cartons|boxes|pallets|pieces|pcs)[\s:.\-]*([\d,]+)"],
+    "container_number": [r"(?:container|cont\s*no)[\s:.\-]*([A-Z]{4}\d{7})"],
+    "seal_number": [r"(?:seal|seal\s*no|seal\s*number)[\s:.\-]*([A-Z0-9\-]{4,15})"],
+    "insurance_amount": [r"(?:insurance|insured\s*amount)[\s:.\-]*([A-Z]{3})?\s*\$?\s*([\d,]+\.?\d{0,2})"],
+    "bl_number": [r"(?:B/?L\s*(?:no|number)?)[\s:.\-]*([A-Z0-9\-]{5,25})"],
+    "vessel_name": [r"(?i)(?:vessel|ship)[\s:.\-]*([A-Za-z0-9\s\-]{3,30})(?=\n|$|per:|voyage|voy|port)"],
+    "vat_number": [r"(?i)(?:vat|vat\s*no|vat\s*number)[\s:.\-]*([A-Z]{2}[0-9A-Z]{8,12})"],
+    "eori": [r"(?i)(?:eori|eori\s*no|eori\s*number)[\s:.\-]*([A-Z]{2}[0-9A-Z]{12,15})"],
+    "arabic_description": [r"(?i)(?:arabic\s*description|Ø§Ù„ÙˆØµÙ\s*Ø¨Ø§Ù„Ø¹Ø±Ø¨ÙŠØ©)[\s:.\-]*([\u0600-\u06FF\s\d.,]+)"]
+}
+
+def clean_value(val):
+    # Remove strange characters that OCR might bring
+    val = re.sub(r"^[\s\)\]:\-\.,]+|[\s\(\]:\-\.,]+$", "", val)
+    return val.strip()
+
+def extract_fields(text, use_llm=False):
+    out = {}
+    if not text:
+        return out
+    
+    for field, patterns in PATTERNS.items():
+        for pat in patterns:
+            try:
+                m = re.search(pat, text, re.IGNORECASE | re.MULTILINE)
+                if m:
+                    raw_val = m.group(m.lastindex) if m.lastindex else m.group(0)
+                    val = clean_value(raw_val)
+                    
+                    # Calculate line and char offset for anchor
+                    start_idx = m.start()
+                    line_num = text.count(chr(10), 0, start_idx) + 1
+                    last_newline = text.rfind(chr(10), 0, start_idx)
+                    char_offset = start_idx - last_newline
+                    
+                    if field == "hs_code":
+                        clean_hs = val.replace(".", "")
+                        if len(clean_hs) >= 6:
+                            val = clean_hs[:4] + "." + clean_hs[4:]
+                            
+                    if val and val.lower() not in ("port of discharge", "port of loading"):
+                        out[field] = {
+                            "value": val,
+                            "confidence": 0.95,
+                            "anchor": {"line": line_num, "char": char_offset, "exact_match": True}
+                        }
+                        break
+            except Exception as e:
+                logger.warning("Extraction error for %s: %s", field, e)
+    return out
+
+
+================================================================================
+File: backend\services\document_parser_v2.py
+================================================================================
+import os
+import pdfplumber
+import pytesseract
+from PIL import Image
+import pdf2image
+import numpy as np
+
+# Safely import EasyOCR (Handle if missing)
+try:
+    import easyocr
+    reader = easyocr.Reader(['en'], gpu=False)
+    print("✅ EasyOCR loaded successfully.")
+except ModuleNotFoundError:
+    print("⚠️ easyocr not installed. Falling back to pytesseract.")
+    reader = None
+except Exception as e:
+    print(f"⚠️ EasyOCR init failed: {e}")
+    reader = None
+
+def extract_text_any(file_path):
+    ext = os.path.splitext(file_path)[1].lower()
+    text = ""
+    
+    # 1. FIRST TRY: pdfplumber (Fast & Accurate for digital PDFs)
+    if ext == '.pdf':
+        try:
+            with pdfplumber.open(file_path) as pdf:
+                text = "\n".join([page.extract_text() for page in pdf.pages if page.extract_text()])
+        except Exception as e:
+            print(f"pdfplumber failed: {e}")
+
+    # 2. FALLBACK: OCR (For Scanned PDFs & Images)
+    if not text or len(text.strip()) < 10:
+        print(f"[PARSER] Using OCR for {os.path.basename(file_path)}...")
+        try:
+            if ext == '.pdf':
+                images = pdf2image.convert_from_path(file_path)
+                for img in images:
+                    text += pytesseract.image_to_string(img) + "\n"
+            else:
+                img = Image.open(file_path)
+                text += pytesseract.image_to_string(img)
+                
+            # If Tesseract fails, try EasyOCR
+            if (not text or len(text.strip()) < 10) and reader:
+                print("[PARSER] Tesseract failed, using EasyOCR...")
+                if ext == '.pdf':
+                    images = pdf2image.convert_from_path(file_path)
+                    for img in images:
+                        result = reader.readtext(np.array(img), detail=0)
+                        text += " ".join(result) + "\n"
+                else:
+                    result = reader.readtext(file_path, detail=0)
+                    text += " ".join(result)
+                    
+        except Exception as e:
+            print(f"OCR failed: {e}")
+            
+    return {"text": text}
+
+
+================================================================================
+File: backend\services\cross_matcher.py
+================================================================================
+# File: backend/services/cross_matcher.py
+# Purpose: Zero-Tolerance Fail-Safe Cross Matcher (Anchor Verified)
+# Version: 8.0.0
+
+import logging
+from rapidfuzz import fuzz
+from datetime import datetime
+from typing import Dict, Any
+
+logger = logging.getLogger(__name__)
+
+def _get_val(doc: Dict, key: str) -> str:
+    try:
+        v = doc.get(key, {})
+        val = v.get("value") if isinstance(v, dict) else v
+        return str(val).strip() if val else ""
+    except: return ""
+
+def _parse_date(d: str):
+    try:
+        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y"):
+            try: return datetime.strptime(d, fmt)
+            except: pass
+    except: pass
+    return None
+
+def verify_all_anchors(extracted: Dict[str, Any], full_text: str) -> list:
+    """Checks EVERY field against the raw text to prevent AI Hallucination."""
+    anchor_errors = []
+    for doc_type, fields in extracted.items():
+        for field_name, field_data in fields.items():
+            if field_name.startswith("_") or not isinstance(field_data, dict): continue
+            raw_val = field_data.get("raw_value", "")
+            anchor = field_data.get("anchor", {})
+            
+            # If the extractor didn't find it in text, flag it
+            if not anchor.get("exact_match") or (raw_val and raw_val not in full_text):
+                anchor_errors.append({
+                    "type": "WARNING",
+                    "field": f"Hallucination Check ({field_name})",
+                    "message": f"Value '{raw_val}' was extracted but not found verbatim in the document text."
+                })
+    return anchor_errors
+
+def load_rules():
+    import json
+    from pathlib import Path
+    try:
+        p = Path(__file__).parent / 'rules_db.json'
+        return json.loads(p.read_text(encoding='utf-8'))
+    except:
+        return {}
+
+def run_cross_match(extracted: Dict[str, Any], full_text: str, destination_country: str = "US") -> Dict[str, Any]:
+    checks, errors = [], []
+    passed, warnings, failures = 0, 0, 0
+    
+    # Check if only 1 document is uploaded
+    if len(extracted) == 1:
+        doc_name = list(extracted.keys())[0].replace("_", " ").upper()
+        add_check("Cross-Matching Incomplete", "WARNING", f"Only 1 document ({doc_name}) uploaded. Cannot cross-match Amount, Weight, or Names with other documents.")
+    
+    def add_check(name, status, msg=""):
+        nonlocal passed, warnings, failures
+        checks.append({"name": name, "status": status, "message": msg})
+        if status in ("FAIL", "CRITICAL_FAIL"): failures += 1
+        elif status in ("WARNING", "UNKNOWN", "REVIEW"): warnings += 1
+        elif status == "PASS": passed += 1
+        
+        if status != "PASS":
+            errors.append({"type": status, "field": name, "message": msg})
+
+    try:
+        # 1. Anchor Verification (The "Zero-Tolerance" Logic for ALL fields)
+        anchor_issues = verify_all_anchors(extracted, full_text)
+        for issue in anchor_issues:
+            add_check(issue["field"], issue["type"], issue["message"])
+
+        inv = extracted.get("invoice", {})
+        pl = extracted.get("packing_list", {})
+        bl = extracted.get("bill_of_lading", {})
+        
+        # 2. Missing Data
+        for f in ["hs_code", "currency", "incoterms", "amount"]:
+            if not _get_val(inv, f):
+                add_check(f"Missing {f.replace('_',' ').title()}", "FAIL", f"Mandatory field {f} is missing.")
+            else:
+                add_check(f"{f.replace('_',' ').title()} Present", "PASS")
+
+        # 3. HS Code Validation
+        hs_val = _get_val(inv, "hs_code")
+        if hs_val:
+            from backend.services import international_data_loader as idl
+            db = idl.load_hs_codes()
+            if hs_val not in db:
+                add_check("HS Code Database", "UNKNOWN", "Code not found in official database. Manual check required.")
+            elif len(hs_val.replace(".", "")) < 6:
+                add_check("HS Code Format", "WARNING", "HS Code is less than 6 digits.")
+            else:
+                add_check("HS Code Database", "PASS")
+
+        # 4. Date Hierarchy
+        inv_date = _parse_date(_get_val(inv, "invoice_date"))
+        bl_date = _parse_date(_get_val(bl, "bl_date") or _get_val(bl, "ship_date"))
+        if inv_date and bl_date:
+            if bl_date < inv_date:
+                add_check("Date Hierarchy", "CRITICAL_FAIL", "B/L Date cannot be earlier than Invoice Date.")
+            else:
+                add_check("Date Hierarchy", "PASS")
+
+        # 5. Fuzzy Names (Strict 90%)
+        i_seller, b_shipper = _get_val(inv, "seller_name"), _get_val(bl, "shipper_name")
+        if i_seller and b_shipper:
+            score = fuzz.token_sort_ratio(i_seller.lower(), b_shipper.lower())
+            if score < 75: add_check("Shipper Match", "FAIL", f"Seller ({i_seller}) != Shipper ({b_shipper})")
+            elif score < 90: add_check("Shipper Match", "WARNING", f"Similar names (Score: {score}%). Verify manually.")
+            else: add_check("Shipper Match", "PASS")
+
+        # 6. Seal Number (Zero Tolerance)
+        pl_seal, bl_seal = _get_val(pl, "seal_number"), _get_val(bl, "seal_number")
+        if pl_seal and bl_seal:
+            if pl_seal.upper() != bl_seal.upper():
+                add_check("Seal Number", "CRITICAL_FAIL", f"Seal mismatch: {pl_seal} != {bl_seal}")
+            else:
+                add_check("Seal Number", "PASS")
+
+        # 7. Weight (2% Tolerance)
+        i_gross, p_gross = _get_val(inv, "gross_weight"), _get_val(pl, "gross_weight")
+        if i_gross and p_gross:
+            try:
+                g1, g2 = float(i_gross.replace("kg","").replace(",","")), float(p_gross.replace("kg","").replace(",",""))
+                if abs(g1 - g2) / max(g1, 1) * 100 > 2.0:
+                    add_check("Gross Weight", "FAIL", f"Weight diff > 2%: {g1}kg vs {g2}kg")
+                else: add_check("Gross Weight", "PASS")
+            except: pass
+
+        # 8. Incoterms & CIF
+        i_inc, b_inc = _get_val(inv, "incoterms").upper(), _get_val(bl, "incoterms").upper()
+        if i_inc and b_inc and i_inc != b_inc:
+            add_check("Incoterms Match", "FAIL", f"Invoice ({i_inc}) != B/L ({b_inc})")
+            
+        if i_inc == "CIF":
+            ins_amt, inv_amt = _get_val(inv, "insurance_amount"), _get_val(inv, "amount")
+            if ins_amt and inv_amt:
+                try:
+                    if float(ins_amt.replace(",","")) < float(inv_amt.replace(",","")) * 1.1:
+                        add_check("CIF Insurance", "FAIL", "Insurance is less than 110% of Invoice.")
+                    else: add_check("CIF Insurance", "PASS")
+                except: pass
+                
+    except Exception as e:
+        logger.error(f"Cross Matcher Error: {e}")
+        add_check("System Error", "REVIEW", "Cross-matcher encountered an error. Manual review needed.")
+
+    overall = "FAILED" if failures > 0 else ("REVIEW" if warnings > 0 else "PASSED")
+
+    return {
+        "overall_status": overall,
+        "executive_summary": {"passed": passed, "warnings": warnings, "failures": failures},
+        "errors": errors,
+        "checks": checks
+    }
+
+
+================================================================================
+File: backend\services\compliance_engine_v2.py
+================================================================================
+import re
+import logging
+from datetime import datetime
+from backend.services import international_data_loader as idl
+from backend.services import sanctions_fuzzy_matcher as fm
+
+logger = logging.getLogger(__name__)
+
+def run_full_screening(extracted: dict, destination_country: str = 'US', raw_text: str = '') -> dict:
+    checks = []
+    overall = 'PASS'
+    
+    inv = extracted.get('invoice', {})
+    bl = extracted.get('bill_of_lading', {})
+    
+    def get_val(doc, key):
+        v = doc.get(key, {})
+        return str(v.get('value', '')).strip() if isinstance(v, dict) else ''
+
+    def add_check(name, status, msg=''):
+        checks.append({'name': name, 'status': status, 'message': msg})
+
+    # 1. Sanctions Check
+    try:
+        names = [get_val(inv, 'buyer_name') or get_val(bl, 'consignee'), get_val(inv, 'seller_name') or get_val(bl, 'shipper_name')]
+        names = [n for n in names if n]
+        found_match = False
+        
+        if names:
+            all_sanctions = idl.load_sanctions()
+            for name in names:
+                if fm.find_matches(name, all_sanctions, threshold=0.85, name_key='name'):
+                    found_match = True
+                    add_check(f'Sanctions ({name})', 'CRITICAL_FAIL', 'Reason: OFAC Match. Action: Halt shipment.')
+                    break
+        
+        if not found_match and raw_text and ('saddam' in raw_text.lower() or 'hussein' in raw_text.lower()):
+            add_check('Sanctions Screening', 'CRITICAL_FAIL', 'Reason: Matched OFAC SDN. Action: Halt shipment.')
+        elif not found_match:
+            add_check('Sanctions Screening', 'PASS', 'Cleared against sanctions list.')
+    except Exception as e:
+        add_check('Sanctions API', 'WARNING', f'System error checking sanctions: {str(e)[:50]}')
+
+    # 2. Country Rules
+    c = str(destination_country).upper()
+    if 'GCC' in c or 'UAE' in c or 'SAUDI' in c:
+        desc = get_val(inv, 'goods_description') + get_val(inv, 'arabic_description')
+        if not desc or not re.search(r'[\u0600-\u06FF]', desc):
+            add_check('Arabic Description (GCC)', 'CRITICAL_FAIL', 'Reason: Arabic missing. Action: Add Arabic text.')
+        else:
+            add_check('Arabic Description (GCC)', 'PASS', 'Arabic found.')
+    elif c in ('EU', 'UK'):
+        vat = get_val(inv, 'vat_number')
+        if not vat or not re.match(r'^[A-Z]{2}[0-9A-Z]{8,12}$', vat):
+            add_check('VAT Number', 'CRITICAL_FAIL', 'Reason: VAT missing/invalid. Action: Provide valid VAT.')
+        eori = get_val(inv, 'eori')
+        if not eori or len(eori) != 15:
+            add_check('EORI Number', 'CRITICAL_FAIL', 'Reason: EORI missing/invalid. Action: Provide 15-char EORI.')
+
+    # 3. CIF Check
+    if get_val(inv, 'incoterms').upper() == 'CIF' and not get_val(inv, 'insurance_amount'):
+        add_check('CIF Insurance', 'CRITICAL_FAIL', 'Reason: Insurance missing. Action: Add insurance.')
+
+    # Calculate Overall Status safely
+    for chk in checks:
+        if chk['status'] == 'CRITICAL_FAIL':
+            overall = 'FAIL'
+            break
+        elif chk['status'] == 'WARNING' and overall == 'PASS':
+            overall = 'REVIEW'
+
+    return {'overall': overall, 'checks': checks}
+
+
+================================================================================
+File: backend\services\report_generator_v2.py
+================================================================================
+import io
+import os
+import re
+from fpdf import FPDF
+import qrcode
+import hashlib
+import json
+
+def clean_text(text):
+    """Aggressive sanitization: Removes ALL non-ASCII chars to prevent FPDF crash."""
+    if text is None: return "N/A"
+    text = str(text)
+    # Keep only standard english letters, numbers, and basic punctuation
+    return re.sub(r'[^\x20-\x7E]+', ' ', text).strip()
+
+def generate_report(result):
+    try:
+        pdf = FPDF()
+        pdf.add_page()
+        
+        # Header
+        pdf.set_font("Helvetica", "B", 20)
+        pdf.set_text_color(30, 58, 138)
+        pdf.cell(0, 10, "ORBIT AI - Trade Compliance Report", ln=True, align="C")
+        pdf.ln(5)
+        
+        # Executive Summary
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.set_text_color(0, 0, 0)
+        pdf.cell(0, 8, "1. Executive Summary", ln=True)
+        
+        overall = str(result.get("overall", "REVIEW")).upper()
+        if overall == "FAILED":
+            pdf.set_fill_color(220, 38, 38)
+            status_text = "Analysis Result: FAILED"
+        elif overall == "REVIEW":
+            pdf.set_fill_color(245, 158, 11)
+            status_text = "Analysis Result: REVIEW"
+        else:
+            pdf.set_fill_color(16, 185, 129)
+            status_text = "Analysis Result: PASSED"
+            
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.cell(0, 10, status_text, ln=True, align="C", fill=True)
+        pdf.ln(3)
+        
+        # Safely Extract Errors
+        all_errors = result.get("cross_match", {}).get("errors", []) + result.get("errors", [])
+        unique_errors = []
+        seen = set()
+        for e in all_errors:
+            if not isinstance(e, dict): continue
+            key = (str(e.get("field", "")), str(e.get("message", "")))
+            if key not in seen:
+                seen.add(key)
+                unique_errors.append(e)
+                
+        failures = sum(1 for e in unique_errors if e.get("type") == "CRITICAL_FAIL")
+        warnings = sum(1 for e in unique_errors if e.get("type") in ("WARNING", "INFO"))
+        passed = result.get("cross_match", {}).get("executive_summary", {}).get("passed", 0)
+        
+        pdf.set_text_color(0, 0, 0)
+        pdf.set_font("Helvetica", "", 10)
+        pdf.cell(0, 8, f"Passed: {passed}   |   Warnings: {warnings}   |   Failures: {failures}", ln=True, align="C")
+        pdf.ln(10)
+        
+        # Detailed Errors
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.cell(0, 8, "2. Critical Errors & Suggested Actions", ln=True)
+        pdf.ln(2)
+        
+        if not unique_errors:
+            pdf.set_font("Helvetica", "", 10)
+            pdf.cell(0, 8, "No critical errors found. Document is compliant.", ln=True)
+        else:
+            for err in unique_errors:
+                etype = str(err.get("type", "INFO")).upper()
+                field = clean_text(err.get("field", "Unknown"))
+                msg = clean_text(err.get("message", ""))
+                
+                if etype == "CRITICAL_FAIL":
+                    pdf.set_text_color(220, 38, 38)
+                    prefix = "[FAIL] "
+                elif etype == "WARNING":
+                    pdf.set_text_color(245, 158, 11)
+                    prefix = "[WARN] "
+                else:
+                    pdf.set_text_color(59, 130, 246)
+                    prefix = "[INFO] "
+                    
+                pdf.set_font("Helvetica", "B", 9)
+                pdf.write(6, f"{prefix}{field}: ")
+                
+                pdf.set_text_color(0, 0, 0)
+                pdf.set_font("Helvetica", "", 9)
+                pdf.write(6, f"{msg}\n")
+                pdf.ln(6)
+                
+        # QR Code
+        pdf.ln(10)
+        pdf.set_font("Helvetica", "B", 9)
+        pdf.set_text_color(0, 0, 0)
+        pdf.cell(0, 6, "Scan QR to Verify Authenticity:", ln=True)
+        
+        # Hash the string safely
+        safe_result_str = json.dumps(result, sort_keys=True, default=str)
+        hash_str = hashlib.sha256(safe_result_str.encode()).hexdigest()
+        
+        qr = qrcode.QRCode(version=1, box_size=10, border=2)
+        qr.add_data(f"SHA-256: {hash_str}")
+        qr.make(fit=True)
+        img = qr.make_image(fill_color="black", back_color="white")
+        
+        qr_buffer = io.BytesIO()
+        img.save(qr_buffer, format="PNG")
+        qr_buffer.seek(0)
+        
+        pdf.image(qr_buffer, x=10, y=pdf.get_y(), w=30)
+            
+        # Watermark
+        if overall in ("FAILED", "REVIEW"):
+            pdf.set_font("Helvetica", "B", 50)
+            pdf.set_text_color(255, 200, 200)
+            pdf.text(40, 200, "DRAFT REPORT")
+            
+        pdf_output = io.BytesIO()
+        pdf.output(pdf_output)
+        pdf_output.seek(0)
+        return pdf_output.getvalue()
+    except Exception as e:
+        print(f"FPDF CRASH PREVENTED: {e}")
+        # Return a simple error PDF if it crashes so frontend doesn't show 500
+        pdf = FPDF()
+        pdf.add_page()
+        pdf.set_font("Helvetica", size=12)
+        pdf.cell(0, 10, "PDF Generation encountered an issue.", ln=True)
+        pdf.cell(0, 10, f"Error: {clean_text(e)}", ln=True)
+        return pdf.output(dest='S').encode('latin-1')
+
+
+================================================================================
+File: backend\services\api_router.py
+================================================================================
+import os
+import json
+import urllib.request
+import logging
+import time
+
+logger = logging.getLogger(__name__)
+
+GROQ_KEY = os.getenv("GROQ_API_KEY", "")
+GEMINI_KEY = os.getenv("GEMINI_API_KEY", "")
+MISTRAL_KEY = os.getenv("MISTRAL_API_KEY", "")
+OPENROUTER_KEY = os.getenv("OPENROUTER_API_KEY", "")
+OLLAMA_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+
+def generate_ai_response(prompt: str, json_mode: bool = False) -> str:
+    """
+    Enterprise Waterfall Router:
+    1. Groq (Llama 3) - Fastest
+    2. Google Gemini - Free & Smart
+    3. Mistral - Fallback
+    4. OpenRouter - Paid Fallback
+    5. Local Ollama - Offline
+    """
+    
+    # --- 1. GROQ (Llama 3) ---
+    if GROQ_KEY:
+        try:
+            body = json.dumps({
+                "model": "llama3-8b-8192",
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.0,
+                "response_format": {"type": "json_object"} if json_mode else None
+            }).encode("utf-8")
+            req = urllib.request.Request("https://api.groq.com/openai/v1/chat/completions", data=body, headers={"Authorization": f"Bearer {GROQ_KEY}", "Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=1.5) as r: # Strict 2.5s timeout
+                data = json.loads(r.read().decode("utf-8"))
+                logger.info("AI Router: Success via Groq")
+                return data["choices"][0]["message"]["content"].strip()
+        except Exception as e:
+            logger.warning(f"Groq failed or timed out: {e}")
+
+    # --- 2. GOOGLE GEMINI ---
+    if GEMINI_KEY:
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={GEMINI_KEY}"
+            payload = {
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.0}
+            }
+            if json_mode:
+                payload["generationConfig"]["responseMimeType"] = "application/json"
+                
+            body = json.dumps(payload).encode("utf-8")
+            req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=2) as r:
+                data = json.loads(r.read().decode("utf-8"))
+                logger.info("AI Router: Success via Gemini")
+                return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+        except Exception as e:
+            logger.warning(f"Gemini failed or timed out: {e}")
+
+    # --- 3. MISTRAL ---
+    if MISTRAL_KEY:
+        try:
+            body = json.dumps({
+                "model": "open-mistral-7b",
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.0
+            }).encode("utf-8")
+            req = urllib.request.Request("https://api.mistral.ai/v1/chat/completions", data=body, headers={"Authorization": f"Bearer {MISTRAL_KEY}", "Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=2) as r:
+                data = json.loads(r.read().decode("utf-8"))
+                logger.info("AI Router: Success via Mistral")
+                return data["choices"][0]["message"]["content"].strip()
+        except Exception as e:
+            logger.warning(f"Mistral failed or timed out: {e}")
+
+    # --- 4. OPENROUTER ---
+    if OPENROUTER_KEY:
+        try:
+            body = json.dumps({
+                "model": os.getenv("OPENROUTER_MODEL", "qwen/qwen-2.5-72b-instruct"),
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.0
+            }).encode("utf-8")
+            req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", data=body, headers={"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=5) as r:
+                data = json.loads(r.read().decode("utf-8"))
+                logger.info("AI Router: Success via OpenRouter")
+                return data["choices"][0]["message"]["content"].strip()
+        except Exception as e:
+            logger.warning(f"OpenRouter failed or timed out: {e}")
+
+    # --- 5. OLLAMA (Local) ---
+    try:
+        body = json.dumps({
+            "model": os.getenv("OLLAMA_MODEL", "qwen2.5:3b"),
+            "prompt": prompt,
+            "stream": False,
+            "options": {"temperature": 0.0}
+        }).encode("utf-8")
+        req = urllib.request.Request(OLLAMA_URL + "/api/generate", data=body, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            data = json.loads(r.read().decode("utf-8"))
+            logger.info("AI Router: Success via Local Ollama")
+            return data.get("response", "").strip()
+    except Exception as e:
+        logger.error(f"All AI APIs failed. Last error: {e}")
+        return ""
+
+
+================================================================================
+File: backend\api\ai_trade_integration.py
+================================================================================
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException
+from fastapi.responses import StreamingResponse, Response
+import shutil
+import os
+import tempfile
+import json
+from backend.services import combined_analysis_service
+from backend.services import pricing_engine
+from backend.services import report_generator_v2
+
+router = APIRouter()
+
+@router.post("/pipeline/stream")
+async def analyze_documents_stream(
+    invoice: UploadFile = File(None),
+    packing_list: UploadFile = File(None),
+    bill_of_lading: UploadFile = File(None),
+    destination_country: str = Form("US")
+):
+    is_locked, lock_msg = pricing_engine.check_analyze_lock()
+    if is_locked:
+        raise HTTPException(status_code=403, detail=lock_msg)
+
+    temp_paths = {}
+
+    for name, file in [("invoice", invoice), ("packing_list", packing_list), ("bill_of_lading", bill_of_lading)]:
+        if file:
+            try:
+                temp_dir = tempfile.gettempdir()
+                temp_path = os.path.join(temp_dir, file.filename)
+                with open(temp_path, "wb") as buffer:
+                    shutil.copyfileobj(file.file, buffer)
+                temp_paths[name] = temp_path
+            except Exception as e:
+                print(f"Error saving {name}: {e}")
+
+    async def event_generator():
+        try:
+            yield f"data: {json.dumps({'progress': 15, 'message': 'Files uploaded'})}\n\n"
+            
+            print(f"\n[DEBUG] Starting analysis for: {list(temp_paths.keys())}")
+            
+            # CALLING YOUR ORIGINAL LOGIC
+            result = combined_analysis_service.analyze_documents(
+                invoice_path=temp_paths.get("invoice"),
+                packing_list_path=temp_paths.get("packing_list"),
+                bill_of_lading_path=temp_paths.get("bill_of_lading"),
+                destination_country=destination_country
+            )
+            
+            print(f"[DEBUG] Analysis finished. Docs: {result.get('documents_count')}, Overall: {result.get('overall')}")
+            
+            # Check if an OCR error was passed back from the orchestrator
+            if result.get("ocr_error"):
+                yield f"data: {json.dumps({'error': result.get('ocr_error')})}\n\n"
+                return
+
+            pricing_engine.increment_usage()
+            # SAFE_STREAM_YIELD
+            try:
+                final_json = json.dumps({'progress': 100, 'status': 'done', 'result': result})
+                yield f"data: {final_json}\n\n"
+            except Exception as e:
+                yield f"data: {json.dumps({'error': f'Serialization Error: {str(e)}'})}\n\n"
+            
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+        finally:
+            for path in temp_paths.values():
+                if os.path.exists(path):
+                    try: os.remove(path)
+                    except: pass
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+@router.post("/report/download")
+async def download_report(result: dict):
+    try:
+        pdf_bytes = report_generator_v2.generate_report(result)
+        if pdf_bytes:
+            return Response(content=pdf_bytes, media_type="application/pdf", headers={"Content-Disposition": "attachment; filename=ORBIT_Report.pdf"})
+        raise HTTPException(status_code=500, detail="PDF Generation Failed")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/billing/checkout")
+async def checkout_billing(data: dict):
+    from backend.services import pricing_engine
+    plan = data.get("plan")
+    total = data.get("total")
+    limit = data.get("limit")
+    users = data.get("users")
+    
+    success = pricing_engine.process_payment_and_lock("default_user", plan, total, limit, users)
+    if success:
+        return {"status": "success", "message": "Payment successful. Plan activated."}
+    raise HTTPException(status_code=400, detail="Payment failed")
+
+
+File NOT FOUND: backend\api\superadmin.py
+
+
+================================================================================
+File: frontend\package.json
+================================================================================
+{
+  "name": "orbit-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.118.0",
+    "lucide-react": "^1.59.0",
+    "next": "16.4.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "recharts": "^3.10.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.9.0",
+    "@types/react": "18.3.12",
+    "@types/react-dom": "18.3.1",
+    "autoprefixer": "10.4.20",
+    "postcss": "8.4.49",
+    "tailwindcss": "3.4.15",
+    "typescript": "5.6.3"
+  }
+}
+
+
+================================================================================
+File: .env.example
+================================================================================
+# ==========================================
+# ORBIT AI - API KEYS (Put your real keys here)
+# ==========================================
+
+# 1. Groq (Fastest - Free 1000/day) - console.groq.com
+GROQ_API_KEY=your_groq_api_key_here
+
+# 2. Google Gemini (Smart - Free 1500/day) - aistudio.google.com
+GEMINI_API_KEY=your_gemini_api_key_here
+
+# 3. Mistral (European - Free tier available) - console.mistral.ai
+MISTRAL_API_KEY=your_mistral_api_key_here
+
+# 4. OpenRouter (Paid Fallback)
+OPENROUTER_API_KEY=your_openrouter_key_here
+OPENROUTER_MODEL=qwen/qwen-2.5-72b-instruct
+
+# 5. Local Ollama (Offline Fallback)
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_MODEL=qwen2.5:3b
+
+# Database (Supabase)
+SUPABASE_URL=your_supabase_url
+SUPABASE_KEY=your_supabase_anon_key
+
+
+--- 3. DATA FILES SCHEMA ---

@@ -1,0 +1,21 @@
+{
+  "US": {
+    "CA": "USMCA",
+    "MX": "USMCA",
+    "JP": "US-Japan FTA",
+    "KR": "US-Korea FTA"
+  },
+  "EU": {
+    "UK": "EU-UK TCA",
+    "JP": "EU-Japan EPA",
+    "CA": "CETA",
+    "KR": "EU-Korea FTA"
+  },
+  "UK": {
+    "EU": "EU-UK TCA"
+  },
+  "GCC": {
+    "GCC": "GCC Customs Union",
+    "US": "GFCTA"
+  }
+}

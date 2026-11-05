@@ -1,0 +1,66 @@
+# File: backend/config.py
+# Purpose: Environment configuration and settings
+# Version: 1.1.0
+# Dependencies: pydantic-settings
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from functools import lru_cache
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables."""
+
+    # App
+    APP_NAME: str = "ORBIT Trust Core"
+    APP_VERSION: str = "1.0.0"
+    ENVIRONMENT: str = "development"
+    DEBUG: bool = True
+
+    # Supabase
+    SUPABASE_URL: str
+    SUPABASE_ANON_KEY: str
+    SUPABASE_SERVICE_KEY: str
+
+    # JWT
+    JWT_SECRET: str
+    JWT_ALGORITHM: str = "HS256"
+    JWT_EXPIRE_MINUTES: int = 60 * 24 * 7
+
+    # Payment
+    PAYMENT_PROVIDER: str = "manual"
+    MANUAL_BANK_NAME: str = "Meezan Bank"
+    MANUAL_BANK_ACCOUNT: str = ""
+    MANUAL_BANK_HOLDER: str = ""
+
+    # Payment providers (future)
+    STRIPE_SECRET_KEY: str = ""
+    STRIPE_WEBHOOK_SECRET: str = ""
+    PADDLE_API_KEY: str = ""
+    PAYONEER_API_KEY: str = ""
+
+    # AI
+    OPENROUTER_API_KEY: str = ""
+    OPENROUTER_MODEL: str = "qwen/qwen-2.5-coder-32b-instruct"
+
+    # Email
+    RESEND_API_KEY: str = ""
+    FROM_EMAIL: str = "onboarding@resend.dev"
+    EMAIL_VERIFY_EXPIRE_MINUTES: int = 60 * 24
+
+    # CORS
+    FRONTEND_URL: str = "http://localhost:3000"
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=True,
+        extra="ignore",
+    )
+
+
+@lru_cache()
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

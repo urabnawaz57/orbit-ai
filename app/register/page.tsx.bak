@@ -1,0 +1,221 @@
+"use client";
+import { useState, FormEvent, Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
+import { api, ApiError } from "@/lib/api";
+import { useRedirectIfAuthed } from "@/lib/hooks";
+import { useToast } from "@/lib/toast";
+import Input from "@/components/Input";
+import Button from "@/components/Button";
+import LegalNotice from "@/components/LegalNotice";
+
+const COUNTRIES = [
+  { c: "PK", n: "Pakistan" }, { c: "AE", n: "UAE" }, { c: "SA", n: "Saudi Arabia" },
+  { c: "US", n: "USA" }, { c: "GB", n: "UK" }, { c: "DE", n: "Germany" },
+  { c: "FR", n: "France" }, { c: "IN", n: "India" }, { c: "BD", n: "Bangladesh" },
+  { c: "TR", n: "Turkey" }, { c: "MY", n: "Malaysia" }, { c: "ID", n: "Indonesia" },
+  { c: "EG", n: "Egypt" }, { c: "NG", n: "Nigeria" }, { c: "ZA", n: "South Africa" },
+  { c: "KE", n: "Kenya" }, { c: "CN", n: "China" }, { c: "JP", n: "Japan" },
+  { c: "KR", n: "South Korea" }, { c: "AU", n: "Australia" }, { c: "CA", n: "Canada" },
+  { c: "NZ", n: "New Zealand" }, { c: "SG", n: "Singapore" }, { c: "QA", n: "Qatar" },
+];
+
+const TERMS_VERSION = "1.0.0";
+
+interface RegisterResponse {
+  ok: boolean; user_id?: string; email?: string;
+  message?: string; detail?: string; error?: string;
+}
+
+function RegisterForm() {
+  const ready = useRedirectIfAuthed();
+  const router = useRouter();
+  const params = useSearchParams();
+  const toast = useToast();
+  const inviteToken = params.get("invite") || "";
+
+  const [form, setForm] = useState({
+    email: "", password: "", confirm: "",
+    full_name: "", company_name: "", phone: "", country: "PK",
+  });
+  const [accepted, setAccepted] = useState(false);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  function update<K extends keyof typeof form>(k: K, v: string) {
+    setForm((f) => ({ ...f, [k]: v }));
+  }
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+
+    if (!accepted) { setError("Please accept the Terms & Conditions to continue"); return; }
+
+    const name = form.full_name.trim();
+    if (name.length < 2) { setError("Full name must be at least 2 characters"); return; }
+
+    const email = form.email.trim().toLowerCase();
+    if (!/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(email)) {
+      setError("Enter a valid email"); return;
+    }
+
+    if (form.password.length < 8) { setError("Password must be at least 8 characters"); return; }
+    if (form.password !== form.confirm) { setError("Passwords do not match"); return; }
+
+    const phone = form.phone.trim();
+    if (phone && phone.length > 32) { setError("Phone too long"); return; }
+    const company = form.company_name.trim();
+    if (company && company.length > 200) { setError("Company name too long"); return; }
+
+    setLoading(true);
+    try {
+      const res = await api.post<RegisterResponse>(
+        "/api/auth/register",
+        {
+          email,
+          password: form.password,
+          full_name: name,
+          country: form.country,
+          company_name: company || null,
+          phone: phone || null,
+        },
+        { auth: false }
+      );
+
+      if (res.ok) {
+        // Save T&C acceptance silently after successful registration
+        try {
+          const tokenResp = await api.post<{ ok: boolean; token?: string }>(
+            "/api/auth/login",
+            { email, password: form.password },
+            { auth: false }
+          );
+          // Ignore login failure (email not yet verified) — T&C accept happens on login instead
+        } catch { /* ignore */ }
+
+        toast.success("Account created. Check your email.", "Welcome");
+        const nextParams = new URLSearchParams();
+        nextParams.set("sent", "1");
+        nextParams.set("email", email);
+        nextParams.set("terms", TERMS_VERSION);
+        if (inviteToken) nextParams.set("invite", inviteToken);
+        router.push(`/verify-email?${nextParams.toString()}`);
+        return;
+      }
+      setError(res.detail || res.error || "Registration failed");
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.status === 409) setError("This email is already registered");
+        else if (err.status === 422) setError("Please check your input");
+        else if (err.status === 429) setError("Too many attempts. Wait a moment.");
+        else setError(err.detail);
+      } else {
+        setError("Network error. Check your connection.");
+      }
+      toast.error("Registration failed", "Error");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  if (!ready) return <div className="p-8 text-center text-gray-400">Loading…</div>;
+
+  return (
+    <div className="mx-auto max-w-md px-4 py-16">
+      <h1 className="text-2xl font-bold text-gray-900">Create account</h1>
+      <p className="mt-1 text-sm text-gray-600">
+        {inviteToken ? "Accept your escrow invitation" : "Start using ORBIT escrow"}
+      </p>
+      {inviteToken && (
+        <div className="mt-3 rounded-md border border-blue-200 bg-blue-50 p-3 text-xs text-blue-800">
+          You were invited to an escrow. Complete registration, verify your email,
+          then login to accept.
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+        <Input label="Full name" value={form.full_name}
+          onChange={(e) => update("full_name", e.target.value)} required />
+        <Input label="Company name (optional)" value={form.company_name}
+          onChange={(e) => update("company_name", e.target.value)} />
+
+        <Input label="Email" type="email" autoComplete="email" value={form.email}
+          onChange={(e) => update("email", e.target.value)} required />
+
+        <div className="space-y-1">
+          <label className="block text-sm font-medium text-gray-700">Country</label>
+          <select
+            className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500"
+            value={form.country}
+            onChange={(e) => update("country", e.target.value)}
+          >
+            {COUNTRIES.map((c) => (<option key={c.c} value={c.c}>{c.n}</option>))}
+          </select>
+        </div>
+
+        <Input label="Phone (optional)" type="tel" value={form.phone}
+          onChange={(e) => update("phone", e.target.value)}
+          placeholder="+92 300 1234567" />
+
+        <Input label="Password" type="password" autoComplete="new-password"
+          value={form.password} onChange={(e) => update("password", e.target.value)}
+          helper="At least 8 characters" required />
+        <Input label="Confirm password" type="password" autoComplete="new-password"
+          value={form.confirm} onChange={(e) => update("confirm", e.target.value)} required />
+
+        {/* T&C acceptance */}
+        <label className="flex items-start gap-3 rounded-md border border-gray-200 bg-gray-50 p-3 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={accepted}
+            onChange={(e) => setAccepted(e.target.checked)}
+            className="mt-0.5 h-4 w-4 accent-brand-600"
+            required
+          />
+          <span className="text-xs text-gray-700 leading-relaxed">
+            I agree to the{" "}
+            <a href="/legal/terms" target="_blank" className="font-medium text-brand-600 hover:underline">
+              Terms &amp; Conditions
+            </a>{" "}
+            and{" "}
+            <a href="/legal/privacy" target="_blank" className="font-medium text-brand-600 hover:underline">
+              Privacy Policy
+            </a>{" "}
+            (v{TERMS_VERSION}). I understand ORBIT acts as an escrow agent only and is not a party to the transaction.
+          </span>
+        </label>
+
+        {error && (
+          <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+            {error}
+          </div>
+        )}
+
+        <Button type="submit" fullWidth loading={loading} disabled={!accepted}>
+          Register
+        </Button>
+      </form>
+
+      <div className="mt-4"><LegalNotice variant="compact" /></div>
+
+      <p className="mt-6 text-center text-sm text-gray-600">
+        Already have an account?{" "}
+        <Link
+          href={inviteToken ? `/login?invite=${encodeURIComponent(inviteToken)}` : "/login"}
+          className="font-medium text-brand-600 hover:underline"
+        >
+          Login
+        </Link>
+      </p>
+    </div>
+  );
+}
+
+export default function RegisterPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-center text-gray-400">Loading…</div>}>
+      <RegisterForm />
+    </Suspense>
+  );
+}
