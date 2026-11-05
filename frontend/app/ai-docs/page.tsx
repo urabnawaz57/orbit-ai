@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import React, { useState, useEffect, useRef, ChangeEvent, DragEvent } from "react";
 import { UploadCloud, FileText, X, CheckCircle2, AlertCircle, Loader2, FileBox, Package } from "lucide-react";
@@ -171,7 +171,7 @@ export default function AIDocsPage() {
     abortControllerRef.current = new AbortController();
 
     try {
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+      const backendUrl = process.env.NEXT_PUBLIC_API_URL || "https://orbit-ai-2j6f.onrender.com";
       const res = await fetch(`${backendUrl}/api/ai-trade-integration/pipeline/stream`, {
         method: "POST", body: formData, signal: abortControllerRef.current.signal,
       });
