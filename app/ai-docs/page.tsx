@@ -1,7 +1,7 @@
 ﻿"use client";
 
 import React, { useState, useEffect, useRef, ChangeEvent, DragEvent } from "react";
-import { UploadCloud, FileText, X, CheckCircle2, AlertCircle, Loader2, FileBox, Package, ShieldAlert } from "lucide-react";
+import { UploadCloud, FileText, X, CheckCircle2, AlertCircle, Loader2, FileBox, Package, Sparkles, ArrowRight, ShieldAlert } from "lucide-react";
 import Link from "next/link";
 import CombinedAnalysisPanel from "@/components/CombinedAnalysisPanel";
 
@@ -37,7 +37,7 @@ const FileUploadBox: React.FC<FileUploadBoxProps> = ({
       onDragOver={(e) => onDragOver(e, type)}
       onDragLeave={onDragLeave}
       onDrop={(e) => onDrop(e, type)}
-      className={`relative flex flex-col items-center justify-center p-8 rounded-xl border-2 border-dashed transition-all duration-200 ${
+      className={`relative flex flex-col items-center justify-center p-6 sm:p-8 rounded-xl border-2 border-dashed transition-all duration-200 ${
         isActive ? "border-sky-500 bg-sky-50" : file ? "border-emerald-300 bg-emerald-50/30" : "border-slate-300 bg-white hover:bg-slate-50 hover:border-sky-400"
       }`}
     >
@@ -51,25 +51,25 @@ const FileUploadBox: React.FC<FileUploadBoxProps> = ({
       />
       {!file ? (
         <>
-          <div className={`p-4 rounded-full mb-4 transition-colors ${isActive ? "bg-sky-100 text-sky-600" : "bg-slate-100 text-slate-500"}`}>
-            <Icon size={32} />
+          <div className={`p-3 sm:p-4 rounded-full mb-3 sm:mb-4 transition-colors ${isActive ? "bg-sky-100 text-sky-600" : "bg-slate-100 text-slate-500"}`}>
+            <Icon className="w-6 h-6 sm:w-8 sm:h-8" />
           </div>
-          <h3 className="text-sm font-bold text-slate-700 text-center mb-1">{title}</h3>
-          <p className="text-xs text-slate-500 text-center">Click or drag file here</p>
-          <p className="text-[10px] text-slate-400 mt-2 text-center uppercase tracking-wider">PDF, JPG, PNG (Max 10MB)</p>
+          <h3 className="text-sm sm:text-base font-bold text-slate-700 text-center mb-1">{title}</h3>
+          <p className="text-xs text-slate-500 text-center">Click or drag file</p>
+          <p className="text-[9px] sm:text-[10px] text-slate-400 mt-1 sm:mt-2 text-center uppercase tracking-wider">PDF, JPG, PNG (Max 10MB)</p>
         </>
       ) : (
         <div className="w-full flex flex-col items-center z-20 pointer-events-none">
-          <div className="p-4 rounded-full mb-4 bg-emerald-100 text-emerald-600">
-            <CheckCircle2 size={32} />
+          <div className="p-3 sm:p-4 rounded-full mb-3 sm:mb-4 bg-emerald-100 text-emerald-600">
+            <CheckCircle2 className="w-6 h-6 sm:w-8 sm:h-8" />
           </div>
-          <h3 className="text-sm font-bold text-slate-800 text-center mb-1 truncate w-full px-4">{file.name}</h3>
-          <p className="text-xs text-emerald-600 font-medium">Ready for analysis</p>
+          <h3 className="text-xs sm:text-sm font-bold text-slate-800 text-center mb-1 truncate w-full px-2">{file.name}</h3>
+          <p className="text-[10px] sm:text-xs text-emerald-600 font-medium">Ready</p>
           <button
             onClick={(e) => { e.preventDefault(); e.stopPropagation(); onRemove(type); }}
-            className="mt-4 px-4 py-1.5 text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-full transition-colors flex items-center gap-1 pointer-events-auto"
+            className="mt-3 sm:mt-4 px-3 sm:px-4 py-1.5 text-[10px] sm:text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-full transition-colors flex items-center gap-1 pointer-events-auto"
           >
-            <X size={14} /> Remove
+            <X size={12} /> Remove
           </button>
         </div>
       )}
@@ -87,34 +87,26 @@ export default function AIDocsPage() {
   const [pdfBase64, setPdfBase64] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState<FileType | null>(null);
 
-  // SaaS Logic States
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
   const [currentScans, setCurrentScans] = useState(0);
   const [scansLimit, setScansLimit] = useState(10);
+  const [isExpired, setIsExpired] = useState(false);
 
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  // Load Limits on Mount
   useEffect(() => {
     const planLimits: Record<string, number> = { free: 10, basic: 100, pro: 300, business: 1000, annual_pro: 3600 };
     const savedPlan = localStorage.getItem("orbit_plan") || "free";
     const savedScans = parseInt(localStorage.getItem("orbit_scans") || "0", 10);
     const savedDate = localStorage.getItem("orbit_cycle_end");
 
-    // Reset logic on load
     const now = new Date();
-    if (savedDate && new Date(savedDate) < now) {
-       localStorage.setItem("orbit_scans", "0");
-       setCurrentScans(0);
-    } else {
-       setCurrentScans(savedScans);
-    }
+    if (savedDate && new Date(savedDate) < now) setIsExpired(true);
 
+    setCurrentScans(savedScans);
     setScansLimit(planLimits[savedPlan] || 10);
 
-    return () => {
-      if (abortControllerRef.current) abortControllerRef.current.abort();
-    };
+    return () => { if (abortControllerRef.current) abortControllerRef.current.abort(); };
   }, []);
 
   const validateFile = (file: File): boolean => {
@@ -143,14 +135,8 @@ export default function AIDocsPage() {
     }
   };
 
-  const handleDragOver = (e: DragEvent<HTMLDivElement>, type: FileType) => {
-    e.preventDefault(); e.stopPropagation(); setDragActive(type);
-  };
-
-  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault(); e.stopPropagation(); setDragActive(null);
-  };
-
+  const handleDragOver = (e: DragEvent<HTMLDivElement>, type: FileType) => { e.preventDefault(); e.stopPropagation(); setDragActive(type); };
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => { e.preventDefault(); e.stopPropagation(); setDragActive(null); };
   const handleDrop = (e: DragEvent<HTMLDivElement>, type: FileType) => {
     e.preventDefault(); e.stopPropagation(); setDragActive(null); setErrorMessage("");
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
@@ -168,10 +154,10 @@ export default function AIDocsPage() {
   };
 
   const getLoadingText = (prog: number) => {
-    if (prog < 20) return "Uploading secure documents...";
-    if (prog < 50) return "Running OCR Extraction...";
-    if (prog < 80) return "Checking 20 Deterministic Rules...";
-    return "Generating tamper-proof PDF...";
+    if (prog < 20) return "Uploading documents...";
+    if (prog < 50) return "Running OCR...";
+    if (prog < 80) return "Checking Rules...";
+    return "Generating PDF...";
   };
 
   const handleReset = () => {
@@ -181,12 +167,7 @@ export default function AIDocsPage() {
 
   const handleAnalyze = async () => {
     if (!files.invoice || !files.pl || !files.bl) return;
-
-    // CRITICAL SAAS LOGIC: Check Limit BEFORE Upload
-    if (currentScans >= scansLimit) {
-      setShowUpgradeModal(true);
-      return; 
-    }
+    if (currentScans >= scansLimit || isExpired) { setShowUpgradeModal(true); return; }
 
     setStatus("uploading"); setProgress(0); setErrorMessage(""); setResultData(null); setPdfBase64(null);
 
@@ -232,7 +213,12 @@ export default function AIDocsPage() {
             if (dataStr === "[DONE]") continue;
             try {
               const parsed = JSON.parse(dataStr);
-              if (parsed.error) { setErrorMessage(parsed.error); setStatus("error"); return; }
+              if (parsed.error) { 
+                if (parsed.error.includes("Limit") || parsed.error.includes("Upgrade") || parsed.error.includes("Expired")) {
+                   setShowUpgradeModal(true); setStatus("idle"); return;
+                }
+                setErrorMessage(parsed.error); setStatus("error"); return; 
+              }
               if (parsed.progress !== undefined) setProgress(parsed.progress);
               if (parsed.result) finalResult = parsed.result;
               if (parsed.FINAL_PDF_BASE64) finalPdf = parsed.FINAL_PDF_BASE64;
@@ -242,11 +228,9 @@ export default function AIDocsPage() {
       }
 
       if (finalResult) {
-        // Success: Increment scan counter
         const newCount = currentScans + 1;
         setCurrentScans(newCount);
         localStorage.setItem("orbit_scans", newCount.toString());
-
         setProgress(100); setResultData(finalResult); 
         if (finalPdf) setPdfBase64(finalPdf);
         setStatus("success");
@@ -256,7 +240,7 @@ export default function AIDocsPage() {
 
     } catch (err: any) {
       if (err.name === "AbortError") return;
-      setErrorMessage(err.message || "An unexpected network error occurred.");
+      setErrorMessage(err.message || "Network error occurred.");
       setStatus("error");
     }
   };
@@ -270,87 +254,99 @@ export default function AIDocsPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 py-12 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-slate-50 py-8 sm:py-12 px-4 sm:px-6 lg:px-8">
       <div className="max-w-5xl mx-auto">
-        <div className="mb-8 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        
+        {/* Header Responsive */}
+        <div className="mb-6 sm:mb-8 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
-            <h1 className="text-3xl font-extrabold text-slate-900 tracking-tight">AI Document Analysis</h1>
-            <p className="mt-2 text-slate-500 text-sm sm:text-base">Upload Commercial Invoice, Packing List, and Bill of Lading for strict UCP 600 compliance screening.</p>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">AI Document Analysis</h1>
+            <p className="mt-1 sm:mt-2 text-slate-500 text-xs sm:text-base">Upload Invoice, PL, and B/L for UCP 600 screening.</p>
           </div>
-          {/* Show current usage to user */}
-          <div className="bg-white px-4 py-2 border border-slate-200 rounded-xl text-sm font-semibold text-slate-600 shadow-sm shrink-0">
-            Scans Used: <span className="text-sky-600">{currentScans}</span> / {scansLimit}
+          <div className={`px-3 py-1.5 sm:px-4 sm:py-2 border rounded-xl text-xs sm:text-sm font-semibold shadow-sm shrink-0 ${isExpired || currentScans >= scansLimit ? "bg-rose-50 border-rose-200 text-rose-700" : "bg-white border-slate-200 text-slate-600"}`}>
+            {isExpired ? "Subscription Expired" : <>Scans: <span className="text-sky-600 font-bold">{currentScans}</span> / {scansLimit}</>}
           </div>
         </div>
 
         <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
-          <div className="p-6 sm:p-8">
-            <div className="mb-8 max-w-sm">
-              <label className="block text-sm font-semibold text-slate-700 mb-2">Destination Country (Customs Rules)</label>
-              <select value={country} onChange={(e) => setCountry(e.target.value)} disabled={status === "uploading"} className="w-full px-4 py-3 border border-slate-300 rounded-xl text-sm bg-slate-50 focus:bg-white focus:ring-2 focus:ring-sky-500 focus:border-sky-500 outline-none transition-all">
+          <div className="p-4 sm:p-8">
+            
+            <div className="mb-6 sm:mb-8 max-w-full sm:max-w-sm">
+              <label className="block text-xs sm:text-sm font-semibold text-slate-700 mb-1.5 sm:mb-2">Destination Country</label>
+              <select value={country} onChange={(e) => setCountry(e.target.value)} disabled={status === "uploading"} className="w-full px-3 py-2.5 sm:px-4 sm:py-3 border border-slate-300 rounded-xl text-xs sm:text-sm bg-slate-50 focus:bg-white focus:ring-2 focus:ring-sky-500 outline-none transition-all">
                 <option value="US">United States (CBP)</option>
                 <option value="EU">European Union (UCC)</option>
                 <option value="UK">United Kingdom (CDS)</option>
                 <option value="GCC">GCC (Middle East)</option>
                 <option value="PK">Pakistan (WeBOC)</option>
-                <option value="CN">China (GACC)</option>
               </select>
             </div>
 
             {status === "error" && (
-              <div className="mb-6 p-4 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-3 animate-in fade-in slide-in-from-top-2">
-                <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+              <div className="mb-4 sm:mb-6 p-3 sm:p-4 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2 sm:gap-3">
+                <AlertCircle className="w-4 h-4 sm:w-5 sm:h-5 text-rose-600 shrink-0 mt-0.5" />
                 <div>
-                  <h4 className="text-sm font-bold text-rose-800">Analysis Failed</h4>
-                  <p className="text-sm text-rose-600 mt-1">{errorMessage}</p>
+                  <h4 className="text-xs sm:text-sm font-bold text-rose-800">Analysis Failed</h4>
+                  <p className="text-[10px] sm:text-sm text-rose-600 mt-0.5">{errorMessage}</p>
                 </div>
               </div>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+            {/* Upload Boxes: 1 col on mobile, 3 cols on desktop */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-6 mb-6 sm:mb-8">
               <FileUploadBox type="invoice" title="Commercial Invoice" icon={FileText} isActive={dragActive === "invoice"} file={files.invoice} status={status} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop} onFileChange={handleFileChange} onRemove={removeFile} />
               <FileUploadBox type="pl" title="Packing List" icon={Package} isActive={dragActive === "pl"} file={files.pl} status={status} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop} onFileChange={handleFileChange} onRemove={removeFile} />
               <FileUploadBox type="bl" title="Bill of Lading" icon={FileBox} isActive={dragActive === "bl"} file={files.bl} status={status} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop} onFileChange={handleFileChange} onRemove={removeFile} />
             </div>
 
             {status === "uploading" && (
-              <div className="mb-8 p-6 bg-slate-50 border border-slate-200 rounded-xl">
+              <div className="mb-6 sm:mb-8 p-4 sm:p-6 bg-slate-50 border border-slate-200 rounded-xl">
                 <div className="flex justify-between items-center mb-2">
-                  <span className="text-sm font-semibold text-sky-700 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> {getLoadingText(progress)}</span>
-                  <span className="text-sm font-bold text-sky-700">{progress}%</span>
+                  <span className="text-xs sm:text-sm font-semibold text-sky-700 flex items-center gap-1.5 sm:gap-2"><Loader2 className="w-3 h-3 sm:w-4 sm:h-4 animate-spin" /> {getLoadingText(progress)}</span>
+                  <span className="text-xs sm:text-sm font-bold text-sky-700">{progress}%</span>
                 </div>
-                <div className="w-full bg-slate-200 rounded-full h-2.5 overflow-hidden"><div className="bg-sky-600 h-2.5 rounded-full transition-all duration-300 ease-out" style={{ width: `${progress}%` }}></div></div>
+                <div className="w-full bg-slate-200 rounded-full h-2 sm:h-2.5 overflow-hidden">
+                  <div className="bg-sky-600 h-2 sm:h-2.5 rounded-full transition-all duration-300 ease-out" style={{ width: `${progress}%` }}></div>
+                </div>
               </div>
             )}
 
-            <div className="flex items-center justify-between pt-4 border-t border-slate-100">
-              <p className="text-xs text-slate-500 max-w-md hidden sm:block">By clicking Analyze, you agree that documents are processed strictly via secure compliance rules.</p>
-              <button onClick={handleAnalyze} disabled={!files.invoice || !files.pl || !files.bl || status === "uploading"} className={`w-full sm:w-auto px-8 py-3.5 rounded-xl font-bold text-sm shadow-sm transition-all flex items-center justify-center gap-2 ${!files.invoice || !files.pl || !files.bl || status === "uploading" ? "bg-slate-300 text-slate-500 cursor-not-allowed" : "bg-sky-600 hover:bg-sky-700 text-white hover:shadow-md"}`}>
-                {status === "uploading" ? (<><Loader2 className="w-5 h-5 animate-spin" />Processing...</>) : (<><UploadCloud className="w-5 h-5" />Analyze Documents</>)}
+            <div className="flex flex-col sm:flex-row items-center justify-between pt-4 border-t border-slate-100 gap-4">
+              <p className="text-[10px] sm:text-xs text-slate-500 max-w-md hidden sm:block">By clicking Analyze, you agree to secure compliance rules.</p>
+              <button onClick={handleAnalyze} disabled={!files.invoice || !files.pl || !files.bl || status === "uploading"} className={`w-full sm:w-auto px-6 py-3 sm:px-8 sm:py-3.5 rounded-xl font-bold text-xs sm:text-sm shadow-sm transition-all flex items-center justify-center gap-2 ${!files.invoice || !files.pl || !files.bl || status === "uploading" ? "bg-slate-300 text-slate-500 cursor-not-allowed" : "bg-sky-600 hover:bg-sky-700 text-white hover:shadow-md"}`}>
+                {status === "uploading" ? (<><Loader2 className="w-4 h-4 animate-spin" />Processing...</>) : (<><UploadCloud className="w-4 h-4" />Analyze Documents</>)}
               </button>
             </div>
+
           </div>
         </div>
       </div>
 
-      {/* ---> UPGRADE MODAL (Shows when limit reached) <--- */}
+      {/* UPGRADE MODAL (Responsive) */}
       {showUpgradeModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden animate-in zoom-in-95">
-            <div className="p-6 text-center">
-              <div className="mx-auto w-16 h-16 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mb-4">
-                <ShieldAlert className="w-8 h-8" />
+          <div className="bg-white rounded-3xl shadow-2xl w-[95%] sm:w-full max-w-md overflow-hidden animate-in zoom-in-95 relative">
+            <div className="h-24 sm:h-32 bg-gradient-to-br from-indigo-500 via-purple-500 to-sky-500 flex items-center justify-center">
+              <div className="p-3 sm:p-4 bg-white/20 rounded-full backdrop-blur-md shadow-inner">
+                 <Sparkles className="w-8 h-8 sm:w-10 sm:h-10 text-white animate-pulse" />
               </div>
-              <h3 className="text-xl font-bold text-slate-900 mb-2">Scan Limit Reached</h3>
-              <p className="text-sm text-slate-500 mb-6 leading-relaxed">
-                You have used all <strong>{scansLimit}</strong> scans available in your current plan. To continue analyzing documents, please upgrade your package.
+            </div>
+            <div className="p-5 sm:p-8 text-center -mt-6 sm:-mt-8 relative z-10">
+              <div className="inline-block px-3 py-1 sm:px-4 sm:py-1.5 bg-rose-100 text-rose-700 text-[10px] sm:text-xs font-extrabold uppercase tracking-wider rounded-full mb-3 sm:mb-4 border border-rose-200">
+                Upgrade Required
+              </div>
+              <h3 className="text-xl sm:text-2xl font-extrabold text-slate-900 mb-2">
+                {isExpired ? "Subscription Expired" : "Free Trial Ended"}
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-500 mb-6 sm:mb-8 leading-relaxed px-2 sm:px-4">
+                {isExpired ? "Your billing cycle has ended. Renew to continue processing." : "You have used all 10 free scans. Upgrade for higher limits and priority support."}
               </p>
-              <div className="flex flex-col gap-3">
-                <Link href="/dashboard/settings" className="w-full py-3 bg-sky-600 hover:bg-sky-700 text-white font-bold rounded-xl transition-all shadow-sm text-center">
-                  Upgrade Package Now
+              <div className="space-y-2.5 sm:space-y-3">
+                <Link href="/dashboard/settings" className="w-full py-3 sm:py-3.5 bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-700 hover:to-indigo-700 text-white font-bold text-xs sm:text-sm rounded-xl transition-all shadow-md flex items-center justify-center gap-2 group">
+                  View Pricing Plans <ArrowRight className="w-3 h-3 sm:w-4 sm:h-4 group-hover:translate-x-1 transition-transform" />
                 </Link>
-                <button onClick={() => setShowUpgradeModal(false)} className="w-full py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl transition-all">
-                  Cancel
+                <button onClick={() => setShowUpgradeModal(false)} className="w-full py-2.5 sm:py-3 bg-slate-50 hover:bg-slate-100 text-slate-600 font-bold text-xs sm:text-sm rounded-xl transition-all border border-slate-200">
+                  Maybe Later
                 </button>
               </div>
             </div>

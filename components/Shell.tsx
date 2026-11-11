@@ -1,7 +1,7 @@
 ﻿"use client";
 
 import React, { useState } from "react";
-import { usePathname } from "next/navigation"; // Imported for routing check
+import { usePathname } from "next/navigation";
 import Sidebar from "./Sidebar";
 import TopBar from "./TopBar";
 import SupportWidget from "./SupportWidget";
@@ -10,8 +10,12 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const pathname = usePathname();
 
-  // Check if current route is admin panel
-  const isAdminRoute = pathname?.startsWith("/admin");
+  // Hide Sidebar and TopBar on Login and Register pages
+  const isAuthPage = pathname === "/login" || pathname === "/register";
+  
+  if (isAuthPage) {
+    return <>{children}</>;
+  }
 
   return (
     <div className="flex h-screen w-full bg-slate-50 overflow-hidden relative">
@@ -26,9 +30,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
         </main>
       </div>
       
-      {/* Only show Support Widget if NOT on admin route */}
-      {!isAdminRoute && <SupportWidget />}
-      
+      {!pathname?.startsWith("/admin") && <SupportWidget />}
     </div>
   );
 }
