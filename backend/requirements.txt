@@ -1,7 +1,7 @@
 fastapi
 uvicorn[standard]
 python-multipart
-pdfplumber
+pdfplumberA
 pytesseract
 easyocr
 pdf2image
@@ -17,3 +17,8 @@ pyjwt
 slowapi
 python-dotenv
 qrcode
+pydantic-settings
+filelockbcrypt==4.0.1
+passlib[bcrypt]
+pydantic-settings
+filelock
