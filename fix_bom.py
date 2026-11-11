@@ -1,18 +1,32 @@
-﻿import os
+﻿$content = @"
+{
+  "name": "orbit-ai-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "next": "14.2.15",
+    "react": "^18",
+    "react-dom": "^18",
+    "lucide-react": "^0.294.0"
+  },
+  "devDependencies": {
+    "typescript": "^5",
+    "@types/node": "^20",
+    "@types/react": "^18",
+    "@types/react-dom": "^18",
+    "tailwindcss": "^3.3.0",
+    "postcss": "^8",
+    "autoprefixer": "^10.0.1"
+  }
+}
+"@
 
-print("--- Removing Hidden BOM Character from main.py ---")
-main_path = "backend/main.py"
-
-if os.path.exists(main_path):
-    # Read using utf-8-sig which automatically strips the hidden BOM if present
-    with open(main_path, "r", encoding="utf-8-sig") as f:
-        content = f.read()
-
-    # Write back using standard utf-8 which does NOT add the BOM
-    with open(main_path, "w", encoding="utf-8") as f:
-        f.write(content)
-        
-    print("[OK] Hidden character removed. main.py is now clean.")
-else:
-    print("[ERROR] backend/main.py not found.")
-
+# Yeh line file ko BOM ke baghair save karegi
+$utf8NoBom = New-Object System.Text.UTF8Encoding $false
+[System.IO.File]::WriteAllText("E:\orbit\frontend\package.json", $content, $utf8NoBom)
+Write-Host "✅ package.json fixed without hidden characters!" -ForegroundColor Green
