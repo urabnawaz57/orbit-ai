@@ -21,6 +21,7 @@ app.add_middleware(SlowAPIMiddleware)
 
 # 2. Strict CORS
 
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -31,6 +32,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
 
 
 # 3. Advanced Security Headers & Middleware
