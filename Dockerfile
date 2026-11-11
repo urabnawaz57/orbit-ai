@@ -18,6 +18,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-EXPOSE 8000
-
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Render dynamically assigns a PORT, so we use the shell to expand it. 
+# If PORT is not set (local dev), it defaults to 8000.
+CMD uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8000}
