@@ -1,7 +1,7 @@
 fastapi
 uvicorn[standard]
 python-multipart
-pdfplumberA
+pdfplumber
 pytesseract
 easyocr
 pdf2image
