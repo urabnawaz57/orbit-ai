@@ -5,7 +5,7 @@ import { CheckCircle, XCircle, AlertTriangle, Download, RefreshCw, ShieldCheck, 
 
 interface Props {
   result: any;
-  pdfBase64: string | null;
+  pdfBase64?: string | null; // Made optional so it doesn't crash if missing
   onReset: () => void;
 }
 
@@ -41,37 +41,49 @@ export default function CombinedAnalysisPanel({ result, pdfBase64, onReset }: Pr
     return "bg-amber-500";
   };
 
-  const handleDownloadPDF = () => {
-    if (!pdfBase64) {
-      setDownloadError("PDF data is missing from the backend response. Check browser console.");
-      console.log("Current result payload:", result);
-      return;
-    }
-
+  // FIXED: Robust PDF Download Logic (Handles both SSE Base64 and API Fallback)
+  const handleDownloadPDF = async () => {
     setDownloadError(null);
     setIsDownloading(true);
 
     try {
-      // 1. Remove any data URI prefix if exists (e.g. data:application/pdf;base64,)
-      let base64String = pdfBase64;
-      if (base64String.includes(",")) {
-        base64String = base64String.split(",")[1];
+      // 1. If Base64 is provided via SSE, decode and download
+      if (pdfBase64) {
+        let base64String = pdfBase64;
+        if (base64String.includes(",")) {
+          base64String = base64String.split(",")[1];
+        }
+
+        const byteCharacters = atob(base64String);
+        const byteNumbers = new Array(byteCharacters.length);
+        for (let i = 0; i < byteCharacters.length; i++) {
+          byteNumbers[i] = byteCharacters.charCodeAt(i);
+        }
+        const byteArray = new Uint8Array(byteNumbers);
+        const blob = new Blob([byteArray], { type: "application/pdf" });
+        
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `Orbit_AI_Report_${new Date().getTime()}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+        return; // Exit if successful
       }
 
-      // 2. Decode Base64
-      const byteCharacters = atob(base64String);
-      const byteNumbers = new Array(byteCharacters.length);
+      // 2. Fallback: If no Base64, call the backend API directly
+      const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+      const res = await fetch(`${backendUrl}/api/ai-trade-integration/report/download`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(result),
+      });
       
-      // 3. Convert to Uint8Array
-      for (let i = 0; i < byteCharacters.length; i++) {
-        byteNumbers[i] = byteCharacters.charCodeAt(i);
-      }
-      const byteArray = new Uint8Array(byteNumbers);
+      if (!res.ok) throw new Error("Failed to generate PDF report from server.");
       
-      // 4. Create Blob
-      const blob = new Blob([byteArray], { type: "application/pdf" });
-      
-      // 5. Create invisible <a> tag and download
+      const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -80,10 +92,10 @@ export default function CombinedAnalysisPanel({ result, pdfBase64, onReset }: Pr
       a.click();
       a.remove();
       window.URL.revokeObjectURL(url);
-      
+
     } catch (error: any) {
       console.error("PDF Download Failed:", error);
-      setDownloadError(`PDF Decode Failed: ${error.message || "Invalid Base64 string"}`);
+      setDownloadError(`Error: ${error.message || "Could not generate PDF."}`);
     } finally {
       setIsDownloading(false);
     }
@@ -116,14 +128,14 @@ export default function CombinedAnalysisPanel({ result, pdfBase64, onReset }: Pr
               <div className="text-3xl font-bold">{result.risk_score ?? 0}<span className="text-lg text-white/60">/100</span></div>
             </div>
             <div className="flex gap-3 w-full sm:w-auto">
+              {/* Button is now ALWAYS active and says Download PDF */}
               <button 
                 onClick={handleDownloadPDF} 
-                disabled={isDownloading || !pdfBase64} 
+                disabled={isDownloading} 
                 className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-5 py-3 bg-white text-slate-800 font-bold rounded-xl hover:bg-slate-50 transition-colors shadow-sm disabled:opacity-70 disabled:cursor-not-allowed"
-                title={!pdfBase64 ? "PDF data not received from backend" : "Download PDF"}
               >
                 {isDownloading ? <Loader2 className="w-5 h-5 animate-spin" /> : <Download className="w-5 h-5" />} 
-                {!pdfBase64 ? "No PDF" : "PDF"}
+                {isDownloading ? "Generating..." : "Download PDF"}
               </button>
               <button onClick={onReset} className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-5 py-3 bg-black/20 hover:bg-black/30 text-white font-bold rounded-xl transition-colors shadow-sm">
                 <RefreshCw className="w-5 h-5" /> New
@@ -158,7 +170,6 @@ export default function CombinedAnalysisPanel({ result, pdfBase64, onReset }: Pr
         {/* Content */}
         <div className="p-6 bg-white min-h-[400px]">
           
-          {/* Tab 1: Compliance */}
           {activeTab === "compliance" && (
             <div className="space-y-4">
               {result.compliance && result.compliance.length > 0 ? (
@@ -185,7 +196,6 @@ export default function CombinedAnalysisPanel({ result, pdfBase64, onReset }: Pr
             </div>
           )}
 
-          {/* Tab 2: Cross-Match */}
           {activeTab === "cross_match" && (
             <div className="space-y-6">
               <div className="grid grid-cols-3 gap-4">
@@ -230,7 +240,6 @@ export default function CombinedAnalysisPanel({ result, pdfBase64, onReset }: Pr
             </div>
           )}
 
-          {/* Tab 3: Extracted */}
           {activeTab === "extracted" && (
             <div>
               {result.extracted && Object.keys(result.extracted).length > 0 ? (
@@ -260,7 +269,6 @@ export default function CombinedAnalysisPanel({ result, pdfBase64, onReset }: Pr
               )}
             </div>
           )}
-
         </div>
       </div>
     </div>

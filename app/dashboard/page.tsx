@@ -3,11 +3,25 @@
 import React, { useState, useEffect } from "react";
 import { FileText, ShieldAlert, Clock, Activity, Search, AlertTriangle } from "lucide-react";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from "recharts";
+import Link from "next/link"; // ADDED: Next.js Link for navigation
 
-interface DashboardStats { totalScans: number; blockedRisks: number; savedHours: number; avgConfidence: number; }
+interface DashboardStats {
+  totalScans: number;
+  blockedRisks: number;
+  savedHours: number;
+  avgConfidence: number;
+}
+
 interface ChartDataPoint { name: string; scans: number; }
 interface PieDataPoint { name: string; value: number; color: string; }
-interface ActivityRecord { id: string; date: string; invoiceNo: string; buyer: string; status: "PASS" | "FAIL" | "REVIEW"; riskScore: number; }
+interface ActivityRecord { 
+  id: string; 
+  date: string; 
+  invoiceNo: string; 
+  buyer: string; 
+  status: "PASS" | "FAIL" | "REVIEW"; 
+  riskScore: number; 
+}
 
 export default function DashboardPage() {
   const [stats, setStats] = useState<DashboardStats>({ totalScans: 0, blockedRisks: 0, savedHours: 0, avgConfidence: 0 });
@@ -22,27 +36,51 @@ export default function DashboardPage() {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [fetchError, setFetchError] = useState<string | null>(null);
 
+  // FETCH REAL DATA FROM BACKEND
   useEffect(() => {
     const fetchDashboardData = async () => {
-      setIsLoading(true); setFetchError(null);
+      setIsLoading(true); 
+      setFetchError(null);
+      
       try {
-        await new Promise((resolve) => setTimeout(resolve, 800));
-        setStats({ totalScans: 0, blockedRisks: 0, savedHours: 0, avgConfidence: 0 });
-        setChartData([
+        const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+        
+        const res = await fetch(`${backendUrl}/api/dashboard-stats`, {
+           method: "GET",
+           headers: {
+               "Content-Type": "application/json",
+               "X-User-ID": "00000000-0000-0000-0000-000000000000" 
+           }
+        });
+
+        if (!res.ok) {
+            throw new Error("Failed to fetch dashboard data");
+        }
+
+        const data = await res.json();
+
+        setStats(data.stats || { totalScans: 0, blockedRisks: 0, savedHours: 0, avgConfidence: 0 });
+        setChartData(data.chartData || [
           { name: "Mon", scans: 0 }, { name: "Tue", scans: 0 }, { name: "Wed", scans: 0 },
           { name: "Thu", scans: 0 }, { name: "Fri", scans: 0 }, { name: "Sat", scans: 0 }, { name: "Sun", scans: 0 },
         ]);
-        setPieData([
+        setPieData(data.pieData || [
           { name: "Passed", value: 0, color: "#10b981" },
           { name: "Warnings", value: 0, color: "#f59e0b" },
           { name: "Failures", value: 0, color: "#ef4444" },
         ]);
+        setRecentActivity(data.recentActivity || []);
+
+      } catch (error: any) {
+        console.error("Dashboard Error:", error);
+        setFetchError("Could not load real-time data. Please ensure the backend is running.");
+        setStats({ totalScans: 0, blockedRisks: 0, savedHours: 0, avgConfidence: 0 });
         setRecentActivity([]);
-      } catch (error) {
-        console.error("Failed to fetch dashboard data", error);
-        setFetchError("Failed to load dashboard data. Please check your connection.");
-      } finally { setIsLoading(false); }
+      } finally { 
+        setIsLoading(false); 
+      }
     };
+    
     fetchDashboardData();
   }, []);
 
@@ -77,13 +115,17 @@ export default function DashboardPage() {
           <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Overview</h1>
           <p className="text-sm text-slate-500 mt-1">Welcome back. Here is your real-time activity.</p>
         </div>
-        <button className="flex items-center justify-center gap-2 px-5 py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm rounded-xl transition-colors shadow-sm">
-          <FileText className="w-4 h-4" /> New Scan
-        </button>
+        
+        {/* FIXED: Wrapped Button in Link to navigate to /ai-docs */}
+        <Link href="/ai-docs">
+          <button className="flex items-center justify-center gap-2 px-5 py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm rounded-xl transition-colors shadow-sm cursor-pointer">
+            <FileText className="w-4 h-4" /> New Scan
+          </button>
+        </Link>
       </div>
 
       {fetchError && (
-        <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl flex items-center gap-3 text-rose-700 animate-in fade-in slide-in-from-top-2">
+        <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl flex items-center gap-3 text-amber-700 animate-in fade-in slide-in-from-top-2">
           <AlertTriangle className="w-5 h-5 shrink-0" />
           <p className="text-sm font-semibold">{fetchError}</p>
         </div>
@@ -142,7 +184,7 @@ export default function DashboardPage() {
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
                 <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: "#64748b", fontSize: 12 }} dy={10} />
-                <YAxis axisLine={false} tickLine={false} tick={{ fill: "#64748b", fontSize: 12 }} />
+                <YAxis axisLine={false} tickLine={false} tick={{ fill: "#64748b", fontSize: 12 }} allowDecimals={false} />
                 <Tooltip contentStyle={{ borderRadius: "12px", border: "none", boxShadow: "0 4px 6px -1px rgb(0 0 0 / 0.1)" }} cursor={{ stroke: "#cbd5e1", strokeWidth: 1, strokeDasharray: "3 3" }} />
                 <Area type="monotone" dataKey="scans" stroke="#0ea5e9" strokeWidth={3} fillOpacity={1} fill="url(#colorScans)" />
               </AreaChart>

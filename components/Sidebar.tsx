@@ -22,7 +22,7 @@ const NAV_ITEMS = [
 
 export default function Sidebar({ isOpen, onClose }: SidebarProps) {
   const pathname = usePathname();
-  const { user } = useUser();
+  const { user } = useUser(); // Dynamic User Data
 
   return (
     <aside className={`fixed inset-y-0 left-0 z-50 w-64 bg-slate-900 flex flex-col transition-transform duration-300 ease-in-out md:static md:translate-x-0 ${isOpen ? "translate-x-0" : "-translate-x-full"}`}>
@@ -52,7 +52,8 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
           </div>
           <div className="flex-1 min-w-0">
             <p className="text-sm font-semibold text-white truncate">{user.name}</p>
-            <p className="text-xs text-slate-400 truncate">Pro Plan</p>
+            {/* Dynamic Plan: Capitalizes the first letter (e.g., 'free' -> 'Free Plan') */}
+            <p className="text-xs text-slate-400 truncate capitalize">{user.plan || "Free"} Plan</p>
           </div>
         </div>
       </div>

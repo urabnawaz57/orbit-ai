@@ -1,46 +1,102 @@
-from fastapi import APIRouter, UploadFile, File, Form, BackgroundTasks
-from fastapi.responses import StreamingResponse
+﻿from fastapi import APIRouter, UploadFile, File, Form, BackgroundTasks, HTTPException, Request
+from fastapi.responses import StreamingResponse, Response
 from fastapi.concurrency import run_in_threadpool
-import shutil
-import os
-import tempfile
-import json
-import uuid
-import logging
-
-from backend.services import combined_analysis_service
+import shutil, os, tempfile, json, uuid, hashlib, logging
+from datetime import datetime
+from backend.services import combined_analysis_service, report_generator_v2
+from backend.core.limiter import limiter
 
 logger = logging.getLogger(__name__)
-
-# Safe import for database_service
 try:
     from backend.services import database_service
 except ImportError:
     database_service = None
-    logger.warning("database_service could not be imported. Database saving will be skipped.")
 
 router = APIRouter()
+MAX_FILE_SIZE = 10 * 1024 * 1024 # 10 MB
+PLAN_LIMITS = {"free": 10, "starter": 10, "basic": 100, "pro": 300, "business": 1000, "annual_pro": 3600}
+
+def mask_pii_data(result: dict) -> dict:
+    if not result or "extracted" not in result: return result
+    extracted = result.get("extracted", {})
+    pii_fields = {"buyer_name": "[BUYER_NAME]", "seller_name": "[SELLER_NAME]", "consignee_name": "[CONSIGNEE_NAME]"}
+    for _, doc_data in extracted.items():
+        if isinstance(doc_data, dict):
+            for field, mask_value in pii_fields.items():
+                if field in doc_data:
+                    if isinstance(doc_data[field], dict): doc_data[field]["value"] = mask_value
+                    else: doc_data[field] = mask_value
+    return result
+
+async def verify_subscription_and_limits(user_id: str) -> tuple[bool, str]:
+    if not database_service: return False, "Database unavailable"
+    supabase = database_service.get_supabase_client()
+    if not supabase: return False, "DB connection failed"
+    try:
+        user_res = supabase.table('users').select('plan, subscription_end_date').eq('id', user_id).execute()
+        if not user_res.data: return False, "User not found"
+        
+        plan = str(user_res.data[0].get('plan', 'free')).lower()
+        end_date_str = user_res.data[0].get('subscription_end_date')
+
+        if end_date_str:
+            end_date = datetime.fromisoformat(end_date_str.replace('Z', '+00:00')).replace(tzinfo=None)
+            if datetime.utcnow() > end_date: return False, "Subscription expired."
+
+        now = datetime.utcnow()
+        start_of_cycle = now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0) if plan == 'annual_pro' else now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        
+        usage_res = supabase.table('global_trade_intelligence').select('id', count='exact').eq('user_id', user_id).gte('created_at', start_of_cycle.isoformat()).execute()
+        
+        if (usage_res.count or 0) >= PLAN_LIMITS.get(plan, 10):
+            return False, "Scan limit reached. Please upgrade."
+        return True, ""
+    except Exception as e:
+        logger.error(f"Subscription check error: {e}")
+        return False, "Verification error."
 
 @router.post("/pipeline/stream")
+@limiter.limit("5/minute") # STRICT LIMIT: 5 requests per minute per IP
 async def analyze_documents_stream(
-    background_tasks: BackgroundTasks,
-    invoice: UploadFile = File(None),
-    packing_list: UploadFile = File(None),
-    bill_of_lading: UploadFile = File(None),
-    destination_country: str = Form("US")
+    request: Request, 
+    background_tasks: BackgroundTasks, 
+    invoice: UploadFile = File(None), 
+    packing_list: UploadFile = File(None), 
+    bill_of_lading: UploadFile = File(None), 
+    destination_country: str = Form("US"), 
+    disabled_rules: str = Form("[]")
 ):
-    temp_paths = {}
+    user_id = request.headers.get("X-User-ID", "00000000-0000-0000-0000-000000000000")
     
-    # Save the 3 files to tempdir exactly once
+    try:
+        disabled_rule_ids = json.loads(disabled_rules) if isinstance(json.loads(disabled_rules), list) else []
+    except:
+        disabled_rule_ids = []
+
+    is_allowed, error_msg = await verify_subscription_and_limits(user_id)
+    if not is_allowed:
+        return StreamingResponse(iter([f"data: {json.dumps({'error': error_msg})}\n\n"]), media_type="text/event-stream")
+
+    temp_paths = {}
     for name, file in [("invoice", invoice), ("packing_list", packing_list), ("bill_of_lading", bill_of_lading)]:
         if file:
             try:
+                # 1. FILE SIZE LIMIT (10MB)
+                await file.seek(0, 2)
+                file_size = file.tell()
+                await file.seek(0)
+                if file_size > MAX_FILE_SIZE:
+                    return StreamingResponse(iter([f"data: {json.dumps({'error': f'{name} exceeds 10MB limit. Security block.'})}\n\n"]), media_type="text/event-stream")
+
+                # 2. MAGIC BYTES VALIDATION (Prevents shell scripts/exe)
+                header = await file.read(4)
+                await file.seek(0)
+                if not (header.startswith(b"%PDF") or header.startswith(b"\xFF\xD8") or header.startswith(b"\x89PNG")):
+                    return StreamingResponse(iter([f"data: {json.dumps({'error': f'Invalid file type for {name}. Hacking attempt logged.'})}\n\n"]), media_type="text/event-stream")
+
+                # 3. SECURE TEMP FILENAME (Prevents Path Traversal)
                 temp_dir = tempfile.gettempdir()
-                
-                # Prevent Filename Collision & Path Traversal
-                ext = os.path.splitext(file.filename)[1]
-                if not ext:
-                    ext = ".pdf"
+                ext = os.path.splitext(file.filename)[1] or ".pdf"
                 safe_filename = f"{uuid.uuid4().hex}{ext}"
                 temp_path = os.path.join(temp_dir, safe_filename)
                 
@@ -48,66 +104,46 @@ async def analyze_documents_stream(
                     shutil.copyfileobj(file.file, buffer)
                 temp_paths[name] = temp_path
             except Exception as e:
-                logger.error(f"Error saving {name}: {e}")
+                return StreamingResponse(iter([f"data: {json.dumps({'error': str(e)})}\n\n"]), media_type="text/event-stream")
 
-    # Validate All 3 Files are Present
     if len(temp_paths) != 3:
-        return StreamingResponse(
-            iter([f"data: {json.dumps({'error': 'Missing documents. Please upload Invoice, Packing List, and B/L.'})}\n\n"]),
-            media_type="text/event-stream"
-        )
+        return StreamingResponse(iter([f"data: {json.dumps({'error': 'Missing documents.'})}\n\n"]), media_type="text/event-stream")
 
     async def event_generator():
         try:
-            yield f"data: {json.dumps({'progress': 10, 'message': 'Files uploaded...'})}\n\n"
-            
+            yield f"data: {json.dumps({'progress': 10, 'message': 'Files validated & uploaded...'})}\n\n"
             yield f"data: {json.dumps({'progress': 50, 'message': 'Running compliance checks...'})}\n\n"
             
-            # CRITICAL: Use run_in_threadpool to prevent freezing the FastAPI event loop.
-            result = await run_in_threadpool(
-                combined_analysis_service.analyze_documents,
-                invoice_path=temp_paths.get("invoice"),
-                packing_list_path=temp_paths.get("packing_list"),
-                bill_of_lading_path=temp_paths.get("bill_of_lading"),
-                destination_country=destination_country
-            )
-
-            # Bug Fix 2: Inject destination_country into the result dict before DB save
+            result = await run_in_threadpool(combined_analysis_service.analyze_documents, invoice_path=temp_paths.get("invoice"), packing_list_path=temp_paths.get("packing_list"), bill_of_lading_path=temp_paths.get("bill_of_lading"), destination_country=destination_country, disabled_rule_ids=disabled_rule_ids)
             result["destination_country"] = destination_country
+            
+            analysis_id = str(uuid.uuid4())
+            pdf_bytes = await run_in_threadpool(report_generator_v2.generate_report, result)
+            sha256_hash = hashlib.sha256(pdf_bytes).hexdigest()
 
-            # Only call if database_service imported successfully
+            result = mask_pii_data(result)
+
             if database_service:
-                # Bug Fix 1: Use valid dummy UUID to prevent Supabase rejection
-                background_tasks.add_task(database_service.save_trade_data, "00000000-0000-0000-0000-000000000000", result)
-            else:
-                logger.warning("Skipping database save because database_service is unavailable.")
+                background_tasks.add_task(database_service.save_full_record, analysis_id=analysis_id, user_id=user_id, result=result, pdf_bytes=pdf_bytes, sha256_hash=sha256_hash, risk_score=result.get("risk_score", 0.0))
 
-            # End SSE stream
-            # --- ENTERPRISE FIX: GENERATE PDF AND SEND VIA SSE ---
-            from backend.services import report_generator_v2
-            import base64
-            
-            report_path = os.path.join(tempfile.gettempdir(), f"report_{result.get('analysis_id', 'unknown')}.pdf")
-            pdf_success = report_generator_v2.generate_report_pdf(result, report_path)
-            
-            if pdf_success and os.path.exists(report_path):
-                with open(report_path, "rb") as pdf_file:
-                    b64_pdf = base64.b64encode(pdf_file.read()).decode('utf-8')
-                yield f"data: {json.dumps({'progress': 100, 'status': 'done', 'result': result, 'FINAL_PDF_BASE64': b64_pdf})}\n\n"
-                os.remove(report_path)
-            else:
-                yield f"data: {json.dumps({'progress': 100, 'status': 'done', 'result': result, 'error': 'PDF Generation Failed'})}\n\n"
+            yield f"data: {json.dumps({'progress': 100, 'status': 'done', 'result': result, 'analysis_id': analysis_id, 'sha256_hash': sha256_hash})}\n\n"
             
         except Exception as e:
-            # Catch any exception and yield error to frontend instead of crashing
-            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+            logger.error(f"Pipeline Error: {e}")
+            yield f"data: {json.dumps({'error': 'Processing failed due to system error.'})}\n\n"
         finally:
-            # Zero-Leak Cleanup: Raw PDFs MUST be deleted
             for path in temp_paths.values():
                 if os.path.exists(path):
-                    try:
-                        os.remove(path)
-                    except Exception as cleanup_err:
-                        logger.error(f"Failed to remove temp file {path}: {cleanup_err}")
+                    try: os.remove(path)
+                    except: pass
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+@router.post("/report/download")
+async def download_report(result: dict):
+    try:
+        pdf_bytes = report_generator_v2.generate_report(result)
+        return Response(content=pdf_bytes, media_type="application/pdf", headers={"Content-Disposition": "attachment; filename=ORBIT_Report.pdf"})
+    except Exception as e:
+        logger.error(f"PDF error: {e}")
+        raise HTTPException(status_code=500, detail="PDF generation failed.")

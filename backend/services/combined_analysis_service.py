@@ -263,7 +263,7 @@ def analyze_documents(
     }
     if cm and hasattr(cm, "run_cross_match"):
         try:
-            cr = cm.run_cross_match(extracted_data, all_text, destination_country)
+            cr = cm.run_cross_match(extracted_data, all_text, destination_country, disabled_rule_ids=disabled_rule_ids)
             if isinstance(cr, dict):
                 cross_res = cr
         except Exception as e:

@@ -12,6 +12,8 @@ from rapidfuzz import fuzz
 
 logger = logging.getLogger(__name__)
 
+CRITICAL_RULE_IDS = {"R01", "R02", "R04", "R05", "R06", "R08", "R10", "R12", "R19", "R20"}
+
 # ============================================================
 # DEFAULT CONFIG (External overrides supported via self.config)
 # ============================================================
@@ -104,6 +106,13 @@ class OrbitCrossMatcher:
                     return self._parse_weight_to_kg(weight_str)
         return None
 
+    def _get_val_multi(self, doc: Dict, keys: list) -> str:
+        """Bulletproof: Checks multiple keys and returns the first non-empty value."""
+        for k in keys:
+            val = self._get_val(doc, k)
+            if val: return val
+        return ""
+
     def _parse_float(self, val: str) -> Optional[float]:
         if not val:
             return None
@@ -139,27 +148,43 @@ class OrbitCrossMatcher:
         elif status == "PASS":
             self.passed += 1
 
+
+    def _run_rule(self, rule_name: str, method: callable, r_id: str):
+        """Executes a rule unless disabled by user (CRITICAL rules cannot be disabled)."""
+        if r_id.upper() in self.disabled_rule_ids or rule_name.upper() in self.disabled_rule_ids:
+            if r_id.upper() in CRITICAL_RULE_IDS:
+                logger.warning(f"CRITICAL Rule {r_id} ({rule_name}) cannot be disabled. Forcing execution.")
+            else:
+                logger.info(f"Rule {r_id} ({rule_name}) disabled by user. Skipping.")
+                return
+        
+        try:
+            method()
+        except Exception as e:
+            logger.error(f"Error in {rule_name}: {e}")
+            self._add_check(rule_name, "WARNING", f"Rule execution failed: {e}")
+
     def run(self) -> Dict[str, Any]:
         try:
-            self._rule_1_weight_match()
-            self._rule_2_date_hierarchy()
-            self._rule_3_presentation_period()
-            self._rule_4_seal_number()
-            self._rule_5_incoterms_trap()
-            self._rule_6_transshipment_trap()
-            self._rule_7_material_trap()
-            self._rule_8_hs_code_format()
-            self._rule_9_sanctions()
-            self._rule_10_pep_check()
-            self._rule_11_fatf_country()
-            self._rule_12_gcc_arabic()
-            self._rule_13_eu_vat()
-            self._rule_14_eu_eori()
-            self._rule_15_us_currency()
-            self._rule_16_us_de_minimis()
-            self._rule_17_us_isf()
-            self._rule_18_cif_insurance()
-            self._rule_19_document_type_flag()
+            self._run_rule("WEIGHT_MATCH", self._rule_1_weight_match, "R01")
+            self._run_rule("DATE_HIERARCHY", self._rule_2_date_hierarchy, "R02")
+            self._run_rule("PRESENTATION_PERIOD", self._rule_3_presentation_period, "R03")
+            self._run_rule("SEAL_NUMBER", self._rule_4_seal_number, "R04")
+            self._run_rule("FREIGHT_TERMS", self._rule_5_freight_terms, "R05")
+            self._run_rule("TRANSSHIPMENT_TRAP", self._rule_6_transshipment_trap, "R06")
+            self._run_rule("MATERIAL_TRAP", self._rule_7_material_trap, "R07")
+            self._run_rule("HS_CODE_FORMAT", self._rule_8_hs_code_format, "R08")
+            self._run_rule("SANCTIONS", self._rule_9_sanctions, "R09")
+            self._run_rule("PEP_CHECK", self._rule_10_pep_check, "R10")
+            self._run_rule("FATF_BLACKLIST", self._rule_11_fatf_country, "R11")
+            self._run_rule("GCC_ARABIC", self._rule_12_gcc_arabic, "R12")
+            self._run_rule("EU_VAT_FORMAT", self._rule_13_eu_vat, "R13")
+            self._run_rule("EU_EORI_FORMAT", self._rule_14_eu_eori, "R14")
+            self._run_rule("US_CURRENCY", self._rule_15_us_currency, "R15")
+            self._run_rule("US_DE_MINIMIS", self._rule_16_us_de_minimis, "R16")
+            self._run_rule("US_ISF", self._rule_17_us_isf, "R17")
+            self._run_rule("CIF_INSURANCE", self._rule_18_cif_insurance, "R18")
+            self._run_rule("DOC_TYPE_MISMATCH", self._rule_19_document_type_flag, "R19")
         except Exception as e:
             logger.error(f"Cross Matcher Engine Error: {str(e)}")
             self._add_check("SYSTEM_ERROR", "WARNING",
@@ -209,12 +234,15 @@ class OrbitCrossMatcher:
                 "Insufficient weight data across documents to cross-match.")
 
     def _rule_2_date_hierarchy(self):
-        inv_date = self._parse_date(self._get_val(self.inv, "invoice_date"))
-        bl_date = self._parse_date(self._get_val(self.bl, "bl_date") or self._get_val(self.bl, "ship_date"))
+        inv_raw = self._get_val_multi(self.inv, ["invoice_date", "date", "issue_date"])
+        bl_raw = self._get_val_multi(self.bl, ["bl_date", "date", "shipped_on_board_date"])
+        
+        inv_date = self._parse_date(inv_raw)
+        bl_date = self._parse_date(bl_raw)
+
         if inv_date and bl_date:
             if bl_date < inv_date:
-                self._add_check("DATE_HIERARCHY", "CRITICAL_FAIL",
-                    f"B/L Date ({bl_date.date()}) cannot be earlier than Invoice Date ({inv_date.date()}).")
+                self._add_check("DATE_HIERARCHY", "CRITICAL_FAIL", "B/L date cannot be before Invoice date.")
             else:
                 self._add_check("DATE_HIERARCHY", "PASS", "Date hierarchy is valid.")
 
@@ -249,17 +277,16 @@ class OrbitCrossMatcher:
     # ============================================================
     # RULES 5-9
     # ============================================================
-    def _rule_5_incoterms_trap(self):
-        incoterm = self._normalize_text(self._get_val(self.inv, "incoterms")).upper()
-        freight = self._normalize_text(self._get_val(self.bl, "freight_terms"))
+    def _rule_5_freight_terms(self):
+        incoterm = self._get_val_multi(self.inv, ["incoterms", "incoterm"]).upper()
+        freight = self._get_val_multi(self.bl, ["freight_terms", "freight", "freight_payment"]).lower()
+
         if incoterm == "CIF" and "collect" in freight:
-            self._add_check("INCOTERMS_TRAP", "CRITICAL_FAIL",
-                "Incoterm CIF requires Freight Prepaid. Found 'Collect'.")
+            self._add_check("FREIGHT_TERMS", "CRITICAL_FAIL", "Incoterm CIF requires Prepaid freight, but B/L shows Collect.")
         elif incoterm == "FOB" and "prepaid" in freight:
-            self._add_check("INCOTERMS_TRAP", "CRITICAL_FAIL",
-                "Incoterm FOB requires Freight Collect. Found 'Prepaid'.")
+            self._add_check("FREIGHT_TERMS", "CRITICAL_FAIL", "Incoterm FOB requires Collect freight, but B/L shows Prepaid.")
         elif incoterm in ("CIF", "FOB"):
-            self._add_check("INCOTERMS_TRAP", "PASS", f"Incoterm {incoterm} matches freight terms.")
+            self._add_check("FREIGHT_TERMS", "PASS", f"Incoterm {incoterm} matches freight terms.")
 
     def _rule_6_transshipment_trap(self):
         route = self._normalize_text(

@@ -28,7 +28,7 @@ except ImportError:
 
 CRITICAL_FIELDS = ["total_amount", "gross_weight", "buyer_name", "seller_name"]
 NUMBER_FIELDS = {"total_amount", "gross_weight", "net_weight", "insurance_amount", "unit_price", "quantity", "packages"}
-DATE_FIELDS = {"invoice_date", "bl_date"}
+DATE_FIELDS = {"invoice_date", "bl_date", "shipped_on_board_date"}
 
 CRITICAL_KEYWORDS = {
     "total_amount": ["total", "amount", "t0tal"],
@@ -43,26 +43,31 @@ PATTERNS = {
         r"(?i)(?:[1Il]NV[O0]?[1Il]CE\s*[-]*\s*DATE|DATE\s*[-]*\s*[O0]F\s*[-]*\s*[1Il]NV[O0]?[1Il]CE)[\s:.\-]*(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})\b",
         r"(?i)(?:[1Il]NV[O0]?[1Il]CE\s*[-]*\s*DATE|DATE\s*[-]*\s*[O0]F\s*[-]*\s*[1Il]NV[O0]?[1Il]CE)[\s:.\-]*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})\b"
     ],
-    "buyer_name": [r"(?i)(?:BUYER|1MP[O0]RTER|C[O0]NS[1Il]GNEE)[\s:.\-]*([A-Za-z][A-Za-z0-9\s&.,'()\-]{2,60})"],
-    "seller_name": [r"(?i)(?:SELLER|EXP[O0]RTER|SH[1Il]PPER|VEND[O0]R)[\s:.\-]*([A-Za-z][A-Za-z0-9\s&.,'()\-]{2,60})"],
+    "bl_date": [
+        r"(?i)(?:B/?L\s*DATE|BILL\s*OF\s*LADING\s*DATE|SHIPPED\s*ON)[\s:.\-]*(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})\b",
+        r"(?i)(?:B/?L\s*DATE|BILL\s*OF\s*LADING\s*DATE|SHIPPED\s*ON)[\s:.\-]*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})\b"
+    ],
+    "buyer_name": [r"(?i)(?:BUYER|1MP[O0]RTER|C[O0]NS[1Il]GNEE)[\s:.\-]*([A-Za-z][A-Za-z0-9\s&.,'()\-]{2,60})(?=\n|$)"],
+    "seller_name": [r"(?i)(?:SELLER|EXP[O0]RTER|SH[1Il]PPER|VEND[O0]R)[\s:.\-]*([A-Za-z][A-Za-z0-9\s&.,'()\-]{2,60})(?=\n|$)"],
     "total_amount": [r"(?i)(?:T[O0]TAL|GRAND\s*T[O0]TAL)[\s:.\-]*(?:USD|EUR|GBP|AED|SAR|PKR)?[\s$€£]*([\d,]+(?:\.\d{1,2})?)\b"],
     "currency": [r"\b(USD|EUR|GBP|JPY|CNY|AED|SAR|PKR|INR|CHF|CAD|AUD|HKD|SGD)\b"],
     "hs_code": [r"(?i)(?:HS|H\.S\.|HSN|HS\s*[-]*\s*C[O0]DE|TAR[1Il]FF)[\s:.\-#]*(\d{4,10}(?:\.\d{1,4})?)\b"],
     "gross_weight": [r"(?i)GR[O0]SS\s*[-]*\s*W[E3][1Il]GHT[\s:.\-]*([\d,]+(?:\.\d{1,3})?)\b"],
     "net_weight": [r"(?i)N[E3]T\s*[-]*\s*W[E3][1Il]GHT[\s:.\-]*([\d,]+(?:\.\d{1,3})?)\b"],
     "packages": [r"(?i)(?:PACKAGES|CART[O0]NS|B[O0]XES|PALLETS|P[1Il]ECES|PCS|CTNS)[\s:.\-]*([\d,]+)\b"],
-    "country_of_origin": [r"(?i)(?:C[O0]UNTRY\s*[-]*\s*[O0]F\s*[-]*\s*[O0]R[1Il]G[1Il]N|[O0]R[1Il]G[1Il]N|MADE\s*[1Il]N)[\s:.\-]*([A-Za-z][A-Za-z\s]{2,40})"],
+    "country_of_origin": [r"(?i)(?:C[O0]UNTRY\s*[-]*\s*[O0]F\s*[-]*\s*[O0]R[1Il]G[1Il]N|[O0]R[1Il]G[1Il]N|MADE\s*[1Il]N)[\s:.\-]*([A-Za-z][A-Za-z\s]{2,40})(?=\n|$)"],
     "incoterms": [r"\b(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b"],
-    "port_of_loading": [r"(?i)(?:P[O0]RT\s*[-]*\s*[O0]F\s*[-]*\s*L[O0]AD[1Il]NG|POL|L[O0]AD[1Il]NG\s*P[O0]RT)[\s:.\-]*([A-Za-z][A-Za-z\s,.\-]{2,40})"],
-    "port_of_discharge": [r"(?i)(?:P[O0]RT\s*[-]*\s*[O0]F\s*[-]*\s*(?:D[1Il]SCHARGE|DEST[1Il]NAT[1Il][O0]N)|POD|D[1Il]SCHARGE\s*P[O0]RT)[\s:.\-]*([A-Za-z][A-Za-z\s,.\-]{2,40})"],
+    "port_of_loading": [r"(?i)(?:P[O0]RT\s*[-]*\s*[O0]F\s*[-]*\s*L[O0]AD[1Il]NG|POL|L[O0]AD[1Il]NG\s*P[O0]RT)[\s:.\-]*([A-Za-z][A-Za-z\s,.\-]{2,40})(?=\n|$)"],
+    "port_of_discharge": [r"(?i)(?:P[O0]RT\s*[-]*\s*[O0]F\s*[-]*\s*(?:D[1Il]SCHARGE|DEST[1Il]NAT[1Il][O0]N)|POD|D[1Il]SCHARGE\s*P[O0]RT)[\s:.\-]*([A-Za-z][A-Za-z\s,.\-]{2,40})(?=\n|$)"],
     "container_number": [r"\b([A-Z]{4}\d{7})\b"],
     "seal_number": [r"(?i)(?:SEAL|SEAL\s*[-]*\s*N[O0])[\s:.\-#]*([A-Z0-9\-]{4,20})\b"],
     "bl_number": [r"(?i)(?:B/?L\s*(?:N[O0]|NUMBER|#)?|B[1Il]LL\s*[O0]F\s*LAD[1Il]NG)[\s:.\-#]*([A-Z0-9\-/]{5,25})\b"],
-    "vessel_name": [r"(?i)(?:VESSEL|SH[1Il]P|VESSEL\s*[-]*\s*NAME)[\s:.\-]*([A-Za-z][A-Za-z0-9\s\-.,']{2,40})"],
+    # Fixed Vessel Name Regex: Stops at newline and strips trailing punctuation
+    "vessel_name": [r"(?i)(?:VESSEL|SH[1Il]P|VESSEL\s*[-]*\s*NAME)[\s:.\-]*([^\n\r]{3,40})"],
+    "freight_terms": [r"(?i)(?:FREIGHT|FREIGHT\s*TERMS)[\s:.\-]*(COLLECT|PREPAID)\b"],
     "vat_number": [r"(?i)(?:VAT|TAX)\s*(?:N[O0]|NUMBER|ID)?[\s:.\-#]*([A-Z]{2}[0-9A-Z]{8,14})\b"],
     "eori": [r"(?i)(?:EOR[1Il]|EOR[1Il]\s*N[O0])[\s:.\-#]*([A-Z]{2}[0-9A-Z]{12,14})\b"],
     "insurance_amount": [r"(?i)(?:[1Il]NSURANCE|[1Il]NSURED\s*AM[O0]UNT)[\s:.\-]*(?:USD|EUR|GBP)?[\s$€£]*([\d,]+(?:\.\d{1,2})?)\b"],
-    "arabic_description": [r"(?i)(?:DESCR[1Il]PT[1Il][O0]N|G[O0][O0]DS|1TEM)[\s:.\-]*([\u0600-\u06FF][\u0600-\u06FF\s\d.,\-]{3,200})"],
 }
 
 def clean_number(val: Any) -> str:
@@ -96,6 +101,9 @@ def clean_value(field: str, val: Any) -> str:
     if field == "hs_code":
         cleaned = s.replace(".", "").replace(" ", "")
         if cleaned.isdigit() and len(cleaned) >= 4: return cleaned
+    if field == "vessel_name":
+        # Clean up bleeding text like "ped on Board Date"
+        s = re.sub(r"(?i)\b(ped\s*on|board\s*date|date|on\s*board)\b", "", s).strip()
     return s
 
 def get_source_anchor(text: str, match: re.Match, words_before: int = 10, words_after: int = 10) -> str:
@@ -116,85 +124,109 @@ def normalize_for_search(t: str) -> str:
 def find_normalized_pos(raw: str, val: str) -> Tuple[int, int]:
     norm_val = normalize_for_search(val)
     if not norm_val or not raw: return (-1, -1)
-    norm_chars = []
-    pos_map = []
+    norm_chars, pos_map = [], []
     for i, ch in enumerate(raw):
-        if ch in ' \t\n\r,':
-            continue
+        if ch in ' \t\n\r,': continue
         norm_chars.append(ch.lower())
         pos_map.append(i)
     norm_raw = ''.join(norm_chars)
     idx = norm_raw.find(norm_val)
-    if idx == -1:
-        return (-1, -1)
+    if idx == -1: return (-1, -1)
     return (pos_map[idx], pos_map[idx + len(norm_val) - 1] + 1)
 
 # ==========================================
-# DATA MASKING (PII) LAYER
+# DATA MASKING (PII) & FALLBACK HELPERS
 # ==========================================
 def _mask_pii(raw_text: str, extracted_data: dict) -> Tuple[str, dict]:
-    """Masks PII and returns (masked_text, mapping_dict)"""
-    if not raw_text:
-        return raw_text, {}
-        
+    if not raw_text or not extracted_data: return raw_text, {}
     mapping = {}
     masked_text = raw_text
-    
-    # Extract original values if they exist
     for field, placeholder in [("buyer_name", "[BUYER_NAME]"), ("seller_name", "[SELLER_NAME]"), ("total_amount", "[AMOUNT]")]:
         data = extracted_data.get(field, {})
         if isinstance(data, dict):
             val = str(data.get("value", "")).strip()
-            if val:
-                mapping[placeholder] = val
-
-    # Sort by length descending to prevent partial replacement issues (e.g. Buyer "ABC" breaking Seller "ABC Corp")
+            if val: mapping[placeholder] = val
     sorted_mapping = sorted(mapping.items(), key=lambda x: len(x[1]), reverse=True)
-    
     for placeholder, real_val in sorted_mapping:
-        # Use regex to replace, ignoring case and allowing flexible whitespace to ensure mask hits correctly
         escaped_val = re.escape(real_val)
         masked_text = re.sub(rf'(?i)\b{escaped_val}\b', placeholder, masked_text)
-        
     return masked_text, mapping
 
 def _unmask_pii(ai_value: Any, field_name: str, mapping: dict, extracted_data: dict) -> str:
-    """Restores PII or handles hallucinations based on strict rules."""
     val = str(ai_value or "").strip()
-    
-    placeholder_map = {
-        "buyer_name": "[BUYER_NAME]",
-        "seller_name": "[SELLER_NAME]",
-        "total_amount": "[AMOUNT]"
-    }
+    placeholder_map = {"buyer_name": "[BUYER_NAME]", "seller_name": "[SELLER_NAME]", "total_amount": "[AMOUNT]"}
     ph = placeholder_map.get(field_name)
-    
     if ph and ph in mapping:
         real_val = mapping[ph]
-        if ph in val:
-            # AI correctly used the placeholder, unmask it
-            return val.replace(ph, real_val)
-        else:
-            # ZERO-CRASH FALLBACK: AI hallucinated or ignored placeholder.
-            # Force return the original Regex value to ensure data integrity.
-            logger.info(f"AI ignored placeholder for {field_name}. Falling back to Regex value.")
-            return real_val
-            
+        if ph in val: return val.replace(ph, real_val)
+        else: return real_val
     return val
 
+def _mask_output_payload(extracted_data: dict) -> dict:
+    if not extracted_data or not isinstance(extracted_data, dict): return extracted_data
+    pii_targets = {"buyer_name": "[BUYER_NAME]", "seller_name": "[SELLER_NAME]", "consignee_name": "[CONSIGNEE_NAME]"}
+    for field, placeholder in pii_targets.items():
+        if field in extracted_data and isinstance(extracted_data[field], dict):
+            real_val = str(extracted_data[field].get("value", "")).strip()
+            if real_val:
+                extracted_data[field]["value"] = placeholder
+                source = str(extracted_data[field].get("source", ""))
+                if real_val in source:
+                    extracted_data[field]["source"] = source.replace(real_val, placeholder)
+    return extracted_data
+
+# --- FALLBACK EXTRACTION LOGIC ---
+def _apply_fallbacks(text: str, out: dict):
+    # 1. Fallback for Weights
+    if "gross_weight" not in out or not out["gross_weight"].get("value"):
+        m = re.search(r"(?i)\b(\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s*(?:KGS|KG)\b", text)
+        if m:
+            out["gross_weight"] = {"value": clean_number(m.group(1)), "source": get_source_anchor(text, m), "confidence": 0.70}
+
+    # 2. Fallback for Freight Terms
+    if "freight_terms" not in out or not out["freight_terms"].get("value"):
+        m = re.search(r"(?i)\b(COLLECT|PREPAID)\b", text)
+        if m:
+            out["freight_terms"] = {"value": m.group(1).upper(), "source": get_source_anchor(text, m), "confidence": 0.75}
+
+    # 3. Fallback for Dates (Invoice & BL)
+    date_patterns = [
+        r"\b(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})\b",
+        r"\b(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})\b",
+        r"\b([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{2,4})\b"
+    ]
+    
+    for pat in date_patterns:
+        for match in re.finditer(pat, text, re.IGNORECASE):
+            date_str = match.group(1)
+            # Look at 50 chars before and after
+            start = max(0, match.start() - 50)
+            end = min(len(text), match.end() + 50)
+            context = text[start:end].lower()
+            
+            if ("invoice_date" not in out or not out["invoice_date"].get("value")) and any(k in context for k in ["invoice", "inv"]):
+                out["invoice_date"] = {"value": clean_date(date_str), "source": get_source_anchor(text, match), "confidence": 0.75}
+                
+            if ("bl_date" not in out or not out["bl_date"].get("value")) and any(k in context for k in ["b/l", "bl", "shipped", "board"]):
+                out["bl_date"] = {"value": clean_date(date_str), "source": get_source_anchor(text, match), "confidence": 0.75}
+                
+            if ("shipped_on_board_date" not in out or not out["shipped_on_board_date"].get("value")) and "shipped on board" in context:
+                out["shipped_on_board_date"] = {"value": clean_date(date_str), "source": get_source_anchor(text, match), "confidence": 0.85}
+                
+            # Avoid over-filling
+            if ("invoice_date" in out and out["invoice_date"].get("value")) and \
+               ("bl_date" in out and out["bl_date"].get("value")):
+                break
+
 # ==========================================
-# AI FALLBACK LAYER
+# AI LAYER
 # ==========================================
 def _safe_call(fn, prompt):
-    try:
-        return fn(prompt)
+    try: return fn(prompt)
     except TypeError:
-        try:
-            return fn(system="You are a strict data extraction assistant.", user=prompt)
-        except Exception:
-            return None
-    except Exception:
-        return None
+        try: return fn(system="You are a strict data extraction assistant.", user=prompt)
+        except Exception: return None
+    except Exception: return None
 
 def _call_ai_router(prompt: str) -> str:
     if _ai_router is None: return ""
@@ -205,14 +237,8 @@ def _call_ai_router(prompt: str) -> str:
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
                 future = executor.submit(_safe_call, fn, prompt)
                 result = future.result(timeout=10)
-            if result:
-                return result if isinstance(result, str) else str(result)
-        except concurrent.futures.TimeoutError:
-            logger.warning(f"AI call '{name}' timed out after 10s.")
-            return ""
-        except Exception as e:
-            logger.warning(f"AI call '{name}' failed: {e}")
-            continue
+            if result: return result if isinstance(result, str) else str(result)
+        except Exception: continue
     return ""
 
 def _parse_json_response(raw: str) -> Dict[str, Any]:
@@ -241,9 +267,7 @@ def get_context_window(text: str, keywords: List[str], window_size: int = 500) -
     return text[:window_size]
 
 def extract_with_ai(raw_text: str, missing_fields: List[str], extracted_data: dict = None) -> Dict[str, Dict[str, Any]]:
-    if extracted_data is None:
-        extracted_data = {}
-        
+    if extracted_data is None: extracted_data = {}
     empty = {f: {"value": "", "source": "", "confidence": 0.0} for f in missing_fields}
     if not missing_fields or _ai_router is None or not raw_text: return empty
 
@@ -254,9 +278,7 @@ def extract_with_ai(raw_text: str, missing_fields: List[str], extracted_data: di
         if chunk: context_chunk += f"\n--- Context for {f} ---\n{chunk}\n"
     if not context_chunk.strip(): context_chunk = raw_text[:500]
 
-    # 1. MASK PII
     masked_chunk, mapping_dict = _mask_pii(context_chunk, extracted_data)
-
     prompt = (
         "You are a strict trade document field extractor.\n"
         f"Extract ONLY these fields: {missing_fields}\n\n"
@@ -269,36 +291,25 @@ def extract_with_ai(raw_text: str, missing_fields: List[str], extracted_data: di
         f"CONTEXT:\n---\n{masked_chunk}\n---\n"
     )
 
-    try:
-        raw_response = _call_ai_router(prompt)
-    except Exception as e:
-        logger.warning(f"AI fallback failed: {e}")
-        return empty
-
+    try: raw_response = _call_ai_router(prompt)
+    except Exception: return empty
     if not raw_response: return empty
 
-    # 2. PARSE & UNMASK PII
     parsed = _parse_json_response(raw_response)
     result = {}
     for f in missing_fields:
         entry = parsed.get(f) if isinstance(parsed, dict) else None
         if isinstance(entry, dict):
             raw_val = entry.get("value", "")
-            # Unmask with strict fallback
             unmasked_val = _unmask_pii(raw_val, f, mapping_dict, extracted_data)
-            
             val = clean_value(f, unmasked_val)
             if val:
                 start, end = find_normalized_pos(raw_text, val)
                 if start != -1:
-                    snippet_start = max(0, start - 50)
-                    snippet_end = min(len(raw_text), end + 50)
-                    src = raw_text[snippet_start:snippet_end].replace("\n", " ").strip()
+                    src = raw_text[max(0, start - 50):end + 50].replace("\n", " ").strip()
                     conf = 0.9
-                else:
-                    src, conf = "", 0.0
-            else:
-                val, src, conf = "", "", 0.0
+                else: src, conf = "", 0.0
+            else: val, src, conf = "", "", 0.0
             result[f] = {"value": val, "source": src, "confidence": conf}
         else:
             result[f] = {"value": "", "source": "", "confidence": 0.0}
@@ -308,7 +319,7 @@ def extract_fields(text: str, use_llm: bool = True) -> Dict[str, Dict[str, Any]]
     out: Dict[str, Dict[str, Any]] = {}
     if not text or not isinstance(text, str): return out
 
-    # 1. Regex Extraction (UNTOUCHED)
+    # 1. Primary Regex
     for field, patterns in PATTERNS.items():
         for pat in patterns:
             try:
@@ -317,17 +328,16 @@ def extract_fields(text: str, use_llm: bool = True) -> Dict[str, Dict[str, Any]]
                 raw_val = m.group(m.lastindex) if m.lastindex else m.group(0)
                 val = clean_value(field, raw_val)
                 if val:
-                    out[field] = {
-                        "value": val,
-                        "source": get_source_anchor(text, m),
-                        "confidence": 0.95,
-                    }
+                    out[field] = {"value": val, "source": get_source_anchor(text, m), "confidence": 0.95}
                     break
             except Exception as e:
                 logger.warning(f"Regex failed for '{field}': {e}")
                 continue
 
-    # 2. AI Fallback
+    # 2. Fallback Extraction (Bulletproof)
+    _apply_fallbacks(text, out)
+
+    # 3. AI Fallback
     if use_llm:
         missing = [f for f in CRITICAL_FIELDS if f not in out or not out[f].get("value")]
         if missing:
@@ -340,20 +350,10 @@ def extract_fields(text: str, use_llm: bool = True) -> Dict[str, Dict[str, Any]]
             except Exception as e:
                 logger.warning(f"AI stage crashed safely: {e}")
 
+    # 4. Ensure keys exist
     for f in CRITICAL_FIELDS:
-        if f not in out:
-            out[f] = {"value": "", "source": "", "confidence": 0.0}
+        if f not in out: out[f] = {"value": "", "source": "", "confidence": 0.0}
 
+    # 5. Mask PII
+    out = _mask_output_payload(out)
     return out
-
-if __name__ == "__main__":
-    dummy = """
-    INVOICE NO: INV-2024-001
-    Invoice Date: 2024-03-15
-    Seller: Global Textiles Ltd
-    Buyer: ABC Trading Co
-    Total Amount: USD 12,500.00
-    Gross Weight: 1,200.50 KG
-    """
-    result = extract_fields(dummy, use_llm=False)
-    print(json.dumps(result, indent=2, ensure_ascii=False))

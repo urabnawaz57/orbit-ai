@@ -47,13 +47,25 @@ export default function CompliancePage() {
   const [toast, setToast] = useState<ToastState | null>(null);
   const [dataHealth, setDataHealth] = useState<Record<string, HealthStatus>>({ ofac: "Checking...", fatf: "Checking...", hs: "Checking..." });
 
+  // Load saved rules from LocalStorage on mount
   useEffect(() => {
-    const timer = setTimeout(() => { setDataHealth({ ofac: "Active", fatf: "Active", hs: "Active" }); }, 1500);
-    return () => clearTimeout(timer);
+    const savedRules = localStorage.getItem("orbit_rule_config");
+    if (savedRules) {
+      try {
+        const parsed = JSON.parse(savedRules);
+        setRules((prev) => prev.map(r => {
+          const saved = parsed.find((p: any) => p.id === r.id);
+          // Critical rules CANNOT be disabled, even if tampered in localStorage
+          if (r.severity === "CRITICAL") return { ...r, isActive: true };
+          return saved ? { ...r, isActive: saved.isActive } : r;
+        }));
+      } catch (e) { console.error("Failed to load rule config"); }
+    }
   }, []);
 
   useEffect(() => {
-    setRules((prev) => prev.map((rule) => (rule.severity === "CRITICAL" ? { ...rule, isActive: true } : rule)));
+    const timer = setTimeout(() => { setDataHealth({ ofac: "Active", fatf: "Active", hs: "Active" }); }, 1500);
+    return () => clearTimeout(timer);
   }, []);
 
   useEffect(() => {
@@ -63,13 +75,23 @@ export default function CompliancePage() {
   const handleToggleRule = (id: string) => {
     setRules((prev) => prev.map((rule) => {
       if (rule.id !== id) return rule;
+      // Frontend strict block: Cannot disable CRITICAL rules
       if (rule.severity === "CRITICAL") return rule;
       return { ...rule, isActive: !rule.isActive };
     }));
   };
 
+  // SAVE CONFIGURATION TO LOCALSTORAGE (And later to Backend API)
   const handleSaveConfiguration = async () => {
     setIsSaving(true);
+    
+    // Save to LocalStorage (User-Specific)
+    const configToSave = rules.map(r => ({ id: r.id, isActive: r.isActive }));
+    localStorage.setItem("orbit_rule_config", JSON.stringify(configToSave));
+
+    // TODO: Also send to Backend
+    // await fetch(`${backendUrl}/api/save-rules`, { method: 'POST', body: JSON.stringify(configToSave) });
+
     await new Promise((r) => setTimeout(r, 1000));
     setIsSaving(false);
     setToast({ message: "Rule configuration saved successfully!", type: "success" });
