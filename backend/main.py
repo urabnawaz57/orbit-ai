@@ -20,13 +20,18 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
 
 # 2. Strict CORS
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "https://yourdomain.com"],
-    allow_credentials=True, # Must be True for HttpOnly Cookies
-    allow_methods=["GET", "POST", "PUT", "DELETE"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_origins=[
+        "http://localhost:3000",
+        "https://orbit-ai-sigma-bay.vercel.app"
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
+
 
 # 3. Advanced Security Headers & Middleware
 @app.middleware("http")
