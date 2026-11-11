@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 
@@ -11,7 +11,7 @@ export default function MasterAdminPage() {
   useEffect(() => {
     const fetchSecureData = async () => {
       try {
-        const res = await fetch('http://localhost:8000/api/superadmin/secret-dashboard', {
+        const res = await fetch('https://orbit-ai-2j6f.onrender.com/api/superadmin/secret-dashboard', {
           method: 'GET',
           credentials: 'include',
         });
@@ -41,15 +41,15 @@ export default function MasterAdminPage() {
       {/* DESKTOP SIDEBAR (Hidden on Mobile) */}
       <div className="hidden md:flex flex-col w-64 bg-black border-r border-gray-800 p-6 h-screen sticky top-0 shrink-0">
         <h1 className="text-xl font-bold text-green-400 mb-10 flex items-center gap-2">
-          <span className="text-2xl">🛡️</span> MASTER ADMIN
+          <span className="text-2xl">???</span> MASTER ADMIN
         </h1>
         <nav className="flex-1 space-y-2">
-          <button onClick={() => setActiveTab('overview')} className={`w-full text-left p-3 rounded-lg transition ${activeTab === 'overview' ? 'bg-gray-800 text-green-400' : 'text-gray-400 hover:text-white'}`}>📊 Overview</button>
-          <button onClick={() => setActiveTab('trades')} className={`w-full text-left p-3 rounded-lg transition ${activeTab === 'trades' ? 'bg-gray-800 text-green-400' : 'text-gray-400 hover:text-white'}`}>📄 Trades</button>
-          <button onClick={() => setActiveTab('users')} className={`w-full text-left p-3 rounded-lg transition ${activeTab === 'users' ? 'bg-gray-800 text-green-400' : 'text-gray-400 hover:text-white'}`}>👥 Users</button>
-          <button onClick={() => setActiveTab('support')} className={`w-full text-left p-3 rounded-lg transition ${activeTab === 'support' ? 'bg-gray-800 text-green-400' : 'text-gray-400 hover:text-white'}`}>💬 Support Chat</button>
+          <button onClick={() => setActiveTab('overview')} className={`w-full text-left p-3 rounded-lg transition ${activeTab === 'overview' ? 'bg-gray-800 text-green-400' : 'text-gray-400 hover:text-white'}`}>?? Overview</button>
+          <button onClick={() => setActiveTab('trades')} className={`w-full text-left p-3 rounded-lg transition ${activeTab === 'trades' ? 'bg-gray-800 text-green-400' : 'text-gray-400 hover:text-white'}`}>?? Trades</button>
+          <button onClick={() => setActiveTab('users')} className={`w-full text-left p-3 rounded-lg transition ${activeTab === 'users' ? 'bg-gray-800 text-green-400' : 'text-gray-400 hover:text-white'}`}>?? Users</button>
+          <button onClick={() => setActiveTab('support')} className={`w-full text-left p-3 rounded-lg transition ${activeTab === 'support' ? 'bg-gray-800 text-green-400' : 'text-gray-400 hover:text-white'}`}>?? Support Chat</button>
         </nav>
-        <button onClick={() => { document.cookie = "admin_token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;"; router.push('/login'); }} className="mt-auto text-left text-red-500 p-3 hover:bg-red-500/10 rounded-lg">🚪 LOGOUT</button>
+        <button onClick={() => { document.cookie = "admin_token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;"; router.push('/login'); }} className="mt-auto text-left text-red-500 p-3 hover:bg-red-500/10 rounded-lg">?? LOGOUT</button>
       </div>
 
       {/* MAIN CONTENT AREA */}
@@ -86,7 +86,7 @@ export default function MasterAdminPage() {
 
         {activeTab === 'support' && (
           <div className="flex flex-col items-center justify-center h-[50vh] text-gray-500">
-            <span className="text-5xl mb-4">💬</span>
+            <span className="text-5xl mb-4">??</span>
             <p>Module (Support) is under maintenance.</p>
           </div>
         )}
@@ -98,16 +98,16 @@ export default function MasterAdminPage() {
       {/* MOBILE BOTTOM NAVIGATION (Fixed at bottom) */}
       <div className="md:hidden fixed bottom-0 left-0 right-0 bg-black border-t border-gray-800 flex justify-around p-2 z-50 w-full">
         <button onClick={() => setActiveTab('overview')} className={`flex flex-col items-center p-1 w-1/4 ${activeTab === 'overview' ? 'text-green-400' : 'text-gray-500'}`}>
-          <span className="text-xl">📊</span><span className="text-[10px] mt-1">Overview</span>
+          <span className="text-xl">??</span><span className="text-[10px] mt-1">Overview</span>
         </button>
         <button onClick={() => setActiveTab('trades')} className={`flex flex-col items-center p-1 w-1/4 ${activeTab === 'trades' ? 'text-green-400' : 'text-gray-500'}`}>
-          <span className="text-xl">📄</span><span className="text-[10px] mt-1">Trades</span>
+          <span className="text-xl">??</span><span className="text-[10px] mt-1">Trades</span>
         </button>
         <button onClick={() => setActiveTab('users')} className={`flex flex-col items-center p-1 w-1/4 ${activeTab === 'users' ? 'text-green-400' : 'text-gray-500'}`}>
-          <span className="text-xl">👥</span><span className="text-[10px] mt-1">Users</span>
+          <span className="text-xl">??</span><span className="text-[10px] mt-1">Users</span>
         </button>
         <button onClick={() => setActiveTab('support')} className={`flex flex-col items-center p-1 w-1/4 ${activeTab === 'support' ? 'text-green-400' : 'text-gray-500'}`}>
-          <span className="text-xl">💬</span><span className="text-[10px] mt-1">Support</span>
+          <span className="text-xl">??</span><span className="text-[10px] mt-1">Support</span>
         </button>
       </div>
 

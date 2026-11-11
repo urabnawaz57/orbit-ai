@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import React, { useState } from "react";
 import { CheckCircle, XCircle, AlertTriangle, Download, RefreshCw, ShieldCheck, Activity, FileText, Search, Loader2, Database, AlertCircle } from "lucide-react";
@@ -54,7 +54,7 @@ export default function CombinedAnalysisPanel({ result, onReset }: Props) {
     setDownloadError(null);
     setIsDownloading(true);
     try {
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+      const backendUrl = process.env.NEXT_PUBLIC_API_URL || "https://orbit-ai-2j6f.onrender.com";
       const res = await fetch(`${backendUrl}/api/ai-trade-integration/report/download`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

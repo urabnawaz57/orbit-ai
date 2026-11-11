@@ -81,7 +81,7 @@ export default function ExtractionPanel({ extracted, analysisId, onOverride }: P
     if (!editing || !editValue.trim()) return;
     const { doc, field } = editing;
     try {
-      const BACKEND = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+      const BACKEND = process.env.NEXT_PUBLIC_API_URL || "https://orbit-ai-2j6f.onrender.com";
       await fetch(BACKEND + "/api/ai-trade-integration/override", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
