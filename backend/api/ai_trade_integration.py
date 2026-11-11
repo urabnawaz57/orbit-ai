@@ -6,6 +6,10 @@ from datetime import datetime
 from backend.services import combined_analysis_service, report_generator_v2
 from backend.core.limiter import limiter
 
+# Importing your (User's) data files
+from backend.services import enterprise_data_guardian
+from backend.services import international_data_loader
+
 logger = logging.getLogger(__name__)
 try:
     from backend.services import database_service
@@ -56,16 +60,26 @@ async def verify_subscription_and_limits(user_id: str) -> tuple[bool, str]:
         return False, "Verification error."
 
 @router.post("/pipeline/stream")
-@limiter.limit("5/minute") # STRICT LIMIT: 5 requests per minute per IP
+@limiter.limit("5/minute")
 async def analyze_documents_stream(
     request: Request, 
-    background_tasks: BackgroundTasks, 
+    background_tasks: BackgroundTasks, # <--- BackgroundTasks included
     invoice: UploadFile = File(None), 
     packing_list: UploadFile = File(None), 
     bill_of_lading: UploadFile = File(None), 
     destination_country: str = Form("US"), 
     disabled_rules: str = Form("[]")
 ):
+    # =====================================================================
+    # CHECK-ON-REQUEST LOGIC (Lazy Loading from User's Files)
+    # =====================================================================
+    # 1. RAM mein data load karein (Agar server naya jaga hai to foran load hoga)
+    international_data_loader.load_data_to_memory()
+
+    # 2. Check karein ke naya din hai? Agar hai to background mein sync karein
+    background_tasks.add_task(enterprise_data_guardian.check_and_sync_data)
+    # =====================================================================
+
     user_id = request.headers.get("X-User-ID", "00000000-0000-0000-0000-000000000000")
     
     try:
@@ -73,6 +87,7 @@ async def analyze_documents_stream(
     except:
         disabled_rule_ids = []
 
+    # 3. Subscription & Rate Limit Check
     is_allowed, error_msg = await verify_subscription_and_limits(user_id)
     if not is_allowed:
         return StreamingResponse(iter([f"data: {json.dumps({'error': error_msg})}\n\n"]), media_type="text/event-stream")
@@ -81,20 +96,20 @@ async def analyze_documents_stream(
     for name, file in [("invoice", invoice), ("packing_list", packing_list), ("bill_of_lading", bill_of_lading)]:
         if file:
             try:
-                # 1. FILE SIZE LIMIT (10MB)
+                # File Size Limit (10MB)
                 await file.seek(0, 2)
                 file_size = file.tell()
                 await file.seek(0)
                 if file_size > MAX_FILE_SIZE:
                     return StreamingResponse(iter([f"data: {json.dumps({'error': f'{name} exceeds 10MB limit. Security block.'})}\n\n"]), media_type="text/event-stream")
 
-                # 2. MAGIC BYTES VALIDATION (Prevents shell scripts/exe)
+                # Magic Bytes Validation (Only PDFs/Images)
                 header = await file.read(4)
                 await file.seek(0)
                 if not (header.startswith(b"%PDF") or header.startswith(b"\xFF\xD8") or header.startswith(b"\x89PNG")):
                     return StreamingResponse(iter([f"data: {json.dumps({'error': f'Invalid file type for {name}. Hacking attempt logged.'})}\n\n"]), media_type="text/event-stream")
 
-                # 3. SECURE TEMP FILENAME (Prevents Path Traversal)
+                # Secure Temp Filename
                 temp_dir = tempfile.gettempdir()
                 ext = os.path.splitext(file.filename)[1] or ".pdf"
                 safe_filename = f"{uuid.uuid4().hex}{ext}"
@@ -107,31 +122,52 @@ async def analyze_documents_stream(
                 return StreamingResponse(iter([f"data: {json.dumps({'error': str(e)})}\n\n"]), media_type="text/event-stream")
 
     if len(temp_paths) != 3:
-        return StreamingResponse(iter([f"data: {json.dumps({'error': 'Missing documents.'})}\n\n"]), media_type="text/event-stream")
+        return StreamingResponse(iter([f"data: {json.dumps({'error': 'Missing documents. Please upload all 3 files.'})}\n\n"]), media_type="text/event-stream")
 
     async def event_generator():
         try:
             yield f"data: {json.dumps({'progress': 10, 'message': 'Files validated & uploaded...'})}\n\n"
             yield f"data: {json.dumps({'progress': 50, 'message': 'Running compliance checks...'})}\n\n"
             
-            result = await run_in_threadpool(combined_analysis_service.analyze_documents, invoice_path=temp_paths.get("invoice"), packing_list_path=temp_paths.get("packing_list"), bill_of_lading_path=temp_paths.get("bill_of_lading"), destination_country=destination_country, disabled_rule_ids=disabled_rule_ids)
+            # OCR & Cross Matching (Threadpool)
+            result = await run_in_threadpool(
+                combined_analysis_service.analyze_documents, 
+                invoice_path=temp_paths.get("invoice"), 
+                packing_list_path=temp_paths.get("packing_list"), 
+                bill_of_lading_path=temp_paths.get("bill_of_lading"), 
+                destination_country=destination_country, 
+                disabled_rule_ids=disabled_rule_ids
+            )
             result["destination_country"] = destination_country
             
+            # PDF Generation & Hashing
             analysis_id = str(uuid.uuid4())
             pdf_bytes = await run_in_threadpool(report_generator_v2.generate_report, result)
             sha256_hash = hashlib.sha256(pdf_bytes).hexdigest()
 
+            # PII Masking before DB/Frontend
             result = mask_pii_data(result)
 
+            # Background DB Save
             if database_service:
-                background_tasks.add_task(database_service.save_full_record, analysis_id=analysis_id, user_id=user_id, result=result, pdf_bytes=pdf_bytes, sha256_hash=sha256_hash, risk_score=result.get("risk_score", 0.0))
+                background_tasks.add_task(
+                    database_service.save_full_record, 
+                    analysis_id=analysis_id, 
+                    user_id=user_id, 
+                    result=result, 
+                    pdf_bytes=pdf_bytes, 
+                    sha256_hash=sha256_hash, 
+                    risk_score=result.get("risk_score", 0.0)
+                )
 
+            # Final Success Yield
             yield f"data: {json.dumps({'progress': 100, 'status': 'done', 'result': result, 'analysis_id': analysis_id, 'sha256_hash': sha256_hash})}\n\n"
             
         except Exception as e:
             logger.error(f"Pipeline Error: {e}")
             yield f"data: {json.dumps({'error': 'Processing failed due to system error.'})}\n\n"
         finally:
+            # Zero-Leak Cleanup
             for path in temp_paths.values():
                 if os.path.exists(path):
                     try: os.remove(path)
