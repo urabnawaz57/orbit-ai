@@ -64,22 +64,11 @@ export default function SettingsPage() {
     const pending = JSON.parse(localStorage.getItem("orbit_pending_payments") || "[]");
     if (pending.length > 0) {
       setHasPendingPayment(true);
-      setPendingPlanName(pending[pending.length - 1].planName); // Get the latest pending plan
+      setPendingPlanName(pending[pending.length - 1].planName);
     }
   }, [user.name]);
 
   useEffect(() => { if (toast) { const t = setTimeout(() => setToast(null), 3000); return () => clearTimeout(t); } }, [toast]);
-
-  // FORCE LOGOUT / RESET PLAN FOR TESTING (You can remove this later)
-  const resetMyPlan = () => {
-    updateUser({ plan: "free" });
-    localStorage.setItem("orbit_scans", "0");
-    localStorage.removeItem("orbit_cycle_end");
-    localStorage.removeItem("orbit_pending_payments");
-    setScansUsed(0);
-    setHasPendingPayment(false);
-    setToast({ message: "Plan reset to Free for testing.", type: "success" });
-  };
 
   const currentPlanId = user.plan || "free";
   const currentPlan = PLANS.find(p => p.id === currentPlanId) || PLANS[0];
@@ -100,18 +89,15 @@ export default function SettingsPage() {
     setIsSaving(false); setToast({ message: "Company profile saved.", type: "success" });
   };
 
-  // ---> CRITICAL FIX: DO NOT UPDATE USER PLAN HERE <---
   const handleSelectPlanClick = (plan: any) => {
     if (plan.id === currentPlanId) return;
     
     if (plan.priceUSD === 0) {
-      // Free plan applies instantly
       updateUser({ plan: plan.id }); 
       localStorage.setItem("orbit_scans", "0"); setScansUsed(0);
       setToast({ message: `Switched to ${plan.name}`, type: "success" });
       setIsPricingModalOpen(false);
     } else {
-      // Paid plan: ONLY open modal. Do not change plan yet.
       setSelectedPlanForPayment(plan); setPaymentMethod(""); setTransactionId(""); setScreenshotBase64("");
       setIsPaymentModalOpen(true);
     }
@@ -127,7 +113,7 @@ export default function SettingsPage() {
     if (!transactionId || !screenshotBase64 || !paymentMethod) { setToast({ message: "Fill all fields", type: "error" }); return; }
     setIsSubmittingProof(true); await new Promise(r => setTimeout(r, 1500));
     
-    const newPayment = { id: Date.now().toString(), user: user.name, planId: selectedPlanForPayment.id, planName: selectedPlanForPayment.name, amountUSD: selectedPlanForPayment.priceUSD, method: paymentMethod, transactionId: transactionId, screenshotBase64: screenshotBase64, status: "Pending", date: new Date().toISOString() };
+    const newPayment = { id: Date.now().toString(), user: user.name, userEmail: user.email, planId: selectedPlanForPayment.id, planName: selectedPlanForPayment.name, amountUSD: selectedPlanForPayment.priceUSD, method: paymentMethod, transactionId: transactionId, screenshotBase64: screenshotBase64, status: "Pending", date: new Date().toISOString() };
     const existing = JSON.parse(localStorage.getItem("orbit_pending_payments") || "[]");
     localStorage.setItem("orbit_pending_payments", JSON.stringify([...existing, newPayment]));
     
@@ -138,30 +124,9 @@ export default function SettingsPage() {
 
   const copyToClipboard = (text: string) => { navigator.clipboard.writeText(text); setToast({ message: "Copied!", type: "success" }); };
 
-  // SIMULATION: Admin approval button (Only for testing)
-  const simulateAdminApproval = () => {
-    const pending = JSON.parse(localStorage.getItem("orbit_pending_payments") || "[]");
-    if(pending.length > 0) {
-       const latestPlan = pending[pending.length - 1];
-       updateUser({ plan: latestPlan.planId });
-       localStorage.setItem("orbit_scans", "0"); setScansUsed(0);
-       localStorage.removeItem("orbit_pending_payments");
-       setHasPendingPayment(false);
-       
-       const newEndDate = new Date(); newEndDate.setDate(newEndDate.getDate() + 30);
-       localStorage.setItem("orbit_cycle_end", newEndDate.toISOString());
-       setCycleEndDate(newEndDate.toLocaleDateString());
-       
-       setToast({ message: "Admin Approved! Plan is now active.", type: "success" });
-    }
-  };
-
   return (
     <div className="p-4 sm:p-8 max-w-7xl mx-auto space-y-6 sm:space-y-8 animate-in fade-in">
-      <div className="flex justify-between items-center">
-        <div><h1 className="text-2xl font-extrabold text-slate-900">Settings</h1><p className="text-sm text-slate-500 mt-1">Manage your workspace and billing.</p></div>
-        <button onClick={resetMyPlan} className="text-xs text-rose-500 font-bold border border-rose-200 px-3 py-1.5 rounded-lg hover:bg-rose-50">Reset Plan (Test)</button>
-      </div>
+      <div><h1 className="text-2xl font-extrabold text-slate-900">Settings</h1><p className="text-sm text-slate-500 mt-1">Manage your workspace and billing.</p></div>
 
       <div className="flex flex-col lg:grid lg:grid-cols-4 gap-4 sm:gap-8">
         <div className="flex lg:flex-col overflow-x-auto lg:space-y-2 gap-2 pb-2 lg:pb-0 border-b lg:border-b-0">
@@ -173,7 +138,6 @@ export default function SettingsPage() {
           {activeTab === "billing" && (
             <div className="space-y-6">
               
-              {/* PENDING PAYMENT BANNER */}
               {hasPendingPayment && (
                 <div className="bg-amber-50 border border-amber-200 rounded-xl p-5 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 animate-in fade-in shadow-sm">
                   <div className="flex items-start gap-3">
@@ -183,10 +147,6 @@ export default function SettingsPage() {
                       <p className="text-xs text-amber-700 mt-1">You requested to upgrade to <strong>{pendingPlanName}</strong>. Our admin is reviewing your payment.</p>
                     </div>
                   </div>
-                  {/* THIS BUTTON IS ONLY FOR YOU TO TEST. IN REAL LIFE, ADMIN DOES THIS */}
-                  <button onClick={simulateAdminApproval} className="bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold px-4 py-2 rounded-lg shadow-sm shrink-0">
-                     [Test] Admin Approve
-                  </button>
                 </div>
               )}
 
@@ -253,7 +213,7 @@ export default function SettingsPage() {
         </div>
       )}
 
-      {/* CHECKOUT MODAL (Meezan/JazzCash) */}
+      {/* CHECKOUT MODAL */}
       {isPaymentModalOpen && selectedPlanForPayment && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
           <div className="bg-white rounded-2xl w-full max-w-md max-h-[95vh] overflow-y-auto">

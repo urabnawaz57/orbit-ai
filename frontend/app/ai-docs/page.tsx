@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, ChangeEvent, DragEvent } from "react";
 import { UploadCloud, FileText, X, CheckCircle2, AlertCircle, Loader2, FileBox, Package } from "lucide-react";
+import { createBrowserClient } from "@supabase/ssr";
 import CombinedAnalysisPanel from "@/components/CombinedAnalysisPanel";
 
 type FileType = "invoice" | "pl" | "bl";
@@ -72,12 +73,11 @@ export default function AIDocsPage() {
 
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  // ---> CRITICAL FIX: PING SERVER ON PAGE LOAD TO WAKE IT UP <---
+  // ---> PING SERVER ON LOAD (SOLVES RENDER COLD START) <---
   useEffect(() => {
     const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-    // Fire a silent request to wake up Render
     fetch(backendUrl, { method: "HEAD" }).catch(() => {
-      console.log("Pinging backend to wake up from cold start...");
+      console.log("Pinging backend to wake up...");
     });
     
     return () => { if (abortControllerRef.current) abortControllerRef.current.abort(); };
@@ -126,6 +126,17 @@ export default function AIDocsPage() {
     if (!files.invoice || !files.pl || !files.bl) return;
     setStatus("uploading"); setProgress(0); setErrorMessage(""); setResultData(null); setPdfBase64(null);
 
+    // ---> GET SUPABASE JWT TOKEN <---
+    const supabase = createBrowserClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!);
+    const { data: { session } } = await supabase.auth.getSession();
+    const token = session?.access_token;
+
+    if (!token) {
+       setErrorMessage("You are not logged in. Please refresh the page.");
+       setStatus("error");
+       return;
+    }
+
     const formData = new FormData();
     formData.append("invoice", files.invoice);
     formData.append("packing_list", files.pl);
@@ -137,7 +148,12 @@ export default function AIDocsPage() {
     try {
       const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
       const res = await fetch(`${backendUrl}/api/ai-trade-integration/pipeline/stream`, {
-        method: "POST", body: formData, signal: abortControllerRef.current.signal,
+        method: "POST", 
+        headers: {
+          "Authorization": `Bearer ${token}` // SENDING TOKEN TO BACKEND
+        },
+        body: formData, 
+        signal: abortControllerRef.current.signal,
       });
 
       if (!res.ok) {
