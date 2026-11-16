@@ -1,26 +1,15 @@
 ﻿"use client";
 
 import React, { useState, useEffect } from "react";
-import { Building2, CreditCard, X, CheckCircle2, AlertTriangle, Loader2, UploadCloud, Copy, Wallet, Landmark, ShieldAlert } from "lucide-react";
+import { Building2, CreditCard, X, CheckCircle2, AlertTriangle, Loader2, UploadCloud, Copy, Wallet, Landmark, ShieldAlert, Check } from "lucide-react";
 import { useUser } from "@/context/UserContext";
 
 type TabKey = "company" | "billing";
 
 const ALL_COUNTRIES = [
-  { code: "AF", name: "Afghanistan" }, { code: "AL", name: "Albania" }, { code: "DZ", name: "Algeria" },
-  { code: "AR", name: "Argentina" }, { code: "AU", name: "Australia" }, { code: "AT", name: "Austria" },
-  { code: "BD", name: "Bangladesh" }, { code: "BE", name: "Belgium" }, { code: "BR", name: "Brazil" },
-  { code: "CA", name: "Canada" }, { code: "CN", name: "China" }, { code: "DK", name: "Denmark" },
-  { code: "EG", name: "Egypt" }, { code: "FR", name: "France" }, { code: "DE", name: "Germany" },
-  { code: "IN", name: "India" }, { code: "ID", name: "Indonesia" }, { code: "IR", name: "Iran" },
-  { code: "IT", name: "Italy" }, { code: "JP", name: "Japan" }, { code: "MY", name: "Malaysia" },
-  { code: "NL", name: "Netherlands" }, { code: "NZ", name: "New Zealand" }, { code: "NG", name: "Nigeria" },
-  { code: "PK", name: "Pakistan" }, { code: "PH", name: "Philippines" }, { code: "QA", name: "Qatar" },
-  { code: "RU", name: "Russia" }, { code: "SA", name: "Saudi Arabia" }, { code: "SG", name: "Singapore" },
-  { code: "ZA", name: "South Africa" }, { code: "KR", name: "South Korea" }, { code: "ES", name: "Spain" },
-  { code: "LK", name: "Sri Lanka" }, { code: "SE", name: "Sweden" }, { code: "CH", name: "Switzerland" },
-  { code: "TR", name: "Turkey" }, { code: "AE", name: "United Arab Emirates" }, { code: "GB", name: "United Kingdom" },
-  { code: "US", name: "United States" }, { code: "VN", name: "Vietnam" }
+  { code: "PK", name: "Pakistan" }, { code: "US", name: "United States" }, { code: "GB", name: "United Kingdom" },
+  { code: "AE", name: "United Arab Emirates" }, { code: "SA", name: "Saudi Arabia" }, { code: "IN", name: "India" },
+  { code: "CN", name: "China" }, { code: "DE", name: "Germany" }, { code: "FR", name: "France" }
 ];
 
 const PLANS = [
@@ -97,7 +86,8 @@ export default function SettingsPage() {
 
   const handleSelectPlanClick = (plan: any) => {
     if (plan.id === currentPlanId) return;
-    updateUser({ plan: plan.id }); // Instantly highlight
+    updateUser({ plan: plan.id });
+    
     if (plan.priceUSD === 0) {
       localStorage.setItem("orbit_scans", "0"); setScansUsed(0);
       setToast({ message: `Switched to ${plan.name}`, type: "success" });
@@ -185,18 +175,24 @@ export default function SettingsPage() {
           <div className="bg-slate-50 rounded-3xl shadow-2xl w-full max-w-6xl max-h-[90vh] overflow-y-auto">
             <div className="p-6 border-b flex justify-between items-center bg-white sticky top-0 z-10">
               <div><h2 className="text-2xl font-extrabold">Choose Your Plan</h2><p className="text-sm text-slate-500">Calculated at $0.29 per scan.</p></div>
-              <button onClick={() => setIsPricingModalOpen(false)}><X className="w-6 h-6 text-slate-500" /></button>
+              <button onClick={() => setIsPricingModalOpen(false)} className="p-2 hover:bg-slate-200 rounded-full"><X className="w-6 h-6 text-slate-500" /></button>
             </div>
             <div className="p-4 sm:p-8 grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4">
               {PLANS.map(plan => {
                 const isCurrent = plan.id === currentPlanId && !isExpired;
                 return (
                   <div key={plan.id} className={`bg-white rounded-2xl border-2 p-5 flex flex-col relative ${isCurrent ? "border-sky-500 shadow-md" : "border-slate-200"}`}>
-                    {isCurrent && <span className="absolute -top-3 left-1/2 -translate-x-1/2 bg-sky-500 text-white text-[10px] font-bold px-3 py-1 rounded-full">Current</span>}
+                    {isCurrent && (
+                      <span className="absolute -top-3 left-1/2 -translate-x-1/2 bg-sky-500 text-white text-[10px] font-bold px-3 py-1 rounded-full flex items-center gap-1">
+                        <Check className="w-3 h-3" /> Current
+                      </span>
+                    )}
                     <h3 className="text-lg font-bold text-slate-900 mt-2">{plan.name}</h3>
                     <div className="my-4"><span className="text-2xl font-extrabold">${plan.priceUSD}</span><span className="text-sm text-slate-500">{plan.billing === "yearly" ? "/yr" : "/mo"}</span></div>
                     <ul className="flex-1 space-y-3 mb-6 text-sm">{plan.features.map((f, i) => <li key={i} className="flex items-start gap-2 text-slate-600"><CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" /> <span>{f}</span></li>)}</ul>
-                    <button onClick={() => handleSelectPlanClick(plan)} disabled={isCurrent} className={`w-full py-2.5 rounded-xl font-bold text-sm ${isCurrent ? "bg-sky-50 text-sky-600" : "bg-slate-900 text-white"}`}>{isCurrent ? "Active" : "Select Plan"}</button>
+                    <button onClick={() => handleSelectPlanClick(plan)} disabled={isCurrent} className={`w-full py-2.5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all ${isCurrent ? "bg-emerald-50 text-emerald-600 border border-emerald-200 cursor-default" : "bg-slate-900 text-white hover:bg-slate-800"}`}>
+                      {isCurrent ? <><Check className="w-4 h-4" /> Active</> : "Select Plan"}
+                    </button>
                   </div>
                 )
               })}
@@ -205,11 +201,20 @@ export default function SettingsPage() {
         </div>
       )}
 
-      {/* CHECKOUT MODAL */}
+      {/* CHECKOUT MODAL (WITH CLOSE BUTTON FIXED) */}
       {isPaymentModalOpen && selectedPlanForPayment && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl w-full max-w-md max-h-[95vh] overflow-y-auto">
-            <div className="flex justify-between items-center p-5 border-b bg-slate-50 sticky top-0 z-10"><h3 className="text-lg font-bold">Checkout</h3><div className="text-sm font-bold text-sky-600 bg-sky-50 px-3 py-1 rounded-full">${selectedPlanForPayment.priceUSD}</div></div>
+          <div className="bg-white rounded-2xl w-full max-w-md max-h-[95vh] overflow-y-auto relative animate-in zoom-in-95">
+            
+            {/* FIXED: Close Button Added */}
+            <div className="flex justify-between items-center p-5 border-b bg-slate-50 sticky top-0 z-10">
+               <div className="flex items-center gap-3">
+                 <button onClick={() => setIsPaymentModalOpen(false)} className="p-1.5 hover:bg-slate-200 rounded-lg"><X className="w-5 h-5 text-slate-500" /></button>
+                 <h3 className="text-lg font-bold">Checkout</h3>
+               </div>
+               <div className="text-sm font-bold text-sky-600 bg-sky-50 px-3 py-1 rounded-full">${selectedPlanForPayment.priceUSD}</div>
+            </div>
+
             <div className="p-5 space-y-6">
               <div>
                 <h4 className="text-sm font-bold mb-3">1. Choose Payment Method</h4>
@@ -219,7 +224,7 @@ export default function SettingsPage() {
                 </div>
               </div>
               {paymentMethod && (
-                <div className="space-y-5">
+                <div className="space-y-5 animate-in slide-in-from-top-2">
                   <div className="bg-slate-900 rounded-xl p-4 text-white">
                     <p className="text-xs text-slate-400 mb-3 uppercase font-bold">Account Details</p>
                     {paymentMethod === "Meezan" ? (<div className="space-y-3"><div className="bg-white/5 p-2 rounded-lg"><p className="text-[10px] text-slate-400">Title</p><p className="text-sm font-bold">MUHAMMAD UMAIR</p></div><div className="bg-white/5 p-2 rounded-lg flex justify-between"><div><p className="text-[10px] text-slate-400">Account No</p><p className="text-sm font-mono font-bold">00300115734838</p></div><button onClick={() => copyToClipboard("00300115734838")} className="text-sky-400"><Copy className="w-4 h-4" /></button></div></div>) : (<div className="space-y-3"><div className="bg-white/5 p-2 rounded-lg"><p className="text-[10px] text-slate-400">Title</p><p className="text-sm font-bold">MUHAMMAD UMAIR</p></div><div className="bg-white/5 p-2 rounded-lg flex justify-between"><div><p className="text-[10px] text-slate-400">JazzCash Number</p><p className="text-sm font-mono font-bold">03716912498</p></div><button onClick={() => copyToClipboard("03716912498")} className="text-sky-400"><Copy className="w-4 h-4" /></button></div></div>)}
