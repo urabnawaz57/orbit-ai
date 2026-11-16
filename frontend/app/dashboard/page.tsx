@@ -1,212 +1,22 @@
 ﻿"use client";
-
 import React, { useState, useEffect } from "react";
 import { FileText, ShieldAlert, Clock, Activity, Search, AlertTriangle } from "lucide-react";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from "recharts";
-
-interface DashboardStats { totalScans: number; blockedRisks: number; savedHours: number; avgConfidence: number; }
-interface ChartDataPoint { name: string; scans: number; }
-interface PieDataPoint { name: string; value: number; color: string; }
-interface ActivityRecord { id: string; date: string; invoiceNo: string; buyer: string; status: "PASS" | "FAIL" | "REVIEW"; riskScore: number; }
+import Link from "next/link";
 
 export default function DashboardPage() {
-  const [stats, setStats] = useState<DashboardStats>({ totalScans: 0, blockedRisks: 0, savedHours: 0, avgConfidence: 0 });
-  const [chartData, setChartData] = useState<ChartDataPoint[]>([]);
-  const [pieData, setPieData] = useState<PieDataPoint[]>([
-    { name: "Passed", value: 0, color: "#10b981" },
-    { name: "Warnings", value: 0, color: "#f59e0b" },
-    { name: "Failures", value: 0, color: "#ef4444" },
-  ]);
-  const [recentActivity, setRecentActivity] = useState<ActivityRecord[]>([]);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [searchQuery, setSearchQuery] = useState<string>("");
-  const [fetchError, setFetchError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const fetchDashboardData = async () => {
-      setIsLoading(true); setFetchError(null);
-      try {
-        await new Promise((resolve) => setTimeout(resolve, 800));
-        setStats({ totalScans: 0, blockedRisks: 0, savedHours: 0, avgConfidence: 0 });
-        setChartData([
-          { name: "Mon", scans: 0 }, { name: "Tue", scans: 0 }, { name: "Wed", scans: 0 },
-          { name: "Thu", scans: 0 }, { name: "Fri", scans: 0 }, { name: "Sat", scans: 0 }, { name: "Sun", scans: 0 },
-        ]);
-        setPieData([
-          { name: "Passed", value: 0, color: "#10b981" },
-          { name: "Warnings", value: 0, color: "#f59e0b" },
-          { name: "Failures", value: 0, color: "#ef4444" },
-        ]);
-        setRecentActivity([]);
-      } catch (error) {
-        console.error("Failed to fetch dashboard data", error);
-        setFetchError("Failed to load dashboard data. Please check your connection.");
-      } finally { setIsLoading(false); }
-    };
-    fetchDashboardData();
-  }, []);
-
-  const getStatusBadge = (status: string) => {
-    switch (status) {
-      case "PASS": return "bg-emerald-50 text-emerald-700 border-emerald-200";
-      case "FAIL": return "bg-rose-50 text-rose-700 border-rose-200";
-      case "REVIEW": return "bg-amber-50 text-amber-700 border-amber-200";
-      default: return "bg-slate-50 text-slate-700 border-slate-200";
-    }
-  };
-
-  const filteredActivity = recentActivity.filter(
-    (a) => a.invoiceNo.toLowerCase().includes(searchQuery.toLowerCase()) || a.buyer.toLowerCase().includes(searchQuery.toLowerCase())
-  );
-
-  if (isLoading) {
-    return (
-      <div className="p-6 sm:p-8 max-w-7xl mx-auto space-y-8 animate-pulse">
-        <div className="space-y-2"><div className="h-8 bg-slate-200 rounded-md w-1/4"></div><div className="h-4 bg-slate-200 rounded-md w-1/3"></div></div>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">{[1,2,3,4].map((i) => <div key={i} className="h-32 bg-slate-200 rounded-2xl"></div>)}</div>
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6"><div className="lg:col-span-2 h-80 bg-slate-200 rounded-2xl"></div><div className="h-80 bg-slate-200 rounded-2xl"></div></div>
-        <div className="h-64 bg-slate-200 rounded-2xl"></div>
-      </div>
-    );
-  }
-
+  const [isLoading, setIsLoading] = useState(true);
+  useEffect(() => { setTimeout(() => setIsLoading(false), 500); }, []);
+  if (isLoading) return <div className="p-8">Loading...</div>;
   return (
-    <div className="p-6 sm:p-8 max-w-7xl mx-auto space-y-8 animate-in fade-in duration-500">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Overview</h1>
-          <p className="text-sm text-slate-500 mt-1">Welcome back. Here is your real-time activity.</p>
-        </div>
-        <button className="flex items-center justify-center gap-2 px-5 py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm rounded-xl transition-colors shadow-sm">
-          <FileText className="w-4 h-4" /> New Scan
-        </button>
+    <div className="p-6 sm:p-8 max-w-7xl mx-auto space-y-8 animate-in fade-in">
+      <div className="flex justify-between items-center"><h1 className="text-2xl font-extrabold">Overview</h1><Link href="/ai-docs"><button className="px-5 py-2.5 bg-sky-600 text-white font-bold rounded-xl flex gap-2"><FileText className="w-4 h-4" /> New Scan</button></Link></div>
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+        {["Total Scans", "Blocked Risks", "Saved Hours", "Avg Confidence"].map((title, i) => (
+          <div key={i} className="bg-white p-6 rounded-2xl border flex justify-between"><div><p className="text-sm text-slate-500">{title}</p><h3 className="text-3xl font-black mt-1">0</h3></div>{[<FileText/>, <ShieldAlert/>, <Clock/>, <Activity/>][i]}</div>
+        ))}
       </div>
-
-      {fetchError && (
-        <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl flex items-center gap-3 text-rose-700 animate-in fade-in slide-in-from-top-2">
-          <AlertTriangle className="w-5 h-5 shrink-0" />
-          <p className="text-sm font-semibold">{fetchError}</p>
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
-          <div className="flex justify-between items-start">
-            <div>
-              <p className="text-sm font-medium text-slate-500 mb-1">Total Scans</p>
-              <h3 className="text-3xl font-black text-slate-900">{stats.totalScans.toLocaleString()}</h3>
-            </div>
-            <div className="p-3 bg-sky-50 text-sky-600 rounded-xl"><FileText className="w-5 h-5" /></div>
-          </div>
-        </div>
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
-          <div className="flex justify-between items-start">
-            <div>
-              <p className="text-sm font-medium text-slate-500 mb-1">Blocked Risks</p>
-              <h3 className="text-3xl font-black text-slate-900">{stats.blockedRisks.toLocaleString()}</h3>
-            </div>
-            <div className="p-3 bg-rose-50 text-rose-600 rounded-xl"><ShieldAlert className="w-5 h-5" /></div>
-          </div>
-        </div>
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
-          <div className="flex justify-between items-start">
-            <div>
-              <p className="text-sm font-medium text-slate-500 mb-1">Saved Hours</p>
-              <h3 className="text-3xl font-black text-slate-900">{stats.savedHours}h</h3>
-            </div>
-            <div className="p-3 bg-amber-50 text-amber-600 rounded-xl"><Clock className="w-5 h-5" /></div>
-          </div>
-        </div>
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
-          <div className="flex justify-between items-start">
-            <div>
-              <p className="text-sm font-medium text-slate-500 mb-1">Avg Confidence</p>
-              <h3 className="text-3xl font-black text-slate-900">{stats.avgConfidence}%</h3>
-            </div>
-            <div className="p-3 bg-emerald-50 text-emerald-600 rounded-xl"><Activity className="w-5 h-5" /></div>
-          </div>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
-          <h3 className="text-sm font-bold text-slate-700 mb-6">Scanning Volume (Last 7 Days)</h3>
-          <div className="h-72 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="colorScans" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#0ea5e9" stopOpacity={0.3} />
-                    <stop offset="95%" stopColor="#0ea5e9" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
-                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: "#64748b", fontSize: 12 }} dy={10} />
-                <YAxis axisLine={false} tickLine={false} tick={{ fill: "#64748b", fontSize: 12 }} />
-                <Tooltip contentStyle={{ borderRadius: "12px", border: "none", boxShadow: "0 4px 6px -1px rgb(0 0 0 / 0.1)" }} cursor={{ stroke: "#cbd5e1", strokeWidth: 1, strokeDasharray: "3 3" }} />
-                <Area type="monotone" dataKey="scans" stroke="#0ea5e9" strokeWidth={3} fillOpacity={1} fill="url(#colorScans)" />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
-          <h3 className="text-sm font-bold text-slate-700 mb-6">Status Breakdown</h3>
-          <div className="h-72 w-full flex items-center justify-center">
-            {pieData.every((d) => d.value === 0) ? (
-              <p className="text-sm text-slate-400 font-medium">No data available</p>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie data={pieData} cx="50%" cy="45%" innerRadius={60} outerRadius={85} paddingAngle={5} dataKey="value" stroke="none">
-                    {pieData.map((entry, index) => (<Cell key={`cell-${index}`} fill={entry.color} />))}
-                  </Pie>
-                  <Tooltip contentStyle={{ borderRadius: "8px", border: "none", boxShadow: "0 4px 6px -1px rgb(0 0 0 / 0.1)" }} />
-                  <Legend verticalAlign="bottom" height={36} iconType="circle" formatter={(value) => <span className="text-slate-600 text-sm font-medium ml-1">{value}</span>} />
-                </PieChart>
-              </ResponsiveContainer>
-            )}
-          </div>
-        </div>
-      </div>
-
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-6 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <h3 className="text-sm font-bold text-slate-700">Recent Activity</h3>
-          <div className="relative w-full sm:w-72">
-            <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none"><Search className="w-4 h-4 text-slate-400" /></div>
-            <input type="text" placeholder="Search Invoice or Buyer..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} aria-label="Search recent activity"
-              className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-transparent transition-all" />
-          </div>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm whitespace-nowrap">
-            <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
-              <tr><th className="px-6 py-4 font-semibold">Date</th><th className="px-6 py-4 font-semibold">Invoice No</th><th className="px-6 py-4 font-semibold">Buyer</th><th className="px-6 py-4 font-semibold">Status</th><th className="px-6 py-4 font-semibold text-right">Risk Score</th></tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {filteredActivity.length === 0 ? (
-                <tr><td colSpan={5} className="px-6 py-12 text-center text-slate-400">
-                  <div className="flex flex-col items-center justify-center">
-                    <FileText className="w-10 h-10 mb-3 opacity-20" />
-                    <p className="text-sm font-medium">No recent scans found.</p>
-                    <p className="text-xs mt-1">Upload a document to get started.</p>
-                  </div>
-                </td></tr>
-              ) : (
-                filteredActivity.map((activity) => (
-                  <tr key={activity.id} className="hover:bg-slate-50/50 transition-colors">
-                    <td className="px-6 py-4 text-slate-600 font-medium">{activity.date}</td>
-                    <td className="px-6 py-4 text-slate-800 font-semibold">{activity.invoiceNo}</td>
-                    <td className="px-6 py-4 text-slate-600">{activity.buyer}</td>
-                    <td className="px-6 py-4"><span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold border ${getStatusBadge(activity.status)}`}>{activity.status}</span></td>
-                    <td className="px-6 py-4 text-right"><span className={`font-mono font-bold ${activity.riskScore > 70 ? 'text-rose-600' : activity.riskScore > 30 ? 'text-amber-600' : 'text-emerald-600'}`}>{activity.riskScore}</span></td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      <div className="bg-white p-6 rounded-2xl border"><h3 className="text-sm font-bold mb-6">Scanning Volume</h3><div className="h-72 w-full"><ResponsiveContainer width="100%" height="100%"><AreaChart data={[{name: 'Mon', scans: 0}, {name: 'Tue', scans: 0}]}><XAxis dataKey="name" /><YAxis /><Tooltip /><Area type="monotone" dataKey="scans" stroke="#0ea5e9" fill="#0ea5e9" fillOpacity={0.3} /></AreaChart></ResponsiveContainer></div></div>
     </div>
   );
 }
