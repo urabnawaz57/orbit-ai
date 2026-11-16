@@ -1,26 +1,40 @@
 ﻿"use client";
 
 import React, { useState, useEffect } from "react";
-import { Building2, CreditCard, X, CheckCircle2, AlertTriangle, Loader2, UploadCloud, Copy, Wallet, Landmark, Bell, ShieldAlert } from "lucide-react";
+import { Building2, CreditCard, X, CheckCircle2, AlertTriangle, Loader2, UploadCloud, Copy, Wallet, Landmark, ShieldAlert } from "lucide-react";
 import { useUser } from "@/context/UserContext";
 
-type TabKey = "company" | "billing" | "notifications";
+type TabKey = "company" | "billing";
 
 const ALL_COUNTRIES = [
-  { code: "PK", name: "Pakistan" }, { code: "US", name: "United States" }, { code: "GB", name: "United Kingdom" },
-  { code: "AE", name: "United Arab Emirates" }, { code: "SA", name: "Saudi Arabia" }, { code: "IN", name: "India" },
-  { code: "CN", name: "China" }, { code: "DE", name: "Germany" }, { code: "FR", name: "France" }
+  { code: "AF", name: "Afghanistan" }, { code: "AL", name: "Albania" }, { code: "DZ", name: "Algeria" },
+  { code: "AR", name: "Argentina" }, { code: "AU", name: "Australia" }, { code: "AT", name: "Austria" },
+  { code: "BD", name: "Bangladesh" }, { code: "BE", name: "Belgium" }, { code: "BR", name: "Brazil" },
+  { code: "CA", name: "Canada" }, { code: "CN", name: "China" }, { code: "DK", name: "Denmark" },
+  { code: "EG", name: "Egypt" }, { code: "FR", name: "France" }, { code: "DE", name: "Germany" },
+  { code: "IN", name: "India" }, { code: "ID", name: "Indonesia" }, { code: "IR", name: "Iran" },
+  { code: "IT", name: "Italy" }, { code: "JP", name: "Japan" }, { code: "MY", name: "Malaysia" },
+  { code: "NL", name: "Netherlands" }, { code: "NZ", name: "New Zealand" }, { code: "NG", name: "Nigeria" },
+  { code: "PK", name: "Pakistan" }, { code: "PH", name: "Philippines" }, { code: "QA", name: "Qatar" },
+  { code: "RU", name: "Russia" }, { code: "SA", name: "Saudi Arabia" }, { code: "SG", name: "Singapore" },
+  { code: "ZA", name: "South Africa" }, { code: "KR", name: "South Korea" }, { code: "ES", name: "Spain" },
+  { code: "LK", name: "Sri Lanka" }, { code: "SE", name: "Sweden" }, { code: "CH", name: "Switzerland" },
+  { code: "TR", name: "Turkey" }, { code: "AE", name: "United Arab Emirates" }, { code: "GB", name: "United Kingdom" },
+  { code: "US", name: "United States" }, { code: "VN", name: "Vietnam" }
 ];
 
 const PLANS = [
-  { id: "free", name: "Starter", priceUSD: 0, scans: 10, billing: "monthly", features: ["10 Scans/mo", "Basic Compliance"] },
-  { id: "basic", name: "Basic", priceUSD: 29, scans: 100, billing: "monthly", features: ["100 Scans/mo", "UCP 600 Rules"] },
-  { id: "pro", name: "Pro", priceUSD: 87, scans: 300, billing: "monthly", features: ["300 Scans/mo", "Priority Support"] },
-  { id: "business", name: "Business", priceUSD: 290, scans: 1000, billing: "monthly", features: ["1000 Scans/mo", "Advanced Analytics"] },
+  { id: "free", name: "Starter", priceUSD: 0, scans: 10, billing: "monthly", features: ["10 Scans/mo", "Basic Compliance", "$0.29/extra scan"] },
+  { id: "basic", name: "Basic", priceUSD: 29, scans: 100, billing: "monthly", features: ["100 Scans/mo", "UCP 600 Rules", "$0.29/extra scan"] },
+  { id: "pro", name: "Pro", priceUSD: 87, scans: 300, billing: "monthly", features: ["300 Scans/mo", "Priority Support", "$0.29/extra scan"] },
+  { id: "business", name: "Business", priceUSD: 290, scans: 1000, billing: "monthly", features: ["1000 Scans/mo", "Advanced Analytics", "$0.29/extra scan"] },
+  { id: "annual_pro", name: "Pro Annual", priceUSD: 870, scans: 3600, billing: "yearly", features: ["3600 Scans/Yr", "2 Months FREE", "$0.29/extra scan"] },
 ];
 
 const CURRENCY_RATES: Record<string, { symbol: string, rate: number }> = {
-  PK: { symbol: "Rs ", rate: 280 }, US: { symbol: "$", rate: 1 }, GB: { symbol: "£", rate: 0.79 }, AE: { symbol: "AED ", rate: 3.67 }, SA: { symbol: "SAR ", rate: 3.75 }, IN: { symbol: "₹", rate: 83 }, EU: { symbol: "€", rate: 0.92 }, CN: { symbol: "¥", rate: 7.23 }
+  PK: { symbol: "Rs ", rate: 280 }, US: { symbol: "$", rate: 1 }, GB: { symbol: "£", rate: 0.79 }, 
+  AE: { symbol: "AED ", rate: 3.67 }, SA: { symbol: "SAR ", rate: 3.75 }, IN: { symbol: "₹", rate: 83 },
+  EU: { symbol: "€", rate: 0.92 }, CN: { symbol: "¥", rate: 7.23 }, CA: { symbol: "C$", rate: 1.36 }
 };
 
 export default function SettingsPage() {
@@ -28,23 +42,36 @@ export default function SettingsPage() {
   const [activeTab, setActiveTab] = useState<TabKey>("company");
   
   const [company, setCompany] = useState({ name: "", registration: "", address: "", country: "PK" });
-  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
-  const [selectedPlan, setSelectedPlan] = useState<any>(null);
   
+  const [isPricingModalOpen, setIsPricingModalOpen] = useState(false);
+  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  
+  const [selectedPlanForPayment, setSelectedPlanForPayment] = useState<any>(null);
+  const [paymentMethod, setPaymentMethod] = useState<"Meezan" | "JazzCash" | "">("");
+  const [transactionId, setTransactionId] = useState("");
+  const [screenshotBase64, setScreenshotBase64] = useState<string>("");
+  const [isSubmittingProof, setIsSubmittingProof] = useState(false);
+  const [hasPendingPayment, setHasPendingPayment] = useState(false);
+
   const [scansUsed, setScansUsed] = useState(0);
   const [cycleEndDate, setCycleEndDate] = useState<string>("");
   const [isExpired, setIsExpired] = useState(false);
+  
+  const [isSaving, setIsSaving] = useState(false);
   const [toast, setToast] = useState<any>(null);
 
   useEffect(() => {
     const savedCompany = localStorage.getItem("orbit_company_profile");
-    if (savedCompany) { setCompany(JSON.parse(savedCompany)); } 
+    if (savedCompany) { try { setCompany(JSON.parse(savedCompany)); } catch (e) {} } 
     else { setCompany({ name: user.name + "'s Company", registration: "", address: "", country: "PK" }); }
+
     const savedScans = parseInt(localStorage.getItem("orbit_scans") || "0", 10);
     const savedDate = localStorage.getItem("orbit_cycle_end");
     if (savedDate && new Date(savedDate) < new Date()) setIsExpired(true);
     setScansUsed(savedScans);
     setCycleEndDate(savedDate ? new Date(savedDate).toLocaleDateString() : "N/A");
+    const pending = JSON.parse(localStorage.getItem("orbit_pending_payments") || "[]");
+    if (pending.length > 0) setHasPendingPayment(true);
   }, [user.name]);
 
   useEffect(() => { if (toast) { const t = setTimeout(() => setToast(null), 3000); return () => clearTimeout(t); } }, [toast]);
@@ -54,15 +81,50 @@ export default function SettingsPage() {
   const currency = CURRENCY_RATES[company.country] || CURRENCY_RATES.US;
   const isLimitReached = scansUsed >= currentPlan.scans || isExpired;
 
-  const handleSaveCompany = (e: React.FormEvent) => { e.preventDefault(); localStorage.setItem("orbit_company_profile", JSON.stringify(company)); setToast({ message: "Company settings saved!", type: "success" }); };
-  const handleSelectPlanClick = (plan: any) => { if (plan.id === currentPlanId) return; updateUser({ plan: plan.id }); if (plan.priceUSD === 0) { localStorage.setItem("orbit_scans", "0"); setScansUsed(0); setToast({ message: `Switched to ${plan.name}`, type: "success" }); } else { setSelectedPlan(plan); setIsPaymentModalOpen(true); } };
-  const copyToClipboard = (text: string) => { navigator.clipboard.writeText(text); setToast({ message: "Copied!", type: "success" }); };
+  const formatPrice = (usdPrice: number, billing: string) => {
+    const localPrice = usdPrice * currency.rate;
+    const suffix = billing === "yearly" ? "/yr" : "/mo";
+    if (company.country === "PK") return `$${usdPrice} <span class="text-xs text-white/50 font-normal">(Rs ${localPrice.toFixed(0)}${suffix})</span>`;
+    return `${currency.symbol}${localPrice.toFixed(0)}${suffix}`;
+  };
 
-  const TABS: { key: TabKey; label: string; icon: React.ElementType }[] = [
-    { key: "company", label: "Company Profile", icon: Building2 },
-    { key: "billing", label: "Billing & Plan", icon: CreditCard },
-    { key: "notifications", label: "Notifications", icon: Bell },
-  ];
+  const handleSaveCompany = async (e: React.FormEvent) => {
+    e.preventDefault(); setIsSaving(true);
+    await new Promise((r) => setTimeout(r, 800));
+    localStorage.setItem("orbit_company_profile", JSON.stringify(company));
+    setIsSaving(false); setToast({ message: "Company profile saved.", type: "success" });
+  };
+
+  const handleSelectPlanClick = (plan: any) => {
+    if (plan.id === currentPlanId) return;
+    updateUser({ plan: plan.id }); // Instantly highlight
+    if (plan.priceUSD === 0) {
+      localStorage.setItem("orbit_scans", "0"); setScansUsed(0);
+      setToast({ message: `Switched to ${plan.name}`, type: "success" });
+      setIsPricingModalOpen(false);
+    } else {
+      setSelectedPlanForPayment(plan); setPaymentMethod(""); setTransactionId(""); setScreenshotBase64("");
+      setIsPaymentModalOpen(true);
+    }
+  };
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]; if (!file) return;
+    const reader = new FileReader(); reader.onloadend = () => setScreenshotBase64(reader.result as string); reader.readAsDataURL(file);
+  };
+
+  const handleSubmitPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!transactionId || !screenshotBase64 || !paymentMethod) { setToast({ message: "Fill all fields", type: "error" }); return; }
+    setIsSubmittingProof(true); await new Promise(r => setTimeout(r, 1500));
+    const newPayment = { id: Date.now().toString(), user: user.name, planId: selectedPlanForPayment.id, planName: selectedPlanForPayment.name, amountUSD: selectedPlanForPayment.priceUSD, method: paymentMethod, transactionId: transactionId, screenshotBase64: screenshotBase64, status: "Pending", date: new Date().toISOString() };
+    const existing = JSON.parse(localStorage.getItem("orbit_pending_payments") || "[]");
+    localStorage.setItem("orbit_pending_payments", JSON.stringify([...existing, newPayment]));
+    setIsSubmittingProof(false); setIsPaymentModalOpen(false); setHasPendingPayment(true);
+    setToast({ message: "Payment submitted for review!", type: "success" });
+  };
+
+  const copyToClipboard = (text: string) => { navigator.clipboard.writeText(text); setToast({ message: "Copied!", type: "success" }); };
 
   return (
     <div className="p-4 sm:p-8 max-w-7xl mx-auto space-y-6 sm:space-y-8 animate-in fade-in">
@@ -70,59 +132,115 @@ export default function SettingsPage() {
 
       <div className="flex flex-col lg:grid lg:grid-cols-4 gap-4 sm:gap-8">
         <div className="flex lg:flex-col overflow-x-auto lg:space-y-2 gap-2 pb-2 lg:pb-0 border-b lg:border-b-0">
-          {TABS.map((tab) => (
-            <button key={tab.key} onClick={() => setActiveTab(tab.key)} className={`flex-shrink-0 flex items-center gap-2 px-4 py-2.5 text-sm rounded-xl transition-all ${activeTab === tab.key ? "bg-white border text-sky-600 font-bold shadow-sm" : "text-slate-600 hover:bg-slate-100"}`}>
-              <tab.icon className="w-4 h-4" /> {tab.label}
-            </button>
-          ))}
+          <button onClick={() => setActiveTab("company")} className={`flex-shrink-0 flex items-center gap-2 px-4 py-2.5 text-sm rounded-xl ${activeTab === "company" ? "bg-white border text-sky-600 font-bold shadow-sm" : "text-slate-600"}`}><Building2 className="w-4 h-4" /> Company Profile</button>
+          <button onClick={() => setActiveTab("billing")} className={`flex-shrink-0 flex items-center gap-2 px-4 py-2.5 text-sm rounded-xl ${activeTab === "billing" ? "bg-white border text-sky-600 font-bold shadow-sm" : "text-slate-600"}`}><CreditCard className="w-4 h-4" /> Billing & Plan</button>
         </div>
 
-        <div className="lg:col-span-3">
+        <div className="lg:col-span-3 space-y-6">
           {activeTab === "billing" && (
             <div className="space-y-6">
-              <div className={`rounded-2xl p-6 text-white flex justify-between items-center ${isLimitReached ? "bg-rose-600" : "bg-slate-900"}`}>
-                <div><h4 className="text-2xl font-bold">{currentPlan.name} Plan</h4><p className="text-sm opacity-80 mt-1">{currentPlan.features.join(" · ")}</p></div>
-                <button onClick={() => setActiveTab("billing")} className="px-4 py-2 bg-white text-slate-900 font-bold rounded-xl">Upgrade</button>
+              {hasPendingPayment && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-start gap-3">
+                  <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                  <div><h4 className="text-sm font-bold text-amber-800">Payment Pending Approval</h4><p className="text-sm text-amber-700 mt-1">Admin will approve it shortly.</p></div>
+                </div>
+              )}
+              <div className={`rounded-2xl p-6 sm:p-8 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-6 shadow-md ${isExpired || isLimitReached ? "bg-rose-600" : "bg-slate-900"}`}>
+                <div>
+                  <div className="flex items-center gap-2 mb-2">{isExpired ? <span className="px-2.5 py-1 bg-black/30 text-rose-200 text-[10px] font-bold uppercase rounded-lg">Expired</span> : <span className="px-2.5 py-1 bg-white/20 text-white text-[10px] font-bold uppercase rounded-lg">Active</span>}</div>
+                  <h4 className="text-3xl font-extrabold capitalize">{currentPlan.name} Plan</h4>
+                  <p className="text-sm text-white/80 mt-2">{currentPlan.features.join(" · ")}</p>
+                </div>
+                <div className="flex flex-col items-start sm:items-end gap-3">
+                  <p className="text-3xl font-bold" dangerouslySetInnerHTML={{ __html: formatPrice(currentPlan.priceUSD, currentPlan.billing) }} />
+                  <button onClick={() => setIsPricingModalOpen(true)} className="px-6 py-2.5 bg-white text-slate-900 font-bold text-sm rounded-xl">Renew / Upgrade</button>
+                </div>
               </div>
-              <div className="bg-white p-6 rounded-2xl border shadow-sm">
-                <h3 className="font-bold mb-4">Usage & Limits</h3>
-                <div className="flex justify-between text-sm mb-1"><span>Document Scans</span><span className="font-bold">{scansUsed} / {currentPlan.scans}</span></div>
-                <div className="w-full bg-slate-100 rounded-full h-2"><div className={`h-2 rounded-full ${isLimitReached ? "bg-rose-500" : "bg-sky-500"}`} style={{ width: `${Math.min((scansUsed / currentPlan.scans) * 100, 100)}%` }}></div></div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                {PLANS.map(p => (
-                  <div key={p.id} className={`bg-white p-5 rounded-2xl border-2 ${p.id === currentPlanId ? "border-sky-500" : "border-slate-200"}`}>
-                    <h3 className="font-bold">{p.name}</h3><p className="text-2xl font-extrabold my-2">${p.priceUSD}</p>
-                    <button onClick={() => handleSelectPlanClick(p)} className={`w-full py-2 rounded-xl font-bold text-sm ${p.id === currentPlanId ? "bg-sky-50 text-sky-600" : "bg-slate-900 text-white"}`}>{p.id === currentPlanId ? "Active" : "Select"}</button>
-                  </div>
-                ))}
+              <div className="bg-white rounded-2xl border p-6">
+                <div className="flex justify-between items-center mb-6"><h3 className="text-lg font-bold text-slate-900">Usage & Limits</h3><p className={`text-xs font-semibold px-3 py-1 rounded-lg ${isExpired ? "bg-rose-50 text-rose-600" : "bg-slate-100"}`}>{isExpired ? "Expired" : `Ends ${cycleEndDate}`}</p></div>
+                <div className="flex justify-between items-end mb-2"><p className="text-sm font-bold text-slate-800">Document Scans</p><p className="text-sm text-slate-700"><span className={`font-bold ${isExpired || isLimitReached ? "text-rose-600" : "text-sky-600"}`}>{scansUsed}</span> / {currentPlan.scans}</p></div>
+                <div className="w-full bg-slate-100 rounded-full h-3"><div className={`h-3 rounded-full ${isExpired || isLimitReached ? "bg-rose-500" : "bg-sky-500"}`} style={{ width: `${Math.min((scansUsed / currentPlan.scans) * 100, 100)}%` }}></div></div>
               </div>
             </div>
           )}
 
           {activeTab === "company" && (
-            <div className="bg-white p-6 sm:p-8 rounded-2xl border shadow-sm">
-              <h3 className="text-lg font-bold mb-6">Company Profile</h3>
-              <form onSubmit={handleSaveCompany} className="space-y-5">
-                <div><label className="block text-sm font-semibold mb-1">Company Name</label><input type="text" value={company.name} onChange={(e) => setCompany({...company, name: e.target.value})} className="w-full border p-2.5 rounded-xl outline-none focus:ring-2 focus:ring-sky-500" /></div>
-                <div><label className="block text-sm font-semibold mb-1">Registration Number</label><input type="text" value={company.registration} onChange={(e) => setCompany({...company, registration: e.target.value})} className="w-full border p-2.5 rounded-xl outline-none focus:ring-2 focus:ring-sky-500" /></div>
-                <div><label className="block text-sm font-semibold mb-1">Address</label><input type="text" value={company.address} onChange={(e) => setCompany({...company, address: e.target.value})} className="w-full border p-2.5 rounded-xl outline-none focus:ring-2 focus:ring-sky-500" /></div>
-                <div><label className="block text-sm font-semibold mb-1">Country</label><select value={company.country} onChange={(e) => setCompany({...company, country: e.target.value})} className="w-full border p-2.5 rounded-xl bg-white outline-none">{ALL_COUNTRIES.map(c => <option key={c.code} value={c.code}>{c.name}</option>)}</select></div>
-                <div className="flex justify-end pt-4 border-t"><button type="submit" className="px-6 py-2.5 bg-sky-600 text-white rounded-xl font-bold">Save Changes</button></div>
-              </form>
-            </div>
-          )}
-
-          {activeTab === "notifications" && (
-            <div className="bg-white p-6 sm:p-8 rounded-2xl border shadow-sm space-y-6">
-              <h3 className="text-lg font-bold">Notification Preferences</h3>
-              <div className="flex items-center justify-between border-b pb-4"><div><p className="font-bold">Email Alerts</p><p className="text-sm text-slate-500">Receive email for compliance failures.</p></div><input type="checkbox" defaultChecked className="w-5 h-5 accent-sky-600" /></div>
-              <div className="flex items-center justify-between border-b pb-4"><div><p className="font-bold">Weekly Reports</p><p className="text-sm text-slate-500">Get a summary of scans every Monday.</p></div><input type="checkbox" className="w-5 h-5 accent-sky-600" /></div>
-            </div>
+             <div className="bg-white rounded-2xl border shadow-sm p-6 sm:p-8">
+               <h3 className="text-lg font-bold text-slate-900 mb-6">Company Profile</h3>
+               <form onSubmit={handleSaveCompany} className="space-y-5">
+                 <div><label className="block text-sm font-semibold mb-1.5">Company Name</label><input type="text" value={company.name} onChange={(e) => setCompany({...company, name: e.target.value})} required className="w-full px-4 py-2.5 border rounded-xl" /></div>
+                 <div><label className="block text-sm font-semibold mb-1.5">Registration Number (NTN / VAT)</label><input type="text" value={company.registration} onChange={(e) => setCompany({...company, registration: e.target.value})} className="w-full px-4 py-2.5 border rounded-xl" /></div>
+                 <div><label className="block text-sm font-semibold mb-1.5">Registered Address</label><input type="text" value={company.address} onChange={(e) => setCompany({...company, address: e.target.value})} className="w-full px-4 py-2.5 border rounded-xl" /></div>
+                 <div><label className="block text-sm font-semibold mb-1.5">Country (Determines Billing Currency)</label><select value={company.country} onChange={(e) => setCompany({...company, country: e.target.value})} className="w-full px-4 py-2.5 border rounded-xl bg-white">{ALL_COUNTRIES.map(c => <option key={c.code} value={c.code}>{c.name}</option>)}</select></div>
+                 <div className="flex justify-end pt-4 border-t"><button type="submit" disabled={isSaving} className="px-6 py-2.5 bg-sky-600 text-white rounded-xl font-bold">{isSaving ? "Saving..." : "Save Changes"}</button></div>
+               </form>
+             </div>
           )}
         </div>
       </div>
-      {toast && <div className="fixed bottom-6 right-6 bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-xl font-bold">{toast.message}</div>}
+
+      {/* PRICING MODAL */}
+      {isPricingModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="bg-slate-50 rounded-3xl shadow-2xl w-full max-w-6xl max-h-[90vh] overflow-y-auto">
+            <div className="p-6 border-b flex justify-between items-center bg-white sticky top-0 z-10">
+              <div><h2 className="text-2xl font-extrabold">Choose Your Plan</h2><p className="text-sm text-slate-500">Calculated at $0.29 per scan.</p></div>
+              <button onClick={() => setIsPricingModalOpen(false)}><X className="w-6 h-6 text-slate-500" /></button>
+            </div>
+            <div className="p-4 sm:p-8 grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4">
+              {PLANS.map(plan => {
+                const isCurrent = plan.id === currentPlanId && !isExpired;
+                return (
+                  <div key={plan.id} className={`bg-white rounded-2xl border-2 p-5 flex flex-col relative ${isCurrent ? "border-sky-500 shadow-md" : "border-slate-200"}`}>
+                    {isCurrent && <span className="absolute -top-3 left-1/2 -translate-x-1/2 bg-sky-500 text-white text-[10px] font-bold px-3 py-1 rounded-full">Current</span>}
+                    <h3 className="text-lg font-bold text-slate-900 mt-2">{plan.name}</h3>
+                    <div className="my-4"><span className="text-2xl font-extrabold">${plan.priceUSD}</span><span className="text-sm text-slate-500">{plan.billing === "yearly" ? "/yr" : "/mo"}</span></div>
+                    <ul className="flex-1 space-y-3 mb-6 text-sm">{plan.features.map((f, i) => <li key={i} className="flex items-start gap-2 text-slate-600"><CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" /> <span>{f}</span></li>)}</ul>
+                    <button onClick={() => handleSelectPlanClick(plan)} disabled={isCurrent} className={`w-full py-2.5 rounded-xl font-bold text-sm ${isCurrent ? "bg-sky-50 text-sky-600" : "bg-slate-900 text-white"}`}>{isCurrent ? "Active" : "Select Plan"}</button>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CHECKOUT MODAL */}
+      {isPaymentModalOpen && selectedPlanForPayment && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl w-full max-w-md max-h-[95vh] overflow-y-auto">
+            <div className="flex justify-between items-center p-5 border-b bg-slate-50 sticky top-0 z-10"><h3 className="text-lg font-bold">Checkout</h3><div className="text-sm font-bold text-sky-600 bg-sky-50 px-3 py-1 rounded-full">${selectedPlanForPayment.priceUSD}</div></div>
+            <div className="p-5 space-y-6">
+              <div>
+                <h4 className="text-sm font-bold mb-3">1. Choose Payment Method</h4>
+                <div className="grid grid-cols-2 gap-3">
+                  <button onClick={() => setPaymentMethod("Meezan")} className={`py-3 rounded-xl border-2 font-bold text-sm flex flex-col items-center gap-1.5 ${paymentMethod === "Meezan" ? "border-purple-600 bg-purple-50 text-purple-700" : "border-slate-200"}`}><Landmark className="w-5 h-5" /> Meezan</button>
+                  <button onClick={() => setPaymentMethod("JazzCash")} className={`py-3 rounded-xl border-2 font-bold text-sm flex flex-col items-center gap-1.5 ${paymentMethod === "JazzCash" ? "border-rose-600 bg-rose-50 text-rose-700" : "border-slate-200"}`}><Wallet className="w-5 h-5" /> JazzCash</button>
+                </div>
+              </div>
+              {paymentMethod && (
+                <div className="space-y-5">
+                  <div className="bg-slate-900 rounded-xl p-4 text-white">
+                    <p className="text-xs text-slate-400 mb-3 uppercase font-bold">Account Details</p>
+                    {paymentMethod === "Meezan" ? (<div className="space-y-3"><div className="bg-white/5 p-2 rounded-lg"><p className="text-[10px] text-slate-400">Title</p><p className="text-sm font-bold">MUHAMMAD UMAIR</p></div><div className="bg-white/5 p-2 rounded-lg flex justify-between"><div><p className="text-[10px] text-slate-400">Account No</p><p className="text-sm font-mono font-bold">00300115734838</p></div><button onClick={() => copyToClipboard("00300115734838")} className="text-sky-400"><Copy className="w-4 h-4" /></button></div></div>) : (<div className="space-y-3"><div className="bg-white/5 p-2 rounded-lg"><p className="text-[10px] text-slate-400">Title</p><p className="text-sm font-bold">MUHAMMAD UMAIR</p></div><div className="bg-white/5 p-2 rounded-lg flex justify-between"><div><p className="text-[10px] text-slate-400">JazzCash Number</p><p className="text-sm font-mono font-bold">03716912498</p></div><button onClick={() => copyToClipboard("03716912498")} className="text-sky-400"><Copy className="w-4 h-4" /></button></div></div>)}
+                    <div className="flex justify-between items-center mt-4 pt-4 border-t border-slate-700"><p className="text-sm font-semibold text-slate-300">Total</p><p className="text-xl font-bold text-amber-400">PKR {(selectedPlanForPayment.priceUSD * currency.rate).toFixed(0)}</p></div>
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-bold mb-3">2. Verify Payment</h4>
+                    <form onSubmit={handleSubmitPayment} className="space-y-4">
+                      <div><label className="block text-xs font-bold text-slate-600 mb-1">Transaction ID (TID)</label><input type="text" value={transactionId} onChange={(e) => setTransactionId(e.target.value)} required className="w-full px-4 py-2.5 border-2 rounded-xl" /></div>
+                      <div><label className="block text-xs font-bold text-slate-600 mb-1">Attach Screenshot</label><div className="border-2 border-dashed rounded-xl p-4 text-center relative cursor-pointer"><input type="file" onChange={handleFileUpload} className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" required={!screenshotBase64} />{screenshotBase64 ? <div className="text-emerald-600 font-bold text-sm"><CheckCircle2 className="w-5 h-5 mx-auto mb-1" /> Attached</div> : <div className="text-slate-500"><UploadCloud className="w-6 h-6 mx-auto mb-1" /><span className="text-sm font-semibold">Upload</span></div>}</div></div>
+                      <button type="submit" disabled={isSubmittingProof || !transactionId || !screenshotBase64} className="w-full py-3 bg-sky-600 text-white font-bold rounded-xl disabled:bg-slate-300">{isSubmittingProof ? "Submitting..." : "Submit for Approval"}</button>
+                    </form>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast && <div className={`fixed bottom-6 right-6 px-5 py-4 rounded-xl shadow-lg border ${toast.type === "success" ? "bg-emerald-50 border-emerald-200 text-emerald-800" : "bg-rose-50 border-rose-200 text-rose-800"}`}><p className="text-sm font-bold">{toast.message}</p></div>}
     </div>
   );
 }
