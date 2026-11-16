@@ -1,4 +1,5 @@
 ﻿"use client";
+
 import React, { useState } from "react";
 import { usePathname } from "next/navigation";
 import Sidebar from "./Sidebar";
@@ -9,7 +10,9 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const pathname = usePathname();
 
-  if (pathname === "/login" || pathname === "/register") {
+  const isAuthPage = pathname === "/login" || pathname === "/register";
+  
+  if (isAuthPage) {
     return <>{children}</>;
   }
 
@@ -19,12 +22,14 @@ export default function Shell({ children }: { children: React.ReactNode }) {
         <div className="fixed inset-0 z-40 bg-slate-900/60 backdrop-blur-sm md:hidden transition-opacity" onClick={() => setIsSidebarOpen(false)} />
       )}
       <Sidebar isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
+      
       <div className="flex flex-col flex-1 min-w-0 h-screen overflow-hidden">
         <TopBar onMenuClick={() => setIsSidebarOpen(true)} />
         <main className="flex-1 overflow-y-auto focus:outline-none relative">
           <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto">{children}</div>
         </main>
       </div>
+      
       {!pathname?.startsWith("/admin") && <SupportWidget />}
     </div>
   );

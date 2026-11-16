@@ -1,9 +1,8 @@
 ﻿import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
-// Use relative paths to bypass any @/ alias issues
-import Shell from "../components/Shell";
-import { UserProvider } from "../context/UserContext";
+import Shell from "@/components/Shell";
+import { UserProvider } from "@/context/UserContext";
 
 const inter = Inter({ subsets: ["latin"] });
 
