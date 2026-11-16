@@ -1,8 +1,7 @@
 ﻿"use client";
 
 import React, { useState, useEffect } from "react";
-import { Building2, CreditCard, X, CheckCircle2, AlertTriangle, UploadCloud, Copy, Wallet, Landmark, ShieldAlert, Check } from 'lucide-react';
-import OrbitSpinner from '@/components/OrbitSpinner';
+import { Building2, CreditCard, X, CheckCircle2, AlertTriangle, Loader2, UploadCloud, Copy, Wallet, Landmark, ShieldAlert, Check } from "lucide-react";
 import { useUser } from "@/context/UserContext";
 
 type TabKey = "company" | "billing";
@@ -42,6 +41,7 @@ export default function SettingsPage() {
   const [screenshotBase64, setScreenshotBase64] = useState<string>("");
   const [isSubmittingProof, setIsSubmittingProof] = useState(false);
   const [hasPendingPayment, setHasPendingPayment] = useState(false);
+  const [pendingPlanName, setPendingPlanName] = useState("");
 
   const [scansUsed, setScansUsed] = useState(0);
   const [cycleEndDate, setCycleEndDate] = useState<string>("");
@@ -60,11 +60,26 @@ export default function SettingsPage() {
     if (savedDate && new Date(savedDate) < new Date()) setIsExpired(true);
     setScansUsed(savedScans);
     setCycleEndDate(savedDate ? new Date(savedDate).toLocaleDateString() : "N/A");
+    
     const pending = JSON.parse(localStorage.getItem("orbit_pending_payments") || "[]");
-    if (pending.length > 0) setHasPendingPayment(true);
+    if (pending.length > 0) {
+      setHasPendingPayment(true);
+      setPendingPlanName(pending[pending.length - 1].planName); // Get the latest pending plan
+    }
   }, [user.name]);
 
   useEffect(() => { if (toast) { const t = setTimeout(() => setToast(null), 3000); return () => clearTimeout(t); } }, [toast]);
+
+  // FORCE LOGOUT / RESET PLAN FOR TESTING (You can remove this later)
+  const resetMyPlan = () => {
+    updateUser({ plan: "free" });
+    localStorage.setItem("orbit_scans", "0");
+    localStorage.removeItem("orbit_cycle_end");
+    localStorage.removeItem("orbit_pending_payments");
+    setScansUsed(0);
+    setHasPendingPayment(false);
+    setToast({ message: "Plan reset to Free for testing.", type: "success" });
+  };
 
   const currentPlanId = user.plan || "free";
   const currentPlan = PLANS.find(p => p.id === currentPlanId) || PLANS[0];
@@ -85,15 +100,18 @@ export default function SettingsPage() {
     setIsSaving(false); setToast({ message: "Company profile saved.", type: "success" });
   };
 
+  // ---> CRITICAL FIX: DO NOT UPDATE USER PLAN HERE <---
   const handleSelectPlanClick = (plan: any) => {
     if (plan.id === currentPlanId) return;
-    updateUser({ plan: plan.id });
     
     if (plan.priceUSD === 0) {
+      // Free plan applies instantly
+      updateUser({ plan: plan.id }); 
       localStorage.setItem("orbit_scans", "0"); setScansUsed(0);
       setToast({ message: `Switched to ${plan.name}`, type: "success" });
       setIsPricingModalOpen(false);
     } else {
+      // Paid plan: ONLY open modal. Do not change plan yet.
       setSelectedPlanForPayment(plan); setPaymentMethod(""); setTransactionId(""); setScreenshotBase64("");
       setIsPaymentModalOpen(true);
     }
@@ -108,18 +126,42 @@ export default function SettingsPage() {
     e.preventDefault();
     if (!transactionId || !screenshotBase64 || !paymentMethod) { setToast({ message: "Fill all fields", type: "error" }); return; }
     setIsSubmittingProof(true); await new Promise(r => setTimeout(r, 1500));
+    
     const newPayment = { id: Date.now().toString(), user: user.name, planId: selectedPlanForPayment.id, planName: selectedPlanForPayment.name, amountUSD: selectedPlanForPayment.priceUSD, method: paymentMethod, transactionId: transactionId, screenshotBase64: screenshotBase64, status: "Pending", date: new Date().toISOString() };
     const existing = JSON.parse(localStorage.getItem("orbit_pending_payments") || "[]");
     localStorage.setItem("orbit_pending_payments", JSON.stringify([...existing, newPayment]));
+    
     setIsSubmittingProof(false); setIsPaymentModalOpen(false); setHasPendingPayment(true);
-    setToast({ message: "Payment submitted for review!", type: "success" });
+    setPendingPlanName(selectedPlanForPayment.name);
+    setToast({ message: "Payment submitted! Admin will review it shortly.", type: "success" });
   };
 
   const copyToClipboard = (text: string) => { navigator.clipboard.writeText(text); setToast({ message: "Copied!", type: "success" }); };
 
+  // SIMULATION: Admin approval button (Only for testing)
+  const simulateAdminApproval = () => {
+    const pending = JSON.parse(localStorage.getItem("orbit_pending_payments") || "[]");
+    if(pending.length > 0) {
+       const latestPlan = pending[pending.length - 1];
+       updateUser({ plan: latestPlan.planId });
+       localStorage.setItem("orbit_scans", "0"); setScansUsed(0);
+       localStorage.removeItem("orbit_pending_payments");
+       setHasPendingPayment(false);
+       
+       const newEndDate = new Date(); newEndDate.setDate(newEndDate.getDate() + 30);
+       localStorage.setItem("orbit_cycle_end", newEndDate.toISOString());
+       setCycleEndDate(newEndDate.toLocaleDateString());
+       
+       setToast({ message: "Admin Approved! Plan is now active.", type: "success" });
+    }
+  };
+
   return (
     <div className="p-4 sm:p-8 max-w-7xl mx-auto space-y-6 sm:space-y-8 animate-in fade-in">
-      <div><h1 className="text-2xl font-extrabold text-slate-900">Settings</h1><p className="text-sm text-slate-500 mt-1">Manage your workspace and billing.</p></div>
+      <div className="flex justify-between items-center">
+        <div><h1 className="text-2xl font-extrabold text-slate-900">Settings</h1><p className="text-sm text-slate-500 mt-1">Manage your workspace and billing.</p></div>
+        <button onClick={resetMyPlan} className="text-xs text-rose-500 font-bold border border-rose-200 px-3 py-1.5 rounded-lg hover:bg-rose-50">Reset Plan (Test)</button>
+      </div>
 
       <div className="flex flex-col lg:grid lg:grid-cols-4 gap-4 sm:gap-8">
         <div className="flex lg:flex-col overflow-x-auto lg:space-y-2 gap-2 pb-2 lg:pb-0 border-b lg:border-b-0">
@@ -130,12 +172,24 @@ export default function SettingsPage() {
         <div className="lg:col-span-3 space-y-6">
           {activeTab === "billing" && (
             <div className="space-y-6">
+              
+              {/* PENDING PAYMENT BANNER */}
               {hasPendingPayment && (
-                <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-start gap-3">
-                  <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-                  <div><h4 className="text-sm font-bold text-amber-800">Payment Pending Approval</h4><p className="text-sm text-amber-700 mt-1">Admin will approve it shortly.</p></div>
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-5 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 animate-in fade-in shadow-sm">
+                  <div className="flex items-start gap-3">
+                    <AlertTriangle className="w-6 h-6 text-amber-600 shrink-0" />
+                    <div>
+                      <h4 className="text-sm font-bold text-amber-800">Upgrade Pending Approval</h4>
+                      <p className="text-xs text-amber-700 mt-1">You requested to upgrade to <strong>{pendingPlanName}</strong>. Our admin is reviewing your payment.</p>
+                    </div>
+                  </div>
+                  {/* THIS BUTTON IS ONLY FOR YOU TO TEST. IN REAL LIFE, ADMIN DOES THIS */}
+                  <button onClick={simulateAdminApproval} className="bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold px-4 py-2 rounded-lg shadow-sm shrink-0">
+                     [Test] Admin Approve
+                  </button>
                 </div>
               )}
+
               <div className={`rounded-2xl p-6 sm:p-8 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-6 shadow-md ${isExpired || isLimitReached ? "bg-rose-600" : "bg-slate-900"}`}>
                 <div>
                   <div className="flex items-center gap-2 mb-2">{isExpired ? <span className="px-2.5 py-1 bg-black/30 text-rose-200 text-[10px] font-bold uppercase rounded-lg">Expired</span> : <span className="px-2.5 py-1 bg-white/20 text-white text-[10px] font-bold uppercase rounded-lg">Active</span>}</div>
@@ -147,6 +201,7 @@ export default function SettingsPage() {
                   <button onClick={() => setIsPricingModalOpen(true)} className="px-6 py-2.5 bg-white text-slate-900 font-bold text-sm rounded-xl">Renew / Upgrade</button>
                 </div>
               </div>
+
               <div className="bg-white rounded-2xl border p-6">
                 <div className="flex justify-between items-center mb-6"><h3 className="text-lg font-bold text-slate-900">Usage & Limits</h3><p className={`text-xs font-semibold px-3 py-1 rounded-lg ${isExpired ? "bg-rose-50 text-rose-600" : "bg-slate-100"}`}>{isExpired ? "Expired" : `Ends ${cycleEndDate}`}</p></div>
                 <div className="flex justify-between items-end mb-2"><p className="text-sm font-bold text-slate-800">Document Scans</p><p className="text-sm text-slate-700"><span className={`font-bold ${isExpired || isLimitReached ? "text-rose-600" : "text-sky-600"}`}>{scansUsed}</span> / {currentPlan.scans}</p></div>
@@ -162,7 +217,7 @@ export default function SettingsPage() {
                  <div><label className="block text-sm font-semibold mb-1.5">Company Name</label><input type="text" value={company.name} onChange={(e) => setCompany({...company, name: e.target.value})} required className="w-full px-4 py-2.5 border rounded-xl" /></div>
                  <div><label className="block text-sm font-semibold mb-1.5">Registration Number (NTN / VAT)</label><input type="text" value={company.registration} onChange={(e) => setCompany({...company, registration: e.target.value})} className="w-full px-4 py-2.5 border rounded-xl" /></div>
                  <div><label className="block text-sm font-semibold mb-1.5">Registered Address</label><input type="text" value={company.address} onChange={(e) => setCompany({...company, address: e.target.value})} className="w-full px-4 py-2.5 border rounded-xl" /></div>
-                 <div><label className="block text-sm font-semibold mb-1.5">Country (Determines Billing Currency)</label><select value={company.country} onChange={(e) => setCompany({...company, country: e.target.value})} className="w-full px-4 py-2.5 border rounded-xl bg-white">{ALL_COUNTRIES.map(c => <option key={c.code} value={c.code}>{c.name}</option>)}</select></div>
+                 <div><label className="block text-sm font-semibold mb-1.5">Country</label><select value={company.country} onChange={(e) => setCompany({...company, country: e.target.value})} className="w-full px-4 py-2.5 border rounded-xl bg-white">{ALL_COUNTRIES.map(c => <option key={c.code} value={c.code}>{c.name}</option>)}</select></div>
                  <div className="flex justify-end pt-4 border-t"><button type="submit" disabled={isSaving} className="px-6 py-2.5 bg-sky-600 text-white rounded-xl font-bold">{isSaving ? "Saving..." : "Save Changes"}</button></div>
                </form>
              </div>
@@ -183,11 +238,7 @@ export default function SettingsPage() {
                 const isCurrent = plan.id === currentPlanId && !isExpired;
                 return (
                   <div key={plan.id} className={`bg-white rounded-2xl border-2 p-5 flex flex-col relative ${isCurrent ? "border-sky-500 shadow-md" : "border-slate-200"}`}>
-                    {isCurrent && (
-                      <span className="absolute -top-3 left-1/2 -translate-x-1/2 bg-sky-500 text-white text-[10px] font-bold px-3 py-1 rounded-full flex items-center gap-1">
-                        <Check className="w-3 h-3" /> Current
-                      </span>
-                    )}
+                    {isCurrent && (<span className="absolute -top-3 left-1/2 -translate-x-1/2 bg-sky-500 text-white text-[10px] font-bold px-3 py-1 rounded-full flex items-center gap-1"><Check className="w-3 h-3" /> Current</span>)}
                     <h3 className="text-lg font-bold text-slate-900 mt-2">{plan.name}</h3>
                     <div className="my-4"><span className="text-2xl font-extrabold">${plan.priceUSD}</span><span className="text-sm text-slate-500">{plan.billing === "yearly" ? "/yr" : "/mo"}</span></div>
                     <ul className="flex-1 space-y-3 mb-6 text-sm">{plan.features.map((f, i) => <li key={i} className="flex items-start gap-2 text-slate-600"><CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" /> <span>{f}</span></li>)}</ul>
@@ -202,20 +253,17 @@ export default function SettingsPage() {
         </div>
       )}
 
-      {/* CHECKOUT MODAL (WITH CLOSE BUTTON FIXED) */}
+      {/* CHECKOUT MODAL (Meezan/JazzCash) */}
       {isPaymentModalOpen && selectedPlanForPayment && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl w-full max-w-md max-h-[95vh] overflow-y-auto relative animate-in zoom-in-95">
-            
-            {/* FIXED: Close Button Added */}
+          <div className="bg-white rounded-2xl w-full max-w-md max-h-[95vh] overflow-y-auto">
             <div className="flex justify-between items-center p-5 border-b bg-slate-50 sticky top-0 z-10">
-               <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3">
                  <button onClick={() => setIsPaymentModalOpen(false)} className="p-1.5 hover:bg-slate-200 rounded-lg"><X className="w-5 h-5 text-slate-500" /></button>
                  <h3 className="text-lg font-bold">Checkout</h3>
-               </div>
-               <div className="text-sm font-bold text-sky-600 bg-sky-50 px-3 py-1 rounded-full">${selectedPlanForPayment.priceUSD}</div>
+              </div>
+              <div className="text-sm font-bold text-sky-600 bg-sky-50 px-3 py-1 rounded-full">${selectedPlanForPayment.priceUSD}</div>
             </div>
-
             <div className="p-5 space-y-6">
               <div>
                 <h4 className="text-sm font-bold mb-3">1. Choose Payment Method</h4>
@@ -228,7 +276,17 @@ export default function SettingsPage() {
                 <div className="space-y-5 animate-in slide-in-from-top-2">
                   <div className="bg-slate-900 rounded-xl p-4 text-white">
                     <p className="text-xs text-slate-400 mb-3 uppercase font-bold">Account Details</p>
-                    {paymentMethod === "Meezan" ? (<div className="space-y-3"><div className="bg-white/5 p-2 rounded-lg"><p className="text-[10px] text-slate-400">Title</p><p className="text-sm font-bold">MUHAMMAD UMAIR</p></div><div className="bg-white/5 p-2 rounded-lg flex justify-between"><div><p className="text-[10px] text-slate-400">Account No</p><p className="text-sm font-mono font-bold">00300115734838</p></div><button onClick={() => copyToClipboard("00300115734838")} className="text-sky-400"><Copy className="w-4 h-4" /></button></div></div>) : (<div className="space-y-3"><div className="bg-white/5 p-2 rounded-lg"><p className="text-[10px] text-slate-400">Title</p><p className="text-sm font-bold">MUHAMMAD UMAIR</p></div><div className="bg-white/5 p-2 rounded-lg flex justify-between"><div><p className="text-[10px] text-slate-400">JazzCash Number</p><p className="text-sm font-mono font-bold">03716912498</p></div><button onClick={() => copyToClipboard("03716912498")} className="text-sky-400"><Copy className="w-4 h-4" /></button></div></div>)}
+                    {paymentMethod === "Meezan" ? (
+                      <div className="space-y-3">
+                         <div className="bg-white/5 p-2 rounded-lg"><p className="text-[10px] text-slate-400">Title</p><p className="text-sm font-bold">MUHAMMAD UMAIR</p></div>
+                         <div className="bg-white/5 p-2 rounded-lg flex justify-between"><div><p className="text-[10px] text-slate-400">Account No</p><p className="text-sm font-mono font-bold">00300115734838</p></div><button onClick={() => copyToClipboard("00300115734838")} className="text-sky-400"><Copy className="w-4 h-4" /></button></div>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                         <div className="bg-white/5 p-2 rounded-lg"><p className="text-[10px] text-slate-400">Title</p><p className="text-sm font-bold">MUHAMMAD UMAIR</p></div>
+                         <div className="bg-white/5 p-2 rounded-lg flex justify-between"><div><p className="text-[10px] text-slate-400">JazzCash Number</p><p className="text-sm font-mono font-bold">03716912498</p></div><button onClick={() => copyToClipboard("03716912498")} className="text-sky-400"><Copy className="w-4 h-4" /></button></div>
+                      </div>
+                    )}
                     <div className="flex justify-between items-center mt-4 pt-4 border-t border-slate-700"><p className="text-sm font-semibold text-slate-300">Total</p><p className="text-xl font-bold text-amber-400">PKR {(selectedPlanForPayment.priceUSD * currency.rate).toFixed(0)}</p></div>
                   </div>
                   <div>
@@ -250,5 +308,3 @@ export default function SettingsPage() {
     </div>
   );
 }
-
-

@@ -40,36 +40,20 @@ const FileUploadBox: React.FC<FileUploadBoxProps> = ({
         isActive ? "border-sky-500 bg-sky-50" : file ? "border-emerald-300 bg-emerald-50/30" : "border-slate-300 bg-white hover:bg-slate-50 hover:border-sky-400"
       }`}
     >
-      <input
-        type="file"
-        accept=".pdf,.jpg,.jpeg,.png"
-        onChange={(e) => onFileChange(e, type)}
-        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-        disabled={status === "uploading"}
-        title=""
-      />
+      <input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={(e) => onFileChange(e, type)} className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" disabled={status === "uploading"} title="" />
       {!file ? (
         <>
-          <div className={`p-4 rounded-full mb-4 transition-colors ${isActive ? "bg-sky-100 text-sky-600" : "bg-slate-100 text-slate-500"}`}>
-            <Icon size={32} />
-          </div>
+          <div className={`p-4 rounded-full mb-4 transition-colors ${isActive ? "bg-sky-100 text-sky-600" : "bg-slate-100 text-slate-500"}`}><Icon size={32} /></div>
           <h3 className="text-sm font-bold text-slate-700 text-center mb-1">{title}</h3>
           <p className="text-xs text-slate-500 text-center">Click or drag file here</p>
           <p className="text-[10px] text-slate-400 mt-2 text-center uppercase tracking-wider">PDF, JPG, PNG (Max 10MB)</p>
         </>
       ) : (
         <div className="w-full flex flex-col items-center z-20 pointer-events-none">
-          <div className="p-4 rounded-full mb-4 bg-emerald-100 text-emerald-600">
-            <CheckCircle2 size={32} />
-          </div>
+          <div className="p-4 rounded-full mb-4 bg-emerald-100 text-emerald-600"><CheckCircle2 size={32} /></div>
           <h3 className="text-sm font-bold text-slate-800 text-center mb-1 truncate w-full px-4">{file.name}</h3>
           <p className="text-xs text-emerald-600 font-medium">Ready for analysis</p>
-          <button
-            onClick={(e) => { e.preventDefault(); e.stopPropagation(); onRemove(type); }}
-            className="mt-4 px-4 py-1.5 text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-full transition-colors flex items-center gap-1 pointer-events-auto"
-          >
-            <X size={14} /> Remove
-          </button>
+          <button onClick={(e) => { e.preventDefault(); e.stopPropagation(); onRemove(type); }} className="mt-4 px-4 py-1.5 text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-full transition-colors flex items-center gap-1 pointer-events-auto"><X size={14} /> Remove</button>
         </div>
       )}
     </div>
@@ -88,22 +72,21 @@ export default function AIDocsPage() {
 
   const abortControllerRef = useRef<AbortController | null>(null);
 
+  // ---> CRITICAL FIX: PING SERVER ON PAGE LOAD TO WAKE IT UP <---
   useEffect(() => {
+    const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+    // Fire a silent request to wake up Render
+    fetch(backendUrl, { method: "HEAD" }).catch(() => {
+      console.log("Pinging backend to wake up from cold start...");
+    });
+    
     return () => { if (abortControllerRef.current) abortControllerRef.current.abort(); };
   }, []);
 
   const validateFile = (file: File): boolean => {
     const allowedTypes = ["application/pdf", "image/jpeg", "image/png"];
-    if (!allowedTypes.includes(file.type)) {
-      setErrorMessage(`Invalid file type: ${file.name}. Only PDF, JPG, JPEG, and PNG are allowed.`);
-      setStatus("error");
-      return false;
-    }
-    if (file.size > 10 * 1024 * 1024) {
-      setErrorMessage(`File too large: ${file.name}. Maximum size is 10MB.`);
-      setStatus("error");
-      return false;
-    }
+    if (!allowedTypes.includes(file.type)) { setErrorMessage(`Invalid file type: ${file.name}.`); setStatus("error"); return false; }
+    if (file.size > 10 * 1024 * 1024) { setErrorMessage(`File too large: ${file.name}. Maximum 10MB.`); setStatus("error"); return false; }
     return true;
   };
 
@@ -111,36 +94,21 @@ export default function AIDocsPage() {
     setErrorMessage("");
     if (e.target.files && e.target.files.length > 0) {
       const file = e.target.files[0];
-      if (validateFile(file)) {
-        setFiles((prev) => ({ ...prev, [type]: file }));
-        if (status === "error") setStatus("idle");
-      }
+      if (validateFile(file)) { setFiles((prev) => ({ ...prev, [type]: file })); if (status === "error") setStatus("idle"); }
     }
   };
 
-  const handleDragOver = (e: DragEvent<HTMLDivElement>, type: FileType) => {
-    e.preventDefault(); e.stopPropagation(); setDragActive(type);
-  };
-
-  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault(); e.stopPropagation(); setDragActive(null);
-  };
-
+  const handleDragOver = (e: DragEvent<HTMLDivElement>, type: FileType) => { e.preventDefault(); e.stopPropagation(); setDragActive(type); };
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => { e.preventDefault(); e.stopPropagation(); setDragActive(null); };
   const handleDrop = (e: DragEvent<HTMLDivElement>, type: FileType) => {
     e.preventDefault(); e.stopPropagation(); setDragActive(null); setErrorMessage("");
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       const file = e.dataTransfer.files[0];
-      if (validateFile(file)) {
-        setFiles((prev) => ({ ...prev, [type]: file }));
-        if (status === "error") setStatus("idle");
-      }
+      if (validateFile(file)) { setFiles((prev) => ({ ...prev, [type]: file })); if (status === "error") setStatus("idle"); }
     }
   };
 
-  const removeFile = (type: FileType) => {
-    setFiles((prev) => ({ ...prev, [type]: null }));
-    if (status === "error") setStatus("idle");
-  };
+  const removeFile = (type: FileType) => { setFiles((prev) => ({ ...prev, [type]: null })); if (status === "error") setStatus("idle"); };
 
   const getLoadingText = (prog: number) => {
     if (prog < 20) return "Uploading secure documents...";
@@ -168,8 +136,6 @@ export default function AIDocsPage() {
 
     try {
       const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-      
-      // This fetch might take up to 50 seconds if Render is sleeping
       const res = await fetch(`${backendUrl}/api/ai-trade-integration/pipeline/stream`, {
         method: "POST", body: formData, signal: abortControllerRef.current.signal,
       });
@@ -216,15 +182,13 @@ export default function AIDocsPage() {
         if (finalPdf) setPdfBase64(finalPdf);
         setStatus("success");
       } else {
-        // Fallback if backend doesn't send result properly
-        throw new Error("Analysis completed but no result data was returned. Please try again.");
+        throw new Error("Analysis completed but no result data was returned.");
       }
 
     } catch (err: any) {
       if (err.name === "AbortError") return;
-      // Handle Network Timeout / Cold Start gracefully
-      if (err.message.includes("Failed to fetch") || err.message.includes("NetworkError")) {
-         setErrorMessage("Server is waking up (Render cold start). Please wait 30 seconds and click Analyze again.");
+      if (err.message.includes("Failed to fetch")) {
+         setErrorMessage("Server is taking longer than usual to respond. Please wait 30 seconds and click Analyze again.");
       } else {
          setErrorMessage(err.message || "An unexpected network error occurred.");
       }
@@ -250,7 +214,6 @@ export default function AIDocsPage() {
 
         <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
           <div className="p-6 sm:p-8">
-            
             <div className="mb-8 max-w-sm">
               <label className="block text-sm font-semibold text-slate-700 mb-2">Destination Country (Customs Rules)</label>
               <select value={country} onChange={(e) => setCountry(e.target.value)} disabled={status === "uploading"} className="w-full px-4 py-3 border border-slate-300 rounded-xl text-sm bg-slate-50 focus:bg-white focus:ring-2 focus:ring-sky-500 outline-none transition-all">
@@ -259,15 +222,13 @@ export default function AIDocsPage() {
                 <option value="UK">United Kingdom (CDS)</option>
                 <option value="GCC">GCC (Middle East)</option>
               </select>
-              <p className="text-xs text-slate-500 mt-2">The system will apply mandatory fields (e.g., VAT, EORI) based on this selection.</p>
+              <p className="text-xs text-slate-500 mt-2">The system will apply mandatory fields based on this selection.</p>
             </div>
 
             {status === "error" && (
               <div className="mb-6 p-4 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-3 animate-in fade-in">
                 <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-                <div>
-                  <h4 className="text-sm font-bold text-rose-800">Error: {errorMessage}</h4>
-                </div>
+                <div><h4 className="text-sm font-bold text-rose-800">Error: {errorMessage}</h4></div>
               </div>
             )}
 
@@ -300,11 +261,8 @@ export default function AIDocsPage() {
               <button onClick={handleAnalyze} disabled={!files.invoice || !files.pl || !files.bl || status === "uploading"} className={`px-8 py-3.5 rounded-xl font-bold text-sm shadow-sm transition-all flex items-center justify-center gap-2 ${!files.invoice || !files.pl || !files.bl || status === "uploading" ? "bg-slate-300 text-slate-500 cursor-not-allowed" : "bg-sky-600 hover:bg-sky-700 text-white"}`}>
                 {status === "uploading" ? (<><Loader2 className="w-5 h-5 animate-spin" />Processing...</>) : (<><UploadCloud className="w-5 h-5" />Analyze Documents</>)}
               </button>
-              <button onClick={handleReset} className="px-4 py-3.5 text-slate-500 hover:text-slate-800 text-sm font-semibold transition-colors">
-                Clear All
-              </button>
+              <button onClick={handleReset} className="px-4 py-3.5 text-slate-500 hover:text-slate-800 text-sm font-semibold transition-colors">Clear All</button>
             </div>
-
           </div>
         </div>
       </div>
