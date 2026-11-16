@@ -1,1 +1,12 @@
-﻿export default function Loading() { return (<div className="flex h-full w-full items-center justify-center min-h-[400px]"><div className="w-10 h-10 border-4 border-slate-200 border-t-sky-600 rounded-full animate-spin"></div></div>); }
+﻿import OrbitSpinner from "@/components/OrbitSpinner";
+
+export default function Loading() {
+  return (
+    <div className="flex h-screen w-full items-center justify-center bg-slate-50/80 backdrop-blur-sm">
+      <div className="flex flex-col items-center gap-5">
+        <OrbitSpinner size="xl" />
+        <p className="text-slate-500 font-bold tracking-widest text-sm uppercase animate-pulse">Loading Orbit AI...</p>
+      </div>
+    </div>
+  );
+}
