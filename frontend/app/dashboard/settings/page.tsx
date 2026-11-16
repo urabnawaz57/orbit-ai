@@ -9,7 +9,6 @@ type TabKey = "company" | "billing";
 interface CompanyData { name: string; registration: string; address: string; country: string; }
 interface ToastState { message: string; type: "success" | "error"; }
 
-// ALL COUNTRIES FOR INTERNATIONAL STANDARD
 const ALL_COUNTRIES = [
   { code: "AF", name: "Afghanistan" }, { code: "AL", name: "Albania" }, { code: "DZ", name: "Algeria" },
   { code: "AR", name: "Argentina" }, { code: "AU", name: "Australia" }, { code: "AT", name: "Austria" },
@@ -66,7 +65,6 @@ export default function SettingsPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
 
-  // Load Company Data & Billing from LocalStorage
   useEffect(() => {
     const savedCompany = localStorage.getItem("orbit_company_profile");
     if (savedCompany) {
@@ -113,11 +111,22 @@ export default function SettingsPage() {
     setToast({ message: "Company profile saved successfully.", type: "success" });
   };
 
+  // ---> YAHAN LAGIC CHANGE KIYA GAYA HAI <---
   const handleSelectPlanClick = (plan: any) => {
     if (plan.id === currentPlanId) return;
+    
+    // 1. INSTANTLY SELECT THE PLAN (UI UPDATE)
+    updateUser({ plan: plan.id });
+    
+    // 2. Handle Payment Logic
     if (plan.priceUSD === 0) {
-      executePlanChange(plan);
+      // Free plan resets scans immediately
+      localStorage.setItem("orbit_scans", "0");
+      setScansUsed(0);
+      setToast({ message: `Switched to ${plan.name} Plan!`, type: "success" });
+      setIsPricingModalOpen(false);
     } else {
+      // Paid plan opens modal, but plan is already highlighted
       setSelectedPlanForPayment(plan);
       setPaymentMethod("");
       setTransactionId("");
