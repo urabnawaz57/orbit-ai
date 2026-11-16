@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Mail, Lock, Eye, EyeOff, , ArrowRight, ShieldCheck, User } from 'lucide-react';
+import { Mail, Lock, Eye, EyeOff, ArrowRight, ShieldCheck, User } from 'lucide-react';
 import OrbitSpinner from '@/components/OrbitSpinner';
 import Link from "next/link";
 
@@ -134,4 +134,5 @@ export default function LoginPage() {
     </div>
   );
 }
+
 

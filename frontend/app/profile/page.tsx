@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import Image from "next/image";
-import { User, Mail, Shield, Save, Camera, CheckCircle2, AlertCircle, Building2, Phone,  } from 'lucide-react';
+import { User, Mail, Shield, Save, Camera, CheckCircle2, AlertCircle, Building2, Phone } from 'lucide-react';
 import OrbitSpinner from '@/components/OrbitSpinner';
 import { useUser } from "@/context/UserContext";
 
@@ -183,4 +183,5 @@ export default function ProfilePage() {
     </div>
   );
 }
+
 

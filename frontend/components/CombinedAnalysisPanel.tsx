@@ -1,6 +1,6 @@
 ﻿'use client';
 import { useState } from 'react';
-import { XCircle, AlertTriangle, CheckCircle2, Download, RefreshCw, ShieldAlert, Activity, FileText,  } from 'lucide-react';
+import { XCircle, AlertTriangle, CheckCircle2, Download, RefreshCw, ShieldAlert, Activity, FileText } from 'lucide-react';
 import OrbitSpinner from '@/components/OrbitSpinner';
 
 export default function CombinedAnalysisPanel({ data, onNewScan }: any) {
@@ -44,4 +44,5 @@ export default function CombinedAnalysisPanel({ data, onNewScan }: any) {
     </div>
   );
 }
+
 

@@ -1,7 +1,7 @@
 ﻿"use client";
 
 import React, { useState, useMemo, useEffect } from "react";
-import { ShieldCheck, Database, Search, Activity, Globe, AlertTriangle, Lock, Save, , CheckCircle2 } from 'lucide-react';
+import { ShieldCheck, Database, Search, Activity, Globe, AlertTriangle, Lock, Save, CheckCircle2 } from 'lucide-react';
 import OrbitSpinner from '@/components/OrbitSpinner';
 
 // --- STRICT TYPES ---
@@ -282,4 +282,5 @@ export default function CompliancePage() {
     </div>
   );
 }
+
 
