@@ -1,6 +1,7 @@
 ﻿'use client';
 import { useState } from 'react';
-import { CreditCard, CheckCircle2, ShieldCheck, Zap, Loader2, Star, Crown } from 'lucide-react';
+import { CreditCard, CheckCircle2, ShieldCheck, Zap, , Star, Crown } from 'lucide-react';
+import OrbitSpinner from '@/components/OrbitSpinner';
 
 export default function BillingPage() {
   const [showCheckout, setShowCheckout] = useState(false);
@@ -42,7 +43,7 @@ export default function BillingPage() {
             <h2 className="text-xl font-bold mb-4">Checkout: {selectedPlan.name}</h2>
             <form onSubmit={handlePayment} className="space-y-4">
               <input required type="text" placeholder="Card Number" className="w-full px-4 py-3 border rounded-xl" />
-              <button type="submit" disabled={isProcessing} className="w-full bg-sky-600 text-white font-bold py-3 rounded-xl flex justify-center">{isProcessing ? <Loader2 className="animate-spin" /> : `Pay $${selectedPlan.price}`}</button>
+              <button type="submit" disabled={isProcessing} className="w-full bg-sky-600 text-white font-bold py-3 rounded-xl flex justify-center">{isProcessing ? <OrbitSpinner size="sm" className="text-white" /> : `Pay $${selectedPlan.price}`}</button>
             </form>
           </div>
         </div>
@@ -50,3 +51,4 @@ export default function BillingPage() {
     </div>
   );
 }
+

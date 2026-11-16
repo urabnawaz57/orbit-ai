@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Mail, Lock, Eye, EyeOff, Loader2, ArrowRight, ShieldCheck, User } from "lucide-react";
+import { Mail, Lock, Eye, EyeOff, , ArrowRight, ShieldCheck, User } from 'lucide-react';
+import OrbitSpinner from '@/components/OrbitSpinner';
 import Link from "next/link";
 
 export default function LoginPage() {
@@ -113,7 +114,7 @@ export default function LoginPage() {
               </div>
 
               <button type="submit" disabled={isLoading} className="w-full flex items-center justify-center gap-2 py-3 bg-sky-600 hover:bg-sky-700 text-white font-bold rounded-xl transition-colors shadow-sm disabled:opacity-70 mt-2">
-                {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : <>{isLogin ? "Sign In" : "Create Account"} <ArrowRight className="w-4 h-4" /></>}
+                {isLoading ? <OrbitSpinner size="sm" className="text-white" /> : <>{isLogin ? "Sign In" : "Create Account"} <ArrowRight className="w-4 h-4" /></>}
               </button>
             </form>
           </div>
@@ -133,3 +134,4 @@ export default function LoginPage() {
     </div>
   );
 }
+

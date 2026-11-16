@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import Image from "next/image";
-import { User, Mail, Shield, Save, Camera, CheckCircle2, AlertCircle, Building2, Phone, Loader2 } from "lucide-react";
+import { User, Mail, Shield, Save, Camera, CheckCircle2, AlertCircle, Building2, Phone,  } from 'lucide-react';
+import OrbitSpinner from '@/components/OrbitSpinner';
 import { useUser } from "@/context/UserContext";
 
 interface PasswordData { current: string; newPass: string; confirm: string; }
@@ -146,7 +147,7 @@ export default function ProfilePage() {
                     <div><label className="block text-xs sm:text-sm font-semibold text-slate-700 mb-1">Phone Number</label><input type="tel" name="phone" value={profile.phone} onChange={handleProfileChange} className="w-full px-3 py-2 sm:px-4 sm:py-2.5 border border-slate-300 rounded-xl text-xs sm:text-sm focus:ring-2 focus:ring-sky-500 outline-none" /></div>
                   </div>
                   <div><label className="block text-xs sm:text-sm font-semibold text-slate-700 mb-1">Company Name</label><input type="text" name="company" value={profile.company} onChange={handleProfileChange} className="w-full px-3 py-2 sm:px-4 sm:py-2.5 border border-slate-300 rounded-xl text-xs sm:text-sm focus:ring-2 focus:ring-sky-500 outline-none" /></div>
-                  <div className="flex justify-end pt-3 sm:pt-4 border-t border-slate-100"><button type="submit" disabled={isSaving} className="w-full sm:w-auto px-6 py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs sm:text-sm rounded-xl flex items-center justify-center gap-2">{isSaving ? <><Loader2 className="w-4 h-4 animate-spin" /> Saving...</> : <><Save className="w-4 h-4" /> Save Changes</>}</button></div>
+                  <div className="flex justify-end pt-3 sm:pt-4 border-t border-slate-100"><button type="submit" disabled={isSaving} className="w-full sm:w-auto px-6 py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs sm:text-sm rounded-xl flex items-center justify-center gap-2">{isSaving ? <><OrbitSpinner size="sm" className="text-white" /> Saving...</> : <><Save className="w-4 h-4" /> Save Changes</>}</button></div>
                 </form>
               </div>
             </>
@@ -162,7 +163,7 @@ export default function ProfilePage() {
                   <div><label className="block text-xs sm:text-sm font-semibold text-slate-700 mb-1">New Password</label><input type="password" name="newPass" value={passwords.newPass} onChange={handlePasswordChange} placeholder="Enter new password" className="w-full px-3 py-2 sm:px-4 sm:py-2.5 border border-slate-300 rounded-xl text-xs sm:text-sm focus:ring-2 focus:ring-sky-500 outline-none" /><p className="text-[10px] text-slate-500 mt-1">Min 8 chars, 1 uppercase, 1 lowercase, 1 number.</p></div>
                   <div><label className="block text-xs sm:text-sm font-semibold text-slate-700 mb-1">Confirm New Password</label><input type="password" name="confirm" value={passwords.confirm} onChange={handlePasswordChange} placeholder="Confirm new password" className="w-full px-3 py-2 sm:px-4 sm:py-2.5 border border-slate-300 rounded-xl text-xs sm:text-sm focus:ring-2 focus:ring-sky-500 outline-none" /></div>
                 </div>
-                <div className="flex justify-end pt-2"><button type="submit" disabled={isChangingPass} className="w-full sm:w-auto px-6 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm rounded-xl flex justify-center gap-2">{isChangingPass ? <><Loader2 className="w-4 h-4 animate-spin" /> Updating...</> : "Update Password"}</button></div>
+                <div className="flex justify-end pt-2"><button type="submit" disabled={isChangingPass} className="w-full sm:w-auto px-6 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm rounded-xl flex justify-center gap-2">{isChangingPass ? <><OrbitSpinner size="sm" className="text-white" /> Updating...</> : "Update Password"}</button></div>
               </form>
               <div className="mt-8 pt-6 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div><h4 className="text-sm font-bold text-slate-800 flex items-center gap-1.5"><Shield className="w-4 h-4 text-emerald-500" /> Two-Factor Authentication</h4><p className="text-xs text-slate-500 mt-1 max-w-md">Add an extra layer of security by requiring a verification code.</p></div>
@@ -182,3 +183,4 @@ export default function ProfilePage() {
     </div>
   );
 }
+

@@ -1,7 +1,8 @@
 ﻿"use client";
 
 import React, { useState, useMemo, useEffect } from "react";
-import { ShieldCheck, Database, Search, Activity, Globe, AlertTriangle, Lock, Save, Loader2, CheckCircle2 } from "lucide-react";
+import { ShieldCheck, Database, Search, Activity, Globe, AlertTriangle, Lock, Save, , CheckCircle2 } from 'lucide-react';
+import OrbitSpinner from '@/components/OrbitSpinner';
 
 // --- STRICT TYPES ---
 type RuleCategory = "UCP 600" | "Sanctions" | "Customs" | "Semantic";
@@ -152,7 +153,7 @@ export default function CompliancePage() {
             <span className="text-[10px] sm:text-xs font-bold text-emerald-700">{activeCount} / {rules.length} Rules Active</span>
           </div>
           <button onClick={handleSaveConfiguration} disabled={isSaving} className="flex items-center gap-1.5 px-3 py-1.5 sm:px-5 sm:py-2 bg-sky-600 hover:bg-sky-700 disabled:bg-sky-400 disabled:cursor-not-allowed text-white font-bold text-[10px] sm:text-sm rounded-xl transition-colors shadow-sm">
-            {isSaving ? (<><Loader2 className="w-3 h-3 sm:w-4 sm:h-4 animate-spin" /> Saving...</>) : (<><Save className="w-3 h-3 sm:w-4 sm:h-4" /> Save Config</>)}
+            {isSaving ? (<><OrbitSpinner size="sm" className="text-white" /> Saving...</>) : (<><Save className="w-3 h-3 sm:w-4 sm:h-4" /> Save Config</>)}
           </button>
         </div>
       </div>
@@ -281,3 +282,4 @@ export default function CompliancePage() {
     </div>
   );
 }
+

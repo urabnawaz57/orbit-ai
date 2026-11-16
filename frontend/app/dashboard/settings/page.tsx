@@ -1,7 +1,8 @@
 ﻿"use client";
 
 import React, { useState, useEffect } from "react";
-import { Building2, CreditCard, X, CheckCircle2, AlertTriangle, Loader2, UploadCloud, Copy, Wallet, Landmark, ShieldAlert, Check } from "lucide-react";
+import { Building2, CreditCard, X, CheckCircle2, AlertTriangle, , UploadCloud, Copy, Wallet, Landmark, ShieldAlert, Check } from 'lucide-react';
+import OrbitSpinner from '@/components/OrbitSpinner';
 import { useUser } from "@/context/UserContext";
 
 type TabKey = "company" | "billing";
@@ -249,3 +250,4 @@ export default function SettingsPage() {
     </div>
   );
 }
+

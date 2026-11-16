@@ -1,6 +1,7 @@
 ﻿'use client';
 import { useState, useEffect } from 'react';
-import { Lock, Unlock, AlertTriangle, Activity, Database, Users, ShieldCheck, LogOut, Eye, EyeOff, Loader2, Menu, X, UserX, MessageCircle, CreditCard } from 'lucide-react';
+import { Lock, Unlock, AlertTriangle, Activity, Database, Users, ShieldCheck, LogOut, Eye, EyeOff, , Menu, X, UserX, MessageCircle, CreditCard } from 'lucide-react';
+import OrbitSpinner from '@/components/OrbitSpinner';
 
 const TOKEN_KEY = 'orbit_master_token';
 const ADMIN_SECRET = 'OrbitMaster@2026!';
@@ -50,7 +51,7 @@ export default function MasterAdminPage() {
           {error && <div className="mb-4 text-xs text-red-400 flex items-center gap-2"><AlertTriangle size={16}/> {error}</div>}
           <form onSubmit={handleLogin} className="space-y-4">
             <input type={showPassword ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Master Key" className="w-full bg-black border border-emerald-500/30 rounded-lg px-4 py-3 text-emerald-300" />
-            <button type="submit" disabled={isLoading || !password} className="w-full bg-emerald-500 text-black font-bold py-3 rounded-lg flex justify-center items-center gap-2">{isLoading ? <Loader2 size={16} className="animate-spin" /> : <Unlock size={16} />} AUTHENTICATE</button>
+            <button type="submit" disabled={isLoading || !password} className="w-full bg-emerald-500 text-black font-bold py-3 rounded-lg flex justify-center items-center gap-2">{isLoading ? <OrbitSpinner size="sm" className="text-white" /> : <Unlock size={16} />} AUTHENTICATE</button>
           </form>
         </div>
       </div>
@@ -97,7 +98,7 @@ export default function MasterAdminPage() {
           )}
           {activeTab === 'users' && (
             <div className="bg-zinc-900 rounded-2xl border border-zinc-800 overflow-x-auto">
-              {isLoadingData ? <div className="p-8 flex justify-center"><Loader2 className="animate-spin text-emerald-500" /></div> : users.length === 0 ? <div className="p-8 text-center text-zinc-500">No users found.</div> : (
+              {isLoadingData ? <div className="p-8 flex justify-center"><OrbitSpinner size="sm" className="text-white" /></div> : users.length === 0 ? <div className="p-8 text-center text-zinc-500">No users found.</div> : (
                 <table className="w-full text-sm text-left"><thead className="bg-black text-zinc-500 text-xs uppercase"><tr><th className="p-4">Email</th><th className="p-4">Plan</th><th className="p-4">Status</th></tr></thead>
                   <tbody>{users.map(u => <tr key={u.id} className="border-b border-zinc-800"><td className="p-4">{u.email}</td><td className="p-4 text-sky-400">{u.plan}</td><td className="p-4 text-emerald-400">{u.status}</td></tr>)}</tbody>
                 </table>
@@ -110,3 +111,4 @@ export default function MasterAdminPage() {
     </div>
   );
 }
+
