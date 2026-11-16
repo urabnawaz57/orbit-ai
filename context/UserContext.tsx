@@ -6,7 +6,7 @@ export interface User {
   name: string;
   email: string;
   role: string;
-  plan: string; // Added Plan dynamically
+  plan: string;
   avatarUrl?: string;
 }
 
@@ -27,7 +27,6 @@ const UserContext = createContext<UserContextType | undefined>(undefined);
 export function UserProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User>(defaultUser);
 
-  // Load from LocalStorage on Mount (Simulating DB Fetch)
   useEffect(() => {
     const savedUser = localStorage.getItem("orbit_user_data");
     if (savedUser) {
