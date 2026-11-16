@@ -1,12 +1,11 @@
 ﻿from fastapi import APIRouter, UploadFile, File, Form, BackgroundTasks, HTTPException, Request, Depends
 from fastapi.responses import StreamingResponse, Response
 from fastapi.concurrency import run_in_threadpool
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-import shutil, os, tempfile, json, uuid, hashlib, logging, jwt
+import shutil, os, tempfile, json, uuid, hashlib, logging
 from datetime import datetime
+from supabase import create_client
 from backend.services import combined_analysis_service, report_generator_v2
 from backend.core.limiter import limiter
-
 from backend.services import enterprise_data_guardian
 from backend.services import international_data_loader
 
@@ -17,46 +16,52 @@ except ImportError:
     database_service = None
 
 router = APIRouter()
-security = HTTPBearer()
 MAX_FILE_SIZE = 10 * 1024 * 1024
-JWT_SECRET = os.getenv("JWT_SECRET", "super-secret-enterprise-jwt-key")
 PLAN_LIMITS = {"free": 10, "starter": 10, "basic": 100, "pro": 300, "business": 1000, "annual_pro": 3600}
 
 # =====================================================================
-# 1. STRICT JWT AUTHENTICATION (Never trust frontend user_id)
+# FIX: STRICT SUPABASE JWT AUTHENTICATION (Via Anon Key)
 # =====================================================================
-async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
-    try:
-        payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=["HS256"])
-        user_id = payload.get("sub")
+async def get_current_user(request: Request):
+    auth_header = request.headers.get("Authorization")
+    if not auth_header or not auth_header.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing or invalid Authorization header")
         
-        if not user_id:
-            raise HTTPException(status_code=401, detail="Invalid token: No user ID found")
-            
-        return {"user_id": user_id}
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=401, detail="Token has expired. Please login again.")
-    except jwt.InvalidTokenError:
-        raise HTTPException(status_code=401, detail="Invalid authentication token.")
-    except Exception:
-        raise HTTPException(status_code=401, detail="Authentication failed.")
+    token = auth_header.split(" ")[1]
+    
+    supabase_url = os.getenv("SUPABASE_URL")
+    supabase_anon_key = os.getenv("SUPABASE_ANON_KEY")
+    
+    if not supabase_url or not supabase_anon_key:
+        logger.error("Missing SUPABASE_URL or SUPABASE_ANON_KEY in environment variables")
+        raise HTTPException(status_code=500, detail="Server configuration error")
 
-# =====================================================================
-# 2. STRICT DATABASE CHECK (Ignore frontend plan claims)
-# =====================================================================
+    try:
+        # Create a client specifically using the ANON key for token verification
+        auth_client = create_client(supabase_url, supabase_anon_key)
+        user_response = auth_client.auth.get_user(token)
+        
+        if not user_response or not user_response.user:
+            raise HTTPException(status_code=401, detail="Invalid authentication token")
+            
+        return {
+            "user_id": user_response.user.id,
+            "email": user_response.user.email
+        }
+    except Exception as e:
+        logger.error(f"Auth Error: {str(e)}")
+        raise HTTPException(status_code=401, detail="Invalid authentication token")
+
 async def verify_subscription_and_limits(user_id: str) -> tuple[bool, str]:
     if not database_service: return False, "Database unavailable"
     supabase = database_service.get_supabase_client()
     if not supabase: return False, "DB connection failed"
     
     try:
-        # Direct fetch from Database using REAL user_id from JWT
         user_res = supabase.table('users').select('plan, subscription_end_date').eq('id', user_id).execute()
-        
         if not user_res.data: 
             return False, "User not found in database. Access Denied."
         
-        # Extract plan from DATABASE, not frontend
         plan = str(user_res.data[0].get('plan', 'free')).lower()
         end_date_str = user_res.data[0].get('subscription_end_date')
 
@@ -93,21 +98,18 @@ def mask_pii_data(result: dict) -> dict:
 async def analyze_documents_stream(
     request: Request, 
     background_tasks: BackgroundTasks,
-    user: dict = Depends(get_current_user), # <--- Only JWT Token is trusted
+    user: dict = Depends(get_current_user),
     invoice: UploadFile = File(None), 
     packing_list: UploadFile = File(None), 
     bill_of_lading: UploadFile = File(None), 
     destination_country: str = Form("US"), 
     disabled_rules: str = Form("[]")
 ):
-    # 3. EXTRACT REAL USER ID FROM JWT (No frontend data)
-    real_user_id = user["user_id"]
+    real_user_id = user["user_id"] # Extracted strictly from verified token
 
-    # Lazy Loading Data Imports
     international_data_loader.load_data_to_memory()
     background_tasks.add_task(enterprise_data_guardian.check_and_sync_data)
 
-    # 4. ENFORCE LIMITS BASED ON DATABASE
     is_allowed, error_msg = await verify_subscription_and_limits(real_user_id)
     if not is_allowed:
         return StreamingResponse(iter([f"data: {json.dumps({'error': error_msg})}\n\n"]), media_type="text/event-stream")
@@ -171,7 +173,7 @@ async def analyze_documents_stream(
                 background_tasks.add_task(
                     database_service.save_full_record, 
                     analysis_id=analysis_id, 
-                    user_id=real_user_id, # <--- Saved against Real User ID
+                    user_id=real_user_id, 
                     result=result, 
                     pdf_bytes=pdf_bytes, 
                     sha256_hash=sha256_hash, 
