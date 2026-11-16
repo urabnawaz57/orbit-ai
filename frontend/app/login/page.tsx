@@ -2,9 +2,9 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Mail, Lock, Eye, EyeOff, ArrowRight, ShieldCheck, User } from 'lucide-react';
-import OrbitSpinner from '@/components/OrbitSpinner';
+import { Mail, Lock, Eye, EyeOff, ArrowRight, ShieldCheck, User } from "lucide-react";
 import Link from "next/link";
+import OrbitSpinner from "@/components/OrbitSpinner";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -16,7 +16,6 @@ export default function LoginPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoading(true);
-    // Simulate Auth for Demo purposes
     await new Promise((resolve) => setTimeout(resolve, 1500));
     document.cookie = "orbit_user_token=valid_user_token_123; path=/; max-age=86400"; 
     setIsLoading(false);
@@ -113,8 +112,15 @@ export default function LoginPage() {
                 </div>
               </div>
 
+              {/* BUTTON WITH THE CUSTOM ORBIT SPINNER */}
               <button type="submit" disabled={isLoading} className="w-full flex items-center justify-center gap-2 py-3 bg-sky-600 hover:bg-sky-700 text-white font-bold rounded-xl transition-colors shadow-sm disabled:opacity-70 mt-2">
-                {isLoading ? <OrbitSpinner size="sm" className="text-white" /> : <>{isLogin ? "Sign In" : "Create Account"} <ArrowRight className="w-4 h-4" /></>}
+                {isLoading ? (
+                  <OrbitSpinner size="sm" color="white" />
+                ) : (
+                  <>
+                    {isLogin ? "Sign In" : "Create Account"} <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
               </button>
             </form>
           </div>
@@ -134,5 +140,3 @@ export default function LoginPage() {
     </div>
   );
 }
-
-
