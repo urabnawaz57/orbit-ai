@@ -1,116 +1,112 @@
-'use client';
+﻿'use client';
 import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { Lock, Unlock, AlertTriangle, Activity, Database, Users, ShieldCheck, LogOut, Eye, EyeOff, Loader2, Menu, X, UserX, MessageCircle, CreditCard } from 'lucide-react';
+
+const TOKEN_KEY = 'orbit_master_token';
+const ADMIN_SECRET = 'OrbitMaster@2026!';
 
 export default function MasterAdminPage() {
-  const router = useRouter();
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState('overview');
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [booting, setBooting] = useState(true);
+  const [isLoading, setIsLoading] = useState(false);
+  const [activeTab, setActiveTab] = useState<'overview' | 'trades' | 'users' | 'support' | 'upgrade'>('overview');
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [users, setUsers] = useState<any[]>([]);
+  const [isLoadingData, setIsLoadingData] = useState(false);
 
   useEffect(() => {
-    const fetchSecureData = async () => {
-      try {
-        const res = await fetch('https://orbit-ai-2j6f.onrender.com/api/superadmin/secret-dashboard', {
-          method: 'GET',
-          credentials: 'include',
-        });
+    const token = localStorage.getItem(TOKEN_KEY);
+    if (token === 'valid_master_session') { setIsAuthenticated(true); fetchUsers(); }
+    setBooting(false);
+  }, []);
 
-        if (res.status === 403 || res.status === 401) {
-          document.cookie = "admin_token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;";
-          router.push('/login');
-          return;
-        }
+  const fetchUsers = () => {
+    setIsLoadingData(true);
+    setTimeout(() => {
+      setUsers(JSON.parse(localStorage.getItem('orbit_users_db') || '[]'));
+      setIsLoadingData(false);
+    }, 500);
+  };
 
-        const result = await res.json();
-        setData(result.data);
-      } catch (err) {
-        router.push('/login');
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchSecureData();
-  }, [router]);
+  const handleLogin = (e: React.FormEvent) => {
+    e.preventDefault(); setError(null); setIsLoading(true);
+    setTimeout(() => {
+      if (password === ADMIN_SECRET) { localStorage.setItem(TOKEN_KEY, 'valid_master_session'); setIsAuthenticated(true); setPassword(''); fetchUsers(); } 
+      else { setError('Invalid credentials.'); setPassword(''); }
+      setIsLoading(false);
+    }, 800);
+  };
 
-  if (loading) return <div className="min-h-screen bg-gray-950 text-white flex items-center justify-center">Verifying Security Clearance...</div>;
+  if (booting) return <div className="fixed inset-0 bg-black flex items-center justify-center text-emerald-500 font-mono z-[9999]">LOADING...</div>;
+
+  if (!isAuthenticated) {
+    return (
+      <div className="fixed inset-0 bg-black flex items-center justify-center p-4 z-[9999]">
+        <div className="w-full max-w-md bg-zinc-950 border border-emerald-500/30 rounded-2xl p-6 shadow-2xl">
+          <h1 className="text-xl font-bold text-emerald-400 text-center mb-6">RESTRICTED ACCESS</h1>
+          {error && <div className="mb-4 text-xs text-red-400 flex items-center gap-2"><AlertTriangle size={16}/> {error}</div>}
+          <form onSubmit={handleLogin} className="space-y-4">
+            <input type={showPassword ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Master Key" className="w-full bg-black border border-emerald-500/30 rounded-lg px-4 py-3 text-emerald-300" />
+            <button type="submit" disabled={isLoading || !password} className="w-full bg-emerald-500 text-black font-bold py-3 rounded-lg flex justify-center items-center gap-2">{isLoading ? <Loader2 size={16} className="animate-spin" /> : <Unlock size={16} />} AUTHENTICATE</button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  const blockedUsers = users.filter(u => u.status === 'Suspended');
 
   return (
-    <div className="min-h-screen bg-gray-950 text-white flex flex-col md:flex-row relative pb-20 md:pb-0 w-full overflow-x-hidden">
+    <div className="fixed inset-0 bg-zinc-950 text-zinc-300 z-[9999] flex overflow-hidden">
+      {isSidebarOpen && <div className="fixed inset-0 bg-black/60 z-40 md:hidden" onClick={() => setIsSidebarOpen(false)} />}
       
-      {/* DESKTOP SIDEBAR (Hidden on Mobile) */}
-      <div className="hidden md:flex flex-col w-64 bg-black border-r border-gray-800 p-6 h-screen sticky top-0 shrink-0">
-        <h1 className="text-xl font-bold text-green-400 mb-10 flex items-center gap-2">
-          <span className="text-2xl">???</span> MASTER ADMIN
-        </h1>
-        <nav className="flex-1 space-y-2">
-          <button onClick={() => setActiveTab('overview')} className={`w-full text-left p-3 rounded-lg transition ${activeTab === 'overview' ? 'bg-gray-800 text-green-400' : 'text-gray-400 hover:text-white'}`}>?? Overview</button>
-          <button onClick={() => setActiveTab('trades')} className={`w-full text-left p-3 rounded-lg transition ${activeTab === 'trades' ? 'bg-gray-800 text-green-400' : 'text-gray-400 hover:text-white'}`}>?? Trades</button>
-          <button onClick={() => setActiveTab('users')} className={`w-full text-left p-3 rounded-lg transition ${activeTab === 'users' ? 'bg-gray-800 text-green-400' : 'text-gray-400 hover:text-white'}`}>?? Users</button>
-          <button onClick={() => setActiveTab('support')} className={`w-full text-left p-3 rounded-lg transition ${activeTab === 'support' ? 'bg-gray-800 text-green-400' : 'text-gray-400 hover:text-white'}`}>?? Support Chat</button>
+      <aside className={`fixed md:static inset-y-0 left-0 z-50 w-64 bg-black border-r border-zinc-800 flex flex-col transform transition-transform ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'}`}>
+        <div className="p-5 border-b border-zinc-800 flex justify-between items-center"><div className="flex items-center gap-2"><ShieldCheck className="text-emerald-400" /><span className="font-bold text-white">MASTER ADMIN</span></div><button onClick={() => setIsSidebarOpen(false)} className="md:hidden"><X size={20} /></button></div>
+        <nav className="flex-1 p-3 space-y-1">
+          {['overview', 'trades', 'users', 'support', 'upgrade'].map(tab => (
+            <button key={tab} onClick={() => { setActiveTab(tab as any); setIsSidebarOpen(false); }} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl capitalize ${activeTab === tab ? 'bg-emerald-500/10 text-emerald-400' : 'text-zinc-400'}`}>
+              {tab === 'overview' && <Activity size={18} />} {tab === 'users' && <Users size={18} />} {tab === 'trades' && <Database size={18} />} {tab === 'support' && <MessageCircle size={18} />} {tab === 'upgrade' && <CreditCard size={18} />} {tab}
+            </button>
+          ))}
         </nav>
-        <button onClick={() => { document.cookie = "admin_token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;"; router.push('/login'); }} className="mt-auto text-left text-red-500 p-3 hover:bg-red-500/10 rounded-lg">?? LOGOUT</button>
-      </div>
+        <div className="p-4 border-t border-zinc-800"><button onClick={() => { localStorage.removeItem(TOKEN_KEY); setIsAuthenticated(false); }} className="w-full flex justify-center py-3 text-red-400 bg-red-500/10 rounded-xl"><LogOut size={16} className="mr-2"/> LOGOUT</button></div>
+      </aside>
 
-      {/* MAIN CONTENT AREA */}
-      <div className="flex-1 p-4 md:p-8 w-full">
-        {/* Mobile Header */}
-        <div className="md:hidden flex justify-between items-center mb-6 pb-4 border-b border-gray-800">
-          <h1 className="text-lg font-bold text-green-400">MASTER ADMIN</h1>
-          <button onClick={() => { document.cookie = "admin_token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;"; router.push('/login'); }} className="text-red-500 text-sm">Logout</button>
-        </div>
-
-        {activeTab === 'overview' && (
-          <div className="w-full">
-            <h2 className="text-2xl font-bold mb-4">Overview</h2>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4">
-              <div className="bg-gray-900 border border-gray-800 p-4 md:p-6 rounded-2xl">
-                <p className="text-gray-400 text-xs md:text-sm">Total Users</p>
-                <p className="text-xl md:text-3xl font-bold text-white mt-1">0</p>
+      <main className="flex-1 flex flex-col overflow-y-auto">
+        <header className="h-16 border-b border-zinc-800 flex items-center justify-between px-4 md:px-8">
+          <div className="flex items-center gap-3"><button onClick={() => setIsSidebarOpen(true)} className="md:hidden"><Menu size={24} /></button><h2 className="text-lg font-bold capitalize">{activeTab}</h2></div>
+        </header>
+        
+        <div className="p-4 md:p-8">
+          {activeTab === 'overview' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-zinc-900 p-4 rounded-2xl border border-zinc-800"><p className="text-xs text-zinc-400">Total</p><h3 className="text-2xl font-bold text-white">{users.length}</h3></div>
+                <div className="bg-zinc-900 p-4 rounded-2xl border border-zinc-800"><p className="text-xs text-zinc-400">Active</p><h3 className="text-2xl font-bold text-emerald-400">{users.filter(u => u.status === 'Active').length}</h3></div>
+                <div className="bg-zinc-900 p-4 rounded-2xl border border-zinc-800"><p className="text-xs text-zinc-400">Blocked</p><h3 className="text-2xl font-bold text-red-400">{blockedUsers.length}</h3></div>
+                <div className="bg-zinc-900 p-4 rounded-2xl border border-zinc-800"><p className="text-xs text-zinc-400">Uptime</p><h3 className="text-2xl font-bold text-sky-400">99.9%</h3></div>
               </div>
-              <div className="bg-gray-900 border border-gray-800 p-4 md:p-6 rounded-2xl">
-                <p className="text-gray-400 text-xs md:text-sm">Active Users</p>
-                <p className="text-xl md:text-3xl font-bold text-green-400 mt-1">0</p>
-              </div>
-              <div className="bg-gray-900 border border-gray-800 p-4 md:p-6 rounded-2xl">
-                <p className="text-gray-400 text-xs md:text-sm">Blocked Users</p>
-                <p className="text-xl md:text-3xl font-bold text-red-500 mt-1">0</p>
-              </div>
-              <div className="bg-gray-900 border border-gray-800 p-4 md:p-6 rounded-2xl">
-                <p className="text-gray-400 text-xs md:text-sm">System Uptime</p>
-                <p className="text-xl md:text-3xl font-bold text-blue-400 mt-1">99.9%</p>
+              <div className="bg-zinc-900 border border-zinc-800 rounded-2xl">
+                <div className="p-4 border-b border-zinc-800 text-red-400 font-bold flex gap-2"><UserX size={18}/> Blocked Accounts</div>
+                {blockedUsers.length === 0 ? <p className="p-6 text-center text-zinc-500">No blocked users.</p> : <div className="p-4">{blockedUsers.map(u => <div key={u.id} className="text-sm border-b border-zinc-800 py-2">{u.email}</div>)}</div>}
               </div>
             </div>
-          </div>
-        )}
-
-        {activeTab === 'support' && (
-          <div className="flex flex-col items-center justify-center h-[50vh] text-gray-500">
-            <span className="text-5xl mb-4">??</span>
-            <p>Module (Support) is under maintenance.</p>
-          </div>
-        )}
-        
-        {activeTab === 'trades' && <div className="text-gray-500">Trades Data Yahan Aayega</div>}
-        {activeTab === 'users' && <div className="text-gray-500">Users Data Yahan Aayega</div>}
-      </div>
-
-      {/* MOBILE BOTTOM NAVIGATION (Fixed at bottom) */}
-      <div className="md:hidden fixed bottom-0 left-0 right-0 bg-black border-t border-gray-800 flex justify-around p-2 z-50 w-full">
-        <button onClick={() => setActiveTab('overview')} className={`flex flex-col items-center p-1 w-1/4 ${activeTab === 'overview' ? 'text-green-400' : 'text-gray-500'}`}>
-          <span className="text-xl">??</span><span className="text-[10px] mt-1">Overview</span>
-        </button>
-        <button onClick={() => setActiveTab('trades')} className={`flex flex-col items-center p-1 w-1/4 ${activeTab === 'trades' ? 'text-green-400' : 'text-gray-500'}`}>
-          <span className="text-xl">??</span><span className="text-[10px] mt-1">Trades</span>
-        </button>
-        <button onClick={() => setActiveTab('users')} className={`flex flex-col items-center p-1 w-1/4 ${activeTab === 'users' ? 'text-green-400' : 'text-gray-500'}`}>
-          <span className="text-xl">??</span><span className="text-[10px] mt-1">Users</span>
-        </button>
-        <button onClick={() => setActiveTab('support')} className={`flex flex-col items-center p-1 w-1/4 ${activeTab === 'support' ? 'text-green-400' : 'text-gray-500'}`}>
-          <span className="text-xl">??</span><span className="text-[10px] mt-1">Support</span>
-        </button>
-      </div>
-
+          )}
+          {activeTab === 'users' && (
+            <div className="bg-zinc-900 rounded-2xl border border-zinc-800 overflow-x-auto">
+              {isLoadingData ? <div className="p-8 flex justify-center"><Loader2 className="animate-spin text-emerald-500" /></div> : users.length === 0 ? <div className="p-8 text-center text-zinc-500">No users found.</div> : (
+                <table className="w-full text-sm text-left"><thead className="bg-black text-zinc-500 text-xs uppercase"><tr><th className="p-4">Email</th><th className="p-4">Plan</th><th className="p-4">Status</th></tr></thead>
+                  <tbody>{users.map(u => <tr key={u.id} className="border-b border-zinc-800"><td className="p-4">{u.email}</td><td className="p-4 text-sky-400">{u.plan}</td><td className="p-4 text-emerald-400">{u.status}</td></tr>)}</tbody>
+                </table>
+              )}
+            </div>
+          )}
+          {['trades', 'support', 'upgrade'].includes(activeTab) && <div className="text-center p-10 border border-zinc-800 rounded-2xl">Under Maintenance</div>}
+        </div>
+      </main>
     </div>
   );
 }

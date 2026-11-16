@@ -1,6 +1,1 @@
-﻿import React from 'react';
-export const Card = ({ children, ...props }: any) => <div {...props}>{children}</div>;
-export const StatusPill = ({ children, ...props }: any) => <span {...props}>{children}</span>;
-export const SectionHeading = ({ children, ...props }: any) => <h2 {...props}>{children}</h2>;
-export const EmptyState = ({ children, ...props }: any) => <div {...props}>{children}</div>;
-export const Spinner = (props: any) => <div>Loading...</div>;
+﻿export const PrimitivePlaceholder = () => null;

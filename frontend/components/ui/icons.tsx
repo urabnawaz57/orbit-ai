@@ -1,1 +1,1 @@
-export const Icon = () => null;
+﻿export const IconPlaceholder = () => null;

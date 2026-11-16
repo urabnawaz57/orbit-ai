@@ -1,239 +1,43 @@
-"use client";
+﻿'use client';
+import { useState } from 'react';
+import { XCircle, AlertTriangle, CheckCircle2, Download, RefreshCw, ShieldAlert, Activity, FileText, Loader2 } from 'lucide-react';
 
-import React, { useState } from "react";
-import { CheckCircle, XCircle, AlertTriangle, Download, RefreshCw, ShieldCheck, Activity, FileText, Search, Loader2, Database, AlertCircle } from "lucide-react";
-
-interface AnalysisResult {
-  overall: string;
-  risk_score: number;
-  compliance: Array<{ name: string; status: string; message: string }>;
-  cross_match: {
-    overall_status: string;
-    executive_summary: { passed: number; warnings: number; failures: number };
-    checks: Array<{ rule_id: string; status: string; message: string }>;
-  };
-  extracted?: Record<string, any>;
-}
-
-interface Props {
-  result: AnalysisResult;
-  onReset: () => void;
-}
-
-type Tab = "compliance" | "cross_match" | "extracted";
-
-export default function CombinedAnalysisPanel({ result, onReset }: Props) {
-  const [activeTab, setActiveTab] = useState<Tab>("compliance");
-  const [isDownloading, setIsDownloading] = useState(false);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
-
-  if (!result) return null;
-
-  const getStatusColor = (status: string) => {
-    const s = (status || "").toUpperCase();
-    if (s === "PASSED" || s === "PASS") return "text-emerald-600 bg-emerald-50 border-emerald-200";
-    if (s === "FAILED" || s === "FAIL" || s === "CRITICAL_FAIL") return "text-rose-600 bg-rose-50 border-rose-200";
-    return "text-amber-600 bg-amber-50 border-amber-200";
-  };
-
-  const getStatusIcon = (status: string) => {
-    const s = (status || "").toUpperCase();
-    if (s === "PASSED" || s === "PASS") return <CheckCircle className="w-5 h-5 text-emerald-500" />;
-    if (s === "FAILED" || s === "FAIL" || s === "CRITICAL_FAIL") return <XCircle className="w-5 h-5 text-rose-500" />;
-    return <AlertTriangle className="w-5 h-5 text-amber-500" />;
-  };
-
-  const getHeroBg = (status: string) => {
-    const s = (status || "").toUpperCase();
-    if (s === "PASSED" || s === "PASS") return "bg-emerald-600";
-    if (s === "FAILED" || s === "FAIL") return "bg-rose-600";
-    return "bg-amber-500";
-  };
+export default function CombinedAnalysisPanel({ data, onNewScan }: any) {
+  const [activeTab, setActiveTab] = useState('compliance');
+  const [isGeneratingPDF, setIsGeneratingPDF] = useState(false);
 
   const handleDownloadPDF = async () => {
-    setDownloadError(null);
-    setIsDownloading(true);
+    setIsGeneratingPDF(true);
     try {
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || "https://orbit-ai-2j6f.onrender.com";
-      const res = await fetch(`${backendUrl}/api/ai-trade-integration/report/download`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(result),
-      });
-      if (!res.ok) throw new Error("Failed to generate PDF report. Please try again.");
-      const blob = await res.blob();
+      const token = localStorage.getItem('orbit_jwt');
+      const response = await fetch(`http://localhost:8000/api/ai-trade-integration/report/${data?.scan_id}`, { headers: { 'Authorization': `Bearer ${token}` } });
+      if (!response.ok) throw new Error("Failed");
+      const blob = await response.blob();
       const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `Orbit_Compliance_Report_${new Date().getTime()}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      const a = document.createElement('a'); a.href = url; a.download = `Orbit_Report_${data?.scan_id}.pdf`; a.click();
       window.URL.revokeObjectURL(url);
-    } catch (error: any) {
-      setDownloadError(error.message || "An unexpected error occurred while downloading.");
-    } finally {
-      setIsDownloading(false);
-    }
+    } catch (error) { alert("Error downloading PDF."); } finally { setIsGeneratingPDF(false); }
   };
 
-  const renderExtractedValue = (value: any) => {
-    if (value === null || value === undefined) return <span className="text-slate-400 italic">null</span>;
-    if (typeof value === "object") return <span className="text-xs font-mono bg-slate-100 p-1 rounded">{JSON.stringify(value)}</span>;
-    return String(value);
-  };
+  const isFailed = data?.status === 'FAILED';
+  const bannerBg = isFailed ? 'bg-[#E11D48]' : data?.status === 'REVIEW' ? 'bg-amber-500' : 'bg-emerald-600';
 
   return (
-    <div className="max-w-7xl mx-auto space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
-      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
-        <div className={`p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6 ${getHeroBg(result.overall)} text-white`}>
-          <div className="flex items-center gap-5">
-            <div className="p-4 bg-white/20 rounded-2xl backdrop-blur-sm">
-              {(result.overall || "").toUpperCase() === "PASSED" ? (<ShieldCheck className="w-10 h-10 text-white" />) : (result.overall || "").toUpperCase() === "FAILED" ? (<XCircle className="w-10 h-10 text-white" />) : (<AlertTriangle className="w-10 h-10 text-white" />)}
-            </div>
-            <div>
-              <p className="text-sm font-medium text-white/80 uppercase tracking-wider mb-1">Overall Status</p>
-              <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight">{result.overall || "UNKNOWN"}</h1>
-            </div>
-          </div>
-          <div className="flex flex-col sm:flex-row items-center gap-4">
-            <div className="bg-white/10 backdrop-blur-md px-6 py-3 rounded-xl border border-white/20 text-center min-w-[150px]">
-              <p className="text-xs font-medium text-white/80 uppercase tracking-wider mb-1">Risk Score</p>
-              <div className="text-3xl font-bold">{result.risk_score ?? 0}<span className="text-lg text-white/60">/100</span></div>
-            </div>
-            <div className="flex gap-3 w-full sm:w-auto">
-              <button onClick={handleDownloadPDF} disabled={isDownloading}
-                className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-5 py-3 bg-white text-slate-800 font-bold rounded-xl hover:bg-slate-50 transition-colors shadow-sm disabled:opacity-70">
-                {isDownloading ? <Loader2 className="w-5 h-5 animate-spin" /> : <Download className="w-5 h-5" />} PDF
-              </button>
-              <button onClick={onReset} className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-5 py-3 bg-black/20 hover:bg-black/30 text-white font-bold rounded-xl transition-colors shadow-sm">
-                <RefreshCw className="w-5 h-5" /> New
-              </button>
-            </div>
-          </div>
+    <div className="max-w-6xl mx-auto my-8 bg-white rounded-xl shadow-lg border border-slate-200">
+      <div className={`${bannerBg} p-8 text-white flex justify-between items-center`}>
+        <div className="flex items-center gap-5"><div className="p-3 bg-white/20 rounded-2xl">{isFailed ? <XCircle size={40} /> : <CheckCircle2 size={40} />}</div>
+          <div><p className="text-white/80 text-xs font-bold uppercase">Status</p><h1 className="text-5xl font-extrabold">{data?.status}</h1></div></div>
+        <div className="flex gap-4">
+          <div className="bg-white/10 p-4 rounded-xl text-center"><p className="text-xs font-bold">Risk Score</p><p className="text-3xl font-extrabold">{data?.risk_score}/100</p></div>
+          <button onClick={handleDownloadPDF} disabled={isGeneratingPDF} className="bg-white/20 hover:bg-white/30 px-6 py-4 rounded-xl flex items-center gap-2 font-bold">{isGeneratingPDF ? <Loader2 className="animate-spin" /> : <Download />} Download PDF</button>
+          <button onClick={onNewScan} className="bg-black/20 hover:bg-black/30 px-6 py-4 rounded-xl font-bold flex gap-2"><RefreshCw /> New</button>
         </div>
-
-        {downloadError && (
-          <div className="bg-rose-50 border-b border-rose-200 p-3 px-6 flex items-center justify-between animate-in fade-in">
-            <div className="flex items-center gap-2 text-rose-700 text-sm font-medium">
-              <AlertCircle className="w-4 h-4" /> {downloadError}
-            </div>
-            <button onClick={() => setDownloadError(null)} className="text-rose-500 hover:text-rose-700 text-xs font-bold uppercase">Dismiss</button>
-          </div>
-        )}
-
-        <div className="flex border-b border-slate-200 overflow-x-auto bg-slate-50">
-          <button onClick={() => setActiveTab("compliance")} className={`flex items-center gap-2 px-6 py-4 text-sm font-bold border-b-2 transition-colors whitespace-nowrap ${activeTab === "compliance" ? "border-sky-500 text-sky-600 bg-white" : "border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-100"}`}>
-            <ShieldCheck className="w-4 h-4" /> Compliance & Risk
-          </button>
-          <button onClick={() => setActiveTab("cross_match")} className={`flex items-center gap-2 px-6 py-4 text-sm font-bold border-b-2 transition-colors whitespace-nowrap ${activeTab === "cross_match" ? "border-sky-500 text-sky-600 bg-white" : "border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-100"}`}>
-            <Activity className="w-4 h-4" /> Cross-Match Matrix
-          </button>
-          <button onClick={() => setActiveTab("extracted")} className={`flex items-center gap-2 px-6 py-4 text-sm font-bold border-b-2 transition-colors whitespace-nowrap ${activeTab === "extracted" ? "border-sky-500 text-sky-600 bg-white" : "border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-100"}`}>
-            <FileText className="w-4 h-4" /> Extracted Data
-          </button>
-        </div>
-
-        <div className="p-6 bg-white min-h-[400px]">
-          {activeTab === "compliance" && (
-            <div className="space-y-4">
-              {result.compliance && result.compliance.length > 0 ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {result.compliance.map((check, idx) => (
-                    <div key={idx} className={`p-5 rounded-xl border ${getStatusColor(check.status)} flex items-start gap-4 transition-all hover:shadow-md`}>
-                      <div className="mt-0.5">{getStatusIcon(check.status)}</div>
-                      <div>
-                        <div className="flex items-center gap-2 mb-1">
-                          <h3 className="font-bold text-slate-800">{check.name}</h3>
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/50 border border-current opacity-80 uppercase tracking-wider">{check.status}</span>
-                        </div>
-                        <p className="text-sm text-slate-600 leading-relaxed">{check.message}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="flex flex-col items-center justify-center py-16 text-slate-400">
-                  <Search className="w-12 h-12 mb-3 opacity-20" />
-                  <p className="text-sm font-medium">No compliance checks found in the response.</p>
-                </div>
-              )}
-            </div>
-          )}
-
-          {activeTab === "cross_match" && (
-            <div className="space-y-6">
-              <div className="grid grid-cols-3 gap-4">
-                <div className="bg-emerald-50 border border-emerald-200 p-4 rounded-xl text-center">
-                  <p className="text-xs font-bold text-emerald-600 uppercase tracking-wider mb-1">Passed</p>
-                  <p className="text-2xl font-black text-emerald-700">{result.cross_match?.executive_summary?.passed ?? 0}</p>
-                </div>
-                <div className="bg-amber-50 border border-amber-200 p-4 rounded-xl text-center">
-                  <p className="text-xs font-bold text-amber-600 uppercase tracking-wider mb-1">Warnings</p>
-                  <p className="text-2xl font-black text-amber-700">{result.cross_match?.executive_summary?.warnings ?? 0}</p>
-                </div>
-                <div className="bg-rose-50 border border-rose-200 p-4 rounded-xl text-center">
-                  <p className="text-xs font-bold text-rose-600 uppercase tracking-wider mb-1">Failures</p>
-                  <p className="text-2xl font-black text-rose-700">{result.cross_match?.executive_summary?.failures ?? 0}</p>
-                </div>
-              </div>
-              {result.cross_match?.checks && result.cross_match.checks.length > 0 ? (
-                <div className="border border-slate-200 rounded-xl overflow-hidden shadow-sm">
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-sm">
-                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                        <tr><th className="px-6 py-4 font-bold">Rule ID</th><th className="px-6 py-4 font-bold">Status</th><th className="px-6 py-4 font-bold">Message</th></tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 bg-white">
-                        {result.cross_match.checks.map((check, idx) => (
-                          <tr key={idx} className="hover:bg-slate-50/50 transition-colors">
-                            <td className="px-6 py-4 font-mono text-xs font-semibold text-slate-700">{check.rule_id}</td>
-                            <td className="px-6 py-4"><span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${getStatusColor(check.status)}`}>{getStatusIcon(check.status)}{check.status}</span></td>
-                            <td className="px-6 py-4 text-slate-600">{check.message}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex flex-col items-center justify-center py-12 text-slate-400 border border-dashed rounded-xl">
-                  <Activity className="w-12 h-12 mb-3 opacity-20" />
-                  <p className="text-sm font-medium">No cross-match rules were executed.</p>
-                </div>
-              )}
-            </div>
-          )}
-
-          {activeTab === "extracted" && (
-            <div>
-              {result.extracted && Object.keys(result.extracted).length > 0 ? (
-                <div className="border border-slate-200 rounded-xl overflow-hidden shadow-sm">
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-sm">
-                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                        <tr><th className="px-6 py-4 font-bold w-1/3">Field Name</th><th className="px-6 py-4 font-bold">Extracted Value</th></tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 bg-white">
-                        {Object.entries(result.extracted).map(([key, value], idx) => (
-                          <tr key={idx} className="hover:bg-slate-50/50 transition-colors">
-                            <td className="px-6 py-3 font-medium text-slate-700 capitalize">{key.replace(/_/g, " ")}</td>
-                            <td className="px-6 py-3 text-slate-600 break-words max-w-md">{renderExtractedValue(value)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex flex-col items-center justify-center py-20 text-slate-400 border-2 border-dashed border-slate-200 rounded-2xl bg-slate-50">
-                  <Database className="w-16 h-16 mb-4 opacity-20" />
-                  <h3 className="text-lg font-bold text-slate-600 mb-1">No Data Extracted</h3>
-                  <p className="text-sm">The backend did not return any extracted fields for these documents.</p>
-                </div>
-              )}
-            </div>
-          )}
+      </div>
+      <div className="p-8 bg-slate-50">
+        <div className="grid grid-cols-3 gap-4 mb-8">
+          <div className="bg-[#ecfdf5] p-5 rounded-xl text-center"><p className="text-[#047857] font-bold text-xs">PASSED</p><p className="text-4xl font-extrabold text-[#065f46]">{data?.counts?.passed || 0}</p></div>
+          <div className="bg-[#fffbeb] p-5 rounded-xl text-center"><p className="text-[#b45309] font-bold text-xs">WARNINGS</p><p className="text-4xl font-extrabold text-[#92400e]">{data?.counts?.warnings || 0}</p></div>
+          <div className="bg-[#fff1f2] p-5 rounded-xl text-center"><p className="text-[#be123c] font-bold text-xs">FAILURES</p><p className="text-4xl font-extrabold text-[#9f1239]">{data?.counts?.failures || 0}</p></div>
         </div>
       </div>
     </div>
