@@ -1,31 +1,86 @@
 ﻿"use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { Mail, Lock, Eye, EyeOff, ArrowRight, ShieldCheck, User } from "lucide-react";
+import { createBrowserClient } from "@supabase/ssr";
+import { Mail, Lock, Eye, EyeOff, ArrowRight, ShieldCheck, User, AlertCircle } from "lucide-react";
 import Link from "next/link";
 import OrbitSpinner from "@/components/OrbitSpinner";
 
 export default function LoginPage() {
   const router = useRouter();
+  const [supabase, setSupabase] = useState<any>(null);
   const [isLogin, setIsLogin] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [formData, setFormData] = useState({ name: "", email: "", password: "" });
+
+  // Initialize Supabase safely
+  useEffect(() => {
+    if (process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
+      const client = createBrowserClient(
+        process.env.NEXT_PUBLIC_SUPABASE_URL,
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+      );
+      setSupabase(client);
+    }
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setIsLoading(true);
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    document.cookie = "orbit_user_token=valid_user_token_123; path=/; max-age=86400"; 
-    setIsLoading(false);
-    router.push("/dashboard");
+    if (!supabase) { setErrorMsg("Auth system is loading. Please try again."); return; }
+    
+    setIsLoading(true); 
+    setErrorMsg(null);
+
+    try {
+      if (isLogin) {
+        // REAL LOGIN
+        const { error } = await supabase.auth.signInWithPassword({ 
+          email: formData.email, 
+          password: formData.password 
+        });
+        if (error) throw error;
+        router.push("/dashboard");
+      } else {
+        // REAL SIGN UP
+        const { data, error } = await supabase.auth.signUp({ 
+          email: formData.email, 
+          password: formData.password,
+          options: { data: { full_name: formData.name } }
+        });
+        if (error) throw error;
+        
+        if (data.session) {
+          // If email confirmation is disabled in Supabase
+          router.push("/dashboard");
+        } else {
+          // If email confirmation is required
+          alert("Account created! Please check your email to verify your account before logging in.");
+          setIsLogin(true); 
+        }
+      }
+    } catch (err: any) {
+      setErrorMsg(err.message || "Authentication failed. Please check your credentials.");
+    } finally {
+      setIsLoading(false);
+    }
   };
 
-  const handleGoogleLogin = () => {
-    setIsLoading(true);
-    document.cookie = "orbit_user_token=valid_user_token_123; path=/; max-age=86400"; 
-    setTimeout(() => { router.push("/dashboard"); }, 1000);
+  const handleGoogleLogin = async () => {
+    if (!supabase) { setErrorMsg("Auth system is loading..."); return; }
+    setIsLoading(true); setErrorMsg(null);
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({ 
+        provider: 'google', 
+        options: { redirectTo: `${window.location.origin}/auth/callback?next=/dashboard` } 
+      });
+      if (error) throw error;
+    } catch (err: any) { 
+      setErrorMsg(err.message || 'Google login failed.'); 
+      setIsLoading(false); 
+    }
   };
 
   return (
@@ -79,6 +134,13 @@ export default function LoginPage() {
               <div className="h-px bg-slate-200 flex-1"></div>
             </div>
 
+            {errorMsg && (
+              <div className="mb-4 bg-red-50 border border-red-200 rounded-xl p-3 flex items-start gap-2">
+                <AlertCircle className="text-red-500 shrink-0 mt-0.5" size={16} />
+                <p className="text-xs text-red-600 font-medium">{errorMsg}</p>
+              </div>
+            )}
+
             <form onSubmit={handleSubmit} className="space-y-4">
               {!isLogin && (
                 <div>
@@ -112,14 +174,11 @@ export default function LoginPage() {
                 </div>
               </div>
 
-              {/* BUTTON WITH THE CUSTOM ORBIT SPINNER */}
               <button type="submit" disabled={isLoading} className="w-full flex items-center justify-center gap-2 py-3 bg-sky-600 hover:bg-sky-700 text-white font-bold rounded-xl transition-colors shadow-sm disabled:opacity-70 mt-2">
                 {isLoading ? (
                   <OrbitSpinner size="sm" color="white" />
                 ) : (
-                  <>
-                    {isLogin ? "Sign In" : "Create Account"} <ArrowRight className="w-4 h-4" />
-                  </>
+                  <>{isLogin ? "Sign In" : "Create Account"} <ArrowRight className="w-4 h-4" /></>
                 )}
               </button>
             </form>
@@ -131,10 +190,6 @@ export default function LoginPage() {
               {isLogin ? "Sign up" : "Log in"}
             </button>
           </p>
-
-          <div className="text-center">
-            <Link href="/" className="text-xs text-slate-400 hover:text-slate-600 font-medium">← Back to home</Link>
-          </div>
         </div>
       </div>
     </div>
