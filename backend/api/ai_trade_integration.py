@@ -7,7 +7,6 @@ from datetime import datetime
 from backend.services import combined_analysis_service, report_generator_v2
 from backend.core.limiter import limiter
 
-# Lazy Loading Data Imports
 from backend.services import enterprise_data_guardian
 from backend.services import international_data_loader
 
@@ -19,50 +18,45 @@ except ImportError:
 
 router = APIRouter()
 security = HTTPBearer()
-MAX_FILE_SIZE = 10 * 1024 * 1024 # 10 MB
+MAX_FILE_SIZE = 10 * 1024 * 1024
 JWT_SECRET = os.getenv("JWT_SECRET", "super-secret-enterprise-jwt-key")
 PLAN_LIMITS = {"free": 10, "starter": 10, "basic": 100, "pro": 300, "business": 1000, "annual_pro": 3600}
 
 # =====================================================================
-# STRICT JWT AUTHENTICATION DEPENDENCY (Naya Code)
+# 1. STRICT JWT AUTHENTICATION (Never trust frontend user_id)
 # =====================================================================
 async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
     try:
         payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=["HS256"])
         user_id = payload.get("sub")
-        email = payload.get("email")
         
         if not user_id:
             raise HTTPException(status_code=401, detail="Invalid token: No user ID found")
             
-        return {"user_id": user_id, "email": email}
+        return {"user_id": user_id}
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token has expired. Please login again.")
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Invalid authentication token.")
-    except Exception as e:
+    except Exception:
         raise HTTPException(status_code=401, detail="Authentication failed.")
 
-def mask_pii_data(result: dict) -> dict:
-    if not result or "extracted" not in result: return result
-    extracted = result.get("extracted", {})
-    pii_fields = {"buyer_name": "[BUYER_NAME]", "seller_name": "[SELLER_NAME]", "consignee_name": "[CONSIGNEE_NAME]"}
-    for _, doc_data in extracted.items():
-        if isinstance(doc_data, dict):
-            for field, mask_value in pii_fields.items():
-                if field in doc_data:
-                    if isinstance(doc_data[field], dict): doc_data[field]["value"] = mask_value
-                    else: doc_data[field] = mask_value
-    return result
-
+# =====================================================================
+# 2. STRICT DATABASE CHECK (Ignore frontend plan claims)
+# =====================================================================
 async def verify_subscription_and_limits(user_id: str) -> tuple[bool, str]:
     if not database_service: return False, "Database unavailable"
     supabase = database_service.get_supabase_client()
     if not supabase: return False, "DB connection failed"
+    
     try:
+        # Direct fetch from Database using REAL user_id from JWT
         user_res = supabase.table('users').select('plan, subscription_end_date').eq('id', user_id).execute()
-        if not user_res.data: return False, "User not found in database. Please contact support."
         
+        if not user_res.data: 
+            return False, "User not found in database. Access Denied."
+        
+        # Extract plan from DATABASE, not frontend
         plan = str(user_res.data[0].get('plan', 'free')).lower()
         end_date_str = user_res.data[0].get('subscription_end_date')
 
@@ -76,31 +70,45 @@ async def verify_subscription_and_limits(user_id: str) -> tuple[bool, str]:
         usage_res = supabase.table('global_trade_intelligence').select('id', count='exact').eq('user_id', user_id).gte('created_at', start_of_cycle.isoformat()).execute()
         
         if (usage_res.count or 0) >= PLAN_LIMITS.get(plan, 10):
-            return False, "Scan limit reached. Please upgrade."
+            return False, f"Scan limit reached for your '{plan}' plan. Please upgrade."
         return True, ""
     except Exception as e:
         logger.error(f"Subscription check error: {e}")
         return False, "Verification error."
+
+def mask_pii_data(result: dict) -> dict:
+    if not result or "extracted" not in result: return result
+    extracted = result.get("extracted", {})
+    pii_fields = {"buyer_name": "[BUYER_NAME]", "seller_name": "[SELLER_NAME]", "consignee_name": "[CONSIGNEE_NAME]"}
+    for _, doc_data in extracted.items():
+        if isinstance(doc_data, dict):
+            for field, mask_value in pii_fields.items():
+                if field in doc_data:
+                    if isinstance(doc_data[field], dict): doc_data[field]["value"] = mask_value
+                    else: doc_data[field] = mask_value
+    return result
 
 @router.post("/pipeline/stream")
 @limiter.limit("5/minute")
 async def analyze_documents_stream(
     request: Request, 
     background_tasks: BackgroundTasks,
-    user: dict = Depends(get_current_user), # <--- Yahan JWT Security Add ki gayi
+    user: dict = Depends(get_current_user), # <--- Only JWT Token is trusted
     invoice: UploadFile = File(None), 
     packing_list: UploadFile = File(None), 
     bill_of_lading: UploadFile = File(None), 
     destination_country: str = Form("US"), 
     disabled_rules: str = Form("[]")
 ):
-    # Hardcoded ID hata kar ab JWT se real user_id le rahe hain
-    user_id = user["user_id"] 
+    # 3. EXTRACT REAL USER ID FROM JWT (No frontend data)
+    real_user_id = user["user_id"]
 
+    # Lazy Loading Data Imports
     international_data_loader.load_data_to_memory()
     background_tasks.add_task(enterprise_data_guardian.check_and_sync_data)
 
-    is_allowed, error_msg = await verify_subscription_and_limits(user_id)
+    # 4. ENFORCE LIMITS BASED ON DATABASE
+    is_allowed, error_msg = await verify_subscription_and_limits(real_user_id)
     if not is_allowed:
         return StreamingResponse(iter([f"data: {json.dumps({'error': error_msg})}\n\n"]), media_type="text/event-stream")
 
@@ -163,7 +171,7 @@ async def analyze_documents_stream(
                 background_tasks.add_task(
                     database_service.save_full_record, 
                     analysis_id=analysis_id, 
-                    user_id=user_id, 
+                    user_id=real_user_id, # <--- Saved against Real User ID
                     result=result, 
                     pdf_bytes=pdf_bytes, 
                     sha256_hash=sha256_hash, 
