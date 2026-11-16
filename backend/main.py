@@ -1,5 +1,5 @@
 ﻿import logging
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
@@ -8,60 +8,50 @@ from slowapi.middleware import SlowAPIMiddleware
 from backend.core.limiter import limiter
 
 from backend.api import (
-    ai_trade_integration, download, superadmin, user_system, dashboard, admin_payments, compliance, auth
+    ai_trade_integration, download, superadmin, 
+    user_system, dashboard, admin_payments, compliance, admin_auth
 )
 
 logger = logging.getLogger(__name__)
-app = FastAPI(title="Orbit AI Fortress", docs_url=None, redoc_url=None)
+app = FastAPI(title="Orbit AI Enterprise Backend", docs_url=None, redoc_url=None)
 
-# 1. Rate Limiting
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
 
-# 2. Strict CORS
-
-
+# =====================================================================
+# YAHAN VERCEL KA URL ADD KIYA GAYA HAI
+# =====================================================================
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "http://localhost:3000",
-        "https://orbit-ai-sigma-bay.vercel.app"
-    ],
+        "http://localhost:3000", 
+        "https://orbit-ai-app-brown.vercel.app" # <--- Vercel Production URL
+    ], 
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-User-ID"],
 )
 
-
-
-# 3. Advanced Security Headers & Middleware
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     response = await call_next(request)
-    
-    # Prevent Clickjacking (No Iframes)
     response.headers["X-Frame-Options"] = "DENY"
-    # Prevent MIME Sniffing
     response.headers["X-Content-Type-Options"] = "nosniff"
-    # Force HTTPS
     response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-    # Content Security Policy (Blocks malicious scripts and inline XSS)
-    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; object-src 'none';"
-    
+    response.headers["X-XSS-Protection"] = "1; mode=block"
+    response.headers["Content-Security-Policy"] = "default-src 'self'"
     return response
 
-# 4. Global Exception Handler (Hides Python Tracebacks)
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.error(f"[FORTRESS ALERT] Unhandled Error at {request.url.path}: {str(exc)}")
+    logger.error(f"[CRITICAL HACK ATTEMPT / ERROR] Path: {request.url.path} | Error: {str(exc)}")
     return JSONResponse(
         status_code=500,
-        content={"error": "Security Policy Violation or Internal Error."}
+        content={"error": "Internal Server Error. System secured."}
     )
 
-# 5. Routers
-app.include_router(auth.router, prefix="/api/auth", tags=["Auth"]) # Login route added below
+app.include_router(admin_auth.router, prefix="/api/admin", tags=["Admin Auth"])
 app.include_router(ai_trade_integration.router, prefix="/api/ai-trade-integration")
 app.include_router(download.router)
 app.include_router(superadmin.router, prefix="/api/superadmin")
@@ -70,6 +60,13 @@ app.include_router(dashboard.router, prefix="/api/dashboard-stats")
 app.include_router(admin_payments.router, prefix="/api/admin")
 app.include_router(compliance.router, prefix="/api/compliance")
 
+@app.on_event("startup")
+async def startup_event():
+    from backend.services import enterprise_data_guardian, international_data_loader
+    enterprise_data_guardian.start_guardian()
+    international_data_loader.warmup()
+    logger.info("Orbit AI Backend Started Securely.")
+
 @app.get("/")
 def read_root():
-    return {"status": "ok", "security": "locked"}
+    return {"status": "ok"}
