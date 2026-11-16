@@ -19,14 +19,12 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
 
-# =====================================================================
-# YAHAN VERCEL KA URL ADD KIYA GAYA HAI
-# =====================================================================
+# CORS Middleware (Allowed Vercel & Localhost)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:3000", 
-        "https://orbit-ai-app-brown.vercel.app" # <--- Vercel Production URL
+        "https://orbit-ai-app-brown.vercel.app"
     ], 
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
@@ -62,11 +60,9 @@ app.include_router(compliance.router, prefix="/api/compliance")
 
 @app.on_event("startup")
 async def startup_event():
-    from backend.services import enterprise_data_guardian, international_data_loader
-    enterprise_data_guardian.start_guardian()
-    international_data_loader.warmup()
-    logger.info("Orbit AI Backend Started Securely.")
+    # Lazy loading handle kar raha hai, isliye yahan koi heavy function call nahi karni
+    logger.info("Orbit AI Backend Started Securely. Lazy Loading is Active.")
 
 @app.get("/")
 def read_root():
-    return {"status": "ok"}
+    return {"status": "ok", "security": "locked"}
