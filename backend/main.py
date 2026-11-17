@@ -19,16 +19,19 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
 
-# FIX: allow_headers=["*"] as requested
+# =====================================================================
+# FIX: CORS for Vercel Preflight (OPTIONS) Requests
+# =====================================================================
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "http://localhost:3000", 
-        "https://orbit-ai-app-brown.vercel.app"
-    ], 
+        "http://localhost:3000",
+        "https://orbit-ai-app-brown.vercel.app",
+        "https://orbit-ai-4h6thbser-umair-a5d3.vercel.app" # Exact Vercel URL
+    ],
     allow_credentials=True,
     allow_methods=["*"],
-    allow_headers=["*"],
+    allow_headers=["*"], # Authorization header allowed
 )
 
 @app.middleware("http")

@@ -20,34 +20,26 @@ MAX_FILE_SIZE = 10 * 1024 * 1024
 PLAN_LIMITS = {"free": 10, "starter": 10, "basic": 100, "pro": 300, "business": 1000, "annual_pro": 3600}
 
 # =====================================================================
-# FIX: STRICT SUPABASE JWT AUTHENTICATION (Via Anon Key)
+# FIX: STRICT SUPABASE JWT (Returns string user_id directly)
 # =====================================================================
-async def get_current_user(request: Request):
+async def get_current_user(request: Request) -> str:
     auth_header = request.headers.get("Authorization")
     if not auth_header or not auth_header.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing or invalid Authorization header")
         
     token = auth_header.split(" ")[1]
-    
     supabase_url = os.getenv("SUPABASE_URL")
     supabase_anon_key = os.getenv("SUPABASE_ANON_KEY")
     
     if not supabase_url or not supabase_anon_key:
-        logger.error("Missing SUPABASE_URL or SUPABASE_ANON_KEY in environment variables")
         raise HTTPException(status_code=500, detail="Server configuration error")
 
     try:
-        # Create a client specifically using the ANON key for token verification
         auth_client = create_client(supabase_url, supabase_anon_key)
         user_response = auth_client.auth.get_user(token)
-        
         if not user_response or not user_response.user:
             raise HTTPException(status_code=401, detail="Invalid authentication token")
-            
-        return {
-            "user_id": user_response.user.id,
-            "email": user_response.user.email
-        }
+        return user_response.user.id # Directly returning user_id string
     except Exception as e:
         logger.error(f"Auth Error: {str(e)}")
         raise HTTPException(status_code=401, detail="Invalid authentication token")
@@ -59,15 +51,14 @@ async def verify_subscription_and_limits(user_id: str) -> tuple[bool, str]:
     
     try:
         user_res = supabase.table('users').select('plan, subscription_end_date').eq('id', user_id).execute()
-        if not user_res.data: 
-            return False, "User not found in database. Access Denied."
+        if not user_res.data: return False, "User not found."
         
         plan = str(user_res.data[0].get('plan', 'free')).lower()
         end_date_str = user_res.data[0].get('subscription_end_date')
 
         if end_date_str:
             end_date = datetime.fromisoformat(end_date_str.replace('Z', '+00:00')).replace(tzinfo=None)
-            if datetime.utcnow() > end_date: return False, "Subscription expired. Please renew your plan."
+            if datetime.utcnow() > end_date: return False, "Subscription expired."
 
         now = datetime.utcnow()
         start_of_cycle = now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0) if plan == 'annual_pro' else now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -98,19 +89,17 @@ def mask_pii_data(result: dict) -> dict:
 async def analyze_documents_stream(
     request: Request, 
     background_tasks: BackgroundTasks,
-    user: dict = Depends(get_current_user),
-    invoice: UploadFile = File(None), 
-    packing_list: UploadFile = File(None), 
-    bill_of_lading: UploadFile = File(None), 
+    user_id: str = Depends(get_current_user), # <--- STRING user_id
+    invoice: UploadFile = File(...), # <--- REQUIRED FILES (File(...))
+    packing_list: UploadFile = File(...),
+    bill_of_lading: UploadFile = File(...),
     destination_country: str = Form("US"), 
     disabled_rules: str = Form("[]")
 ):
-    real_user_id = user["user_id"] # Extracted strictly from verified token
-
     international_data_loader.load_data_to_memory()
     background_tasks.add_task(enterprise_data_guardian.check_and_sync_data)
 
-    is_allowed, error_msg = await verify_subscription_and_limits(real_user_id)
+    is_allowed, error_msg = await verify_subscription_and_limits(user_id)
     if not is_allowed:
         return StreamingResponse(iter([f"data: {json.dumps({'error': error_msg})}\n\n"]), media_type="text/event-stream")
 
@@ -127,12 +116,12 @@ async def analyze_documents_stream(
                 file_size = file.tell()
                 await file.seek(0)
                 if file_size > MAX_FILE_SIZE:
-                    return StreamingResponse(iter([f"data: {json.dumps({'error': f'{name} exceeds 10MB limit. Security block.'})}\n\n"]), media_type="text/event-stream")
+                    return StreamingResponse(iter([f"data: {json.dumps({'error': f'{name} exceeds 10MB limit.'})}\n\n"]), media_type="text/event-stream")
 
                 header = await file.read(4)
                 await file.seek(0)
                 if not (header.startswith(b"%PDF") or header.startswith(b"\xFF\xD8") or header.startswith(b"\x89PNG")):
-                    return StreamingResponse(iter([f"data: {json.dumps({'error': f'Invalid file type for {name}. Hacking attempt logged.'})}\n\n"]), media_type="text/event-stream")
+                    return StreamingResponse(iter([f"data: {json.dumps({'error': f'Invalid file type for {name}.'})}\n\n"]), media_type="text/event-stream")
 
                 temp_dir = tempfile.gettempdir()
                 ext = os.path.splitext(file.filename)[1] or ".pdf"
@@ -146,7 +135,7 @@ async def analyze_documents_stream(
                 return StreamingResponse(iter([f"data: {json.dumps({'error': str(e)})}\n\n"]), media_type="text/event-stream")
 
     if len(temp_paths) != 3:
-        return StreamingResponse(iter([f"data: {json.dumps({'error': 'Missing documents. Please upload all 3 files.'})}\n\n"]), media_type="text/event-stream")
+        return StreamingResponse(iter([f"data: {json.dumps({'error': 'Missing documents.'})}\n\n"]), media_type="text/event-stream")
 
     async def event_generator():
         try:
@@ -173,7 +162,7 @@ async def analyze_documents_stream(
                 background_tasks.add_task(
                     database_service.save_full_record, 
                     analysis_id=analysis_id, 
-                    user_id=real_user_id, 
+                    user_id=user_id, # String user_id
                     result=result, 
                     pdf_bytes=pdf_bytes, 
                     sha256_hash=sha256_hash, 
@@ -194,7 +183,7 @@ async def analyze_documents_stream(
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 @router.post("/report/download")
-async def download_report(result: dict, user: dict = Depends(get_current_user)):
+async def download_report(result: dict, user_id: str = Depends(get_current_user)):
     try:
         pdf_bytes = report_generator_v2.generate_report(result)
         return Response(content=pdf_bytes, media_type="application/pdf", headers={"Content-Disposition": "attachment; filename=ORBIT_Report.pdf"})
