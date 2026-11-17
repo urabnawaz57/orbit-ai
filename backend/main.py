@@ -20,33 +20,32 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
 
 # =====================================================================
-# FIX: CORS for Vercel Preflight (OPTIONS) Requests
+# FIX: CORS Regex (Allows ANY Vercel deployment link dynamically)
 # =====================================================================
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "https://orbit-ai-app-brown.vercel.app",
-        "https://orbit-ai-4h6thbser-umair-a5d3.vercel.app" # Exact Vercel URL
-    ],
+    allow_origins=["http://localhost:3000"],
+    allow_origin_regex=r"https://.*\.vercel\.app", # <--- YEH NAYA LAGAYA HAI
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"], # Authorization header allowed
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["*"], # Allows Authorization header
 )
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     response = await call_next(request)
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-    response.headers["X-XSS-Protection"] = "1; mode=block"
-    response.headers["Content-Security-Policy"] = "default-src 'self'"
+    # Skip security headers for OPTIONS preflight to prevent CORS block
+    if request.method != "OPTIONS":
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        response.headers["X-XSS-Protection"] = "1; mode=block"
+        response.headers["Content-Security-Policy"] = "default-src 'self'"
     return response
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.error(f"[CRITICAL HACK ATTEMPT / ERROR] Path: {request.url.path} | Error: {str(exc)}")
+    logger.error(f"[CRITICAL ERROR] Path: {request.url.path} | Error: {str(exc)}")
     return JSONResponse(
         status_code=500,
         content={"error": "Internal Server Error. System secured."}
@@ -63,7 +62,7 @@ app.include_router(compliance.router, prefix="/api/compliance")
 
 @app.on_event("startup")
 async def startup_event():
-    logger.info("Orbit AI Backend Started Securely. Lazy Loading is Active.")
+    logger.info("Orbit AI Backend Started Securely.")
 
 @app.get("/")
 def read_root():

@@ -19,9 +19,6 @@ router = APIRouter()
 MAX_FILE_SIZE = 10 * 1024 * 1024
 PLAN_LIMITS = {"free": 10, "starter": 10, "basic": 100, "pro": 300, "business": 1000, "annual_pro": 3600}
 
-# =====================================================================
-# FIX: STRICT SUPABASE JWT (Returns string user_id directly)
-# =====================================================================
 async def get_current_user(request: Request) -> str:
     auth_header = request.headers.get("Authorization")
     if not auth_header or not auth_header.startswith("Bearer "):
@@ -39,7 +36,7 @@ async def get_current_user(request: Request) -> str:
         user_response = auth_client.auth.get_user(token)
         if not user_response or not user_response.user:
             raise HTTPException(status_code=401, detail="Invalid authentication token")
-        return user_response.user.id # Directly returning user_id string
+        return user_response.user.id
     except Exception as e:
         logger.error(f"Auth Error: {str(e)}")
         raise HTTPException(status_code=401, detail="Invalid authentication token")
@@ -89,8 +86,8 @@ def mask_pii_data(result: dict) -> dict:
 async def analyze_documents_stream(
     request: Request, 
     background_tasks: BackgroundTasks,
-    user_id: str = Depends(get_current_user), # <--- STRING user_id
-    invoice: UploadFile = File(...), # <--- REQUIRED FILES (File(...))
+    user_id: str = Depends(get_current_user),
+    invoice: UploadFile = File(...),
     packing_list: UploadFile = File(...),
     bill_of_lading: UploadFile = File(...),
     destination_country: str = Form("US"), 
@@ -162,7 +159,7 @@ async def analyze_documents_stream(
                 background_tasks.add_task(
                     database_service.save_full_record, 
                     analysis_id=analysis_id, 
-                    user_id=user_id, # String user_id
+                    user_id=user_id, 
                     result=result, 
                     pdf_bytes=pdf_bytes, 
                     sha256_hash=sha256_hash, 
@@ -180,7 +177,15 @@ async def analyze_documents_stream(
                     try: os.remove(path)
                     except: pass
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+    # =====================================================================
+    # FIX: Added Headers to prevent Render from buffering the SSE Stream
+    # =====================================================================
+    headers = {
+        "X-Accel-Buffering": "no",
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive"
+    }
+    return StreamingResponse(event_generator(), media_type="text/event-stream", headers=headers)
 
 @router.post("/report/download")
 async def download_report(result: dict, user_id: str = Depends(get_current_user)):
