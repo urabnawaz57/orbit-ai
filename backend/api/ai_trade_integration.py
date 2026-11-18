@@ -22,23 +22,35 @@ PLAN_LIMITS = {"free": 10, "starter": 10, "basic": 100, "pro": 300, "business": 
 async def get_current_user(request: Request) -> str:
     auth_header = request.headers.get("Authorization")
     if not auth_header or not auth_header.startswith("Bearer "):
+        logger.error("Auth Error: Missing or invalid Authorization header format.")
         raise HTTPException(status_code=401, detail="Missing or invalid Authorization header")
         
     token = auth_header.split(" ")[1]
+    
+    # CRITICAL DEBUGGING: Log the first 10 characters of the token (safe)
+    logger.info(f"Auth Token Received (starting with): {token[:10]}...")
+    
     supabase_url = os.getenv("SUPABASE_URL")
     supabase_anon_key = os.getenv("SUPABASE_ANON_KEY")
     
     if not supabase_url or not supabase_anon_key:
-        raise HTTPException(status_code=500, detail="Server configuration error")
+        logger.error("Auth Error: SUPABASE_URL or SUPABASE_ANON_KEY is missing in Render environment variables.")
+        raise HTTPException(status_code=500, detail="Server configuration error: Missing Supabase keys")
 
     try:
         auth_client = create_client(supabase_url, supabase_anon_key)
         user_response = auth_client.auth.get_user(token)
+        
         if not user_response or not user_response.user:
+            logger.error("Auth Error: Supabase returned empty user for this token.")
             raise HTTPException(status_code=401, detail="Invalid authentication token")
+            
+        logger.info(f"Auth Success: User ID {user_response.user.id} verified.")
         return user_response.user.id
+        
     except Exception as e:
-        logger.error(f"Auth Error: {str(e)}")
+        # THIS WILL PRINT THE EXACT SUPABASE ERROR IN RENDER LOGS
+        logger.error(f"Supabase JWT Verification Failed: {str(e)}")
         raise HTTPException(status_code=401, detail="Invalid authentication token")
 
 async def verify_subscription_and_limits(user_id: str) -> tuple[bool, str]:
@@ -48,7 +60,7 @@ async def verify_subscription_and_limits(user_id: str) -> tuple[bool, str]:
     
     try:
         user_res = supabase.table('users').select('plan, subscription_end_date').eq('id', user_id).execute()
-        if not user_res.data: return False, "User not found."
+        if not user_res.data: return False, "User not found in database. Please register."
         
         plan = str(user_res.data[0].get('plan', 'free')).lower()
         end_date_str = user_res.data[0].get('subscription_end_date')
@@ -177,14 +189,7 @@ async def analyze_documents_stream(
                     try: os.remove(path)
                     except: pass
 
-    # =====================================================================
-    # FIX: Added Headers to prevent Render from buffering the SSE Stream
-    # =====================================================================
-    headers = {
-        "X-Accel-Buffering": "no",
-        "Cache-Control": "no-cache",
-        "Connection": "keep-alive"
-    }
+    headers = {"X-Accel-Buffering": "no", "Cache-Control": "no-cache", "Connection": "keep-alive"}
     return StreamingResponse(event_generator(), media_type="text/event-stream", headers=headers)
 
 @router.post("/report/download")
