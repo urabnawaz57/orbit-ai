@@ -6,50 +6,38 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from backend.core.limiter import limiter
-
 from backend.api import (
     ai_trade_integration, download, superadmin, 
     user_system, dashboard, admin_payments, compliance, admin_auth
 )
 
 logger = logging.getLogger(__name__)
-app = FastAPI(title="Orbit AI Enterprise Backend", docs_url=None, redoc_url=None)
+app = FastAPI(title="Orbit AI", docs_url=None, redoc_url=None)
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
 
 # =====================================================================
-# FIX: CORS Regex (Allows ANY Vercel deployment link dynamically)
+# FIX: Pure CORS (No custom middleware to block OPTIONS)
 # =====================================================================
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
-    allow_origin_regex=r"https://.*\.vercel\.app", # <--- YEH NAYA LAGAYA HAI
+    allow_origins=[
+        "http://localhost:3000",
+        "https://orbit-ai-app-brown.vercel.app",
+        "https://orbit-ai-1k079270-umair-a5d3.vercel.app",
+        "https://orbit-ai-4h6thbser-umair-a5d3.vercel.app"
+    ],
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["*"], # Allows Authorization header
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
-
-@app.middleware("http")
-async def add_security_headers(request: Request, call_next):
-    response = await call_next(request)
-    # Skip security headers for OPTIONS preflight to prevent CORS block
-    if request.method != "OPTIONS":
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-        response.headers["X-XSS-Protection"] = "1; mode=block"
-        response.headers["Content-Security-Policy"] = "default-src 'self'"
-    return response
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.error(f"[CRITICAL ERROR] Path: {request.url.path} | Error: {str(exc)}")
-    return JSONResponse(
-        status_code=500,
-        content={"error": "Internal Server Error. System secured."}
-    )
+    logger.error(f"[CRITICAL] Path: {request.url.path} | Error: {str(exc)}")
+    return JSONResponse(status_code=500, content={"error": "Internal Server Error."})
 
 app.include_router(admin_auth.router, prefix="/api/admin", tags=["Admin Auth"])
 app.include_router(ai_trade_integration.router, prefix="/api/ai-trade-integration")
@@ -66,4 +54,4 @@ async def startup_event():
 
 @app.get("/")
 def read_root():
-    return {"status": "ok", "security": "locked"}
+    return {"status": "ok", "message": "Server is awake and ready!"}
