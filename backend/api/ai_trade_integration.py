@@ -51,7 +51,7 @@ async def get_current_user(request: Request) -> str:
         
     except Exception as e:
         logger.error(f"❌ AUTH EXCEPTION: {str(e)}")
-        raise HTTPException(status_code=401, detail="Invalid authentication token")
+        raise HTTPException(status_code=401, detail=f"Auth failed: {str(e)}")
 
 async def verify_subscription_and_limits(user_id: str) -> tuple[bool, str]:
     if not database_service: return False, "Database unavailable"

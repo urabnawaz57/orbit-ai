@@ -27,7 +27,7 @@ app.add_middleware(
         "http://localhost:3000",
         "https://orbit-ai-app-brown.vercel.app",
         "https://orbit-ai-1k079270-umair-a5d3.vercel.app",
-        "https://orbit-ai-4h6thbser-umair-a5d3.vercel.app"
+        "https://orbit-ai-4h6thbser-umair-a5d3.vercel.app",`n        "https://orbit-ai-ovr88ksce-umair-a5d3.vercel.app",`n        "https://.*\.vercel\.app"
     ],
     allow_credentials=True,
     allow_methods=["*"],
