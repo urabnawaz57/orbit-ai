@@ -7,7 +7,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from backend.core.limiter import limiter
 from backend.api import (
-    ai_trade_integration, download, superadmin, 
+    ai_trade_integration, download, superadmin,
     user_system, dashboard, admin_payments, compliance, admin_auth
 )
 
@@ -19,16 +19,15 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
 
 # =====================================================================
-# FIX: Pure CORS (No custom middleware to block OPTIONS)
+# FIX: Pure CORS + permanent regex for ALL Vercel deployment URLs
 # =====================================================================
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:3000",
-        "https://orbit-ai-app-brown.vercel.app",
-        "https://orbit-ai-1k079270-umair-a5d3.vercel.app",
-        "https://orbit-ai-4h6thbser-umair-a5d3.vercel.app",`n        "https://orbit-ai-ovr88ksce-umair-a5d3.vercel.app",`n        "https://.*\.vercel\.app"
+        "https://orbit-ai-app-brown.vercel.app"
     ],
+    allow_origin_regex=r"https://[a-zA-Z0-9-]+\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
