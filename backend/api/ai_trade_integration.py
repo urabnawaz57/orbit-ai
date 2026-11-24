@@ -30,7 +30,7 @@ async def get_current_user(request: Request) -> str:
         logger.error(f"❌ AUTH ERROR: Header format is wrong.")
         raise HTTPException(status_code=401, detail="Invalid token format")
 
-    token = auth_header.split(" ")[1]
+    token = auth_header.replace("Bearer", "").strip()
     logger.info(f"🔑 Token received: {token[:15]}...")
 
     supabase_url = os.getenv("SUPABASE_URL")
