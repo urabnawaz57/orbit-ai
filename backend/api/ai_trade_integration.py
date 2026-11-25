@@ -33,8 +33,8 @@ async def get_current_user(request: Request) -> str:
     token = auth_header.replace("Bearer", "").strip()
     logger.info(f"🔑 Token received: {token[:15]}...")
 
-    supabase_url = os.getenv("SUPABASE_URL")
-    supabase_anon_key = os.getenv("SUPABASE_ANON_KEY")
+    supabase_url = (os.getenv("SUPABASE_URL") or "").strip()
+    supabase_anon_key = (os.getenv("SUPABASE_ANON_KEY") or "").strip()
 
     if not supabase_url or not supabase_anon_key:
         raise HTTPException(status_code=500, detail="Server config error")
