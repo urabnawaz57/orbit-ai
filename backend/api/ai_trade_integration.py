@@ -103,7 +103,8 @@ async def analyze_documents_stream(
     bill_of_lading: UploadFile = File(...),
     destination_country: str = Form("US")
 ):
-    international_data_loader.load_data_to_memory()
+    if hasattr(international_data_loader, "load_data_to_memory"):
+        international_data_loader.load_data_to_memory()
     background_tasks.add_task(enterprise_data_guardian.check_and_sync_data)
 
     is_allowed, error_msg = await verify_subscription_and_limits(user_id)
@@ -161,3 +162,4 @@ async def analyze_documents_stream(
 
     headers = {"X-Accel-Buffering": "no", "Cache-Control": "no-cache"}
     return StreamingResponse(event_generator(), media_type="text/event-stream", headers=headers)
+
