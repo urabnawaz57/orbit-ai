@@ -11,13 +11,12 @@ slowapi
 python-dotenv
 fpdf2==2.7.9
 pdfplumber
-pytesseract==0.3.10
-Pillow==10.3.0
+pytesseract
+Pillow==10.4.0
 easyocr
-opencv-python-headless==4.9.0.80
-pymupdf==1.24.3
+opencv-python-headless==4.10.0.84
 numpy==1.26.4
-python-dateutil==2.9.0.post0
+python-dateutil
 qrcode==7.4.2
 groq==0.9.0
 google-generativeai==0.7.2
@@ -27,5 +26,3 @@ rapidfuzz
 filelock
 httpx==0.27.2
 pdf2image
-
-
