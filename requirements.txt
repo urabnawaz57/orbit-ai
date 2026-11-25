@@ -12,10 +12,10 @@ python-dotenv
 fpdf2==2.7.9
 pdfplumber
 pytesseract
-Pillow==10.4.0
+Pillow<11
 easyocr
-opencv-python-headless==4.10.0.84
-numpy==1.26.4
+opencv-python-headless<4.11
+numpy<2
 python-dateutil
 qrcode==7.4.2
 groq==0.9.0
