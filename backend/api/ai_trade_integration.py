@@ -105,9 +105,7 @@ async def analyze_documents_stream(
 ):
     if hasattr(international_data_loader, "load_data_to_memory"):
         international_data_loader.load_data_to_memory()
-    _sync_fn = getattr(enterprise_data_guardian, "check_and_sync_data", None) or getattr(enterprise_data_guardian, "check_and_update_data", None)
-    if _sync_fn:
-        background_tasks.add_task(_sync_fn)
+    # Data guardian intentionally disabled by owner (cross-match only mode)
 
     is_allowed, error_msg = await verify_subscription_and_limits(user_id)
     if not is_allowed:
@@ -166,6 +164,7 @@ async def analyze_documents_stream(
 
     headers = {"X-Accel-Buffering": "no", "Cache-Control": "no-cache"}
     return StreamingResponse(event_generator(), media_type="text/event-stream", headers=headers)
+
 
 
 
