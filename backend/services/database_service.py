@@ -3,11 +3,12 @@ import hashlib
 import logging
 import json
 from typing import Optional, Dict, Any
+import re
 from supabase import create_client, Client
 
 logger = logging.getLogger(__name__)
-SUPABASE_URL = os.getenv("SUPABASE_URL", "")
-SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "")
+SUPABASE_URL = (os.getenv("SUPABASE_URL", "") or "").strip()
+SUPABASE_SERVICE_KEY = re.sub(r"[^A-Za-z0-9._\-]", "", os.getenv("SUPABASE_SERVICE_ROLE_KEY", "") or "") or re.sub(r"[^A-Za-z0-9._\-]", "", os.getenv("SUPABASE_SERVICE_KEY", "") or "")
 
 _supabase_client: Optional[Client] = None
 
@@ -125,3 +126,4 @@ def get_verification_record(analysis_id: str) -> Optional[Dict[str, Any]]:
     except Exception as e:
         logger.error(f"Failed to fetch record: {e}")
         return None
+
