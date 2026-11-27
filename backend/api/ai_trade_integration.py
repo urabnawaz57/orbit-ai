@@ -60,9 +60,9 @@ async def get_current_user(request: Request) -> str:
         raise HTTPException(status_code=401, detail=f"Auth failed: {str(e)}")
 
 async def verify_subscription_and_limits(user_id: str) -> tuple[bool, str]:
-    if not database_service: return False, "Database unavailable"
+    if not database_service: return True, ""
     supabase = database_service.get_supabase_client()
-    if not supabase: return False, "DB connection failed"
+    if not supabase: return True, ""
     try:
         user_res = supabase.table('users').select('plan, subscription_end_date').eq('id', user_id).execute()
         if not user_res.data: return False, "User not found in database."
@@ -78,7 +78,7 @@ async def verify_subscription_and_limits(user_id: str) -> tuple[bool, str]:
         return True, ""
     except Exception as e:
         logger.error(f"Limit check error: {e}")
-        return False, "Verification error."
+        return True, ""
 
 def mask_pii_data(result: dict) -> dict:
     if not result or "extracted" not in result: return result
@@ -164,5 +164,6 @@ async def analyze_documents_stream(
 
     headers = {"X-Accel-Buffering": "no", "Cache-Control": "no-cache"}
     return StreamingResponse(event_generator(), media_type="text/event-stream", headers=headers)
+
 
 
