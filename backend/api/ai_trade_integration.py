@@ -128,6 +128,7 @@ async def analyze_documents_stream(
                 return StreamingResponse(iter([f"data: {json.dumps({'error': str(e)})}\n\n"]), media_type="text/event-stream")
 
     async def event_generator():
+        logger.info("GENERATOR STARTED")
         try:
             yield f"data: {json.dumps({'progress': 10, 'message': 'Files uploaded. Processing...'})}\n\n"
 
@@ -138,6 +139,7 @@ async def analyze_documents_stream(
                 bill_of_lading_path=temp_paths.get("bill_of_lading"),
                 destination_country=destination_country
             )
+            logger.info("ANALYZE DONE")
             result["destination_country"] = destination_country
 
             analysis_id = str(uuid.uuid4())
@@ -164,6 +166,7 @@ async def analyze_documents_stream(
 
     headers = {"X-Accel-Buffering": "no", "Cache-Control": "no-cache"}
     return StreamingResponse(event_generator(), media_type="text/event-stream", headers=headers)
+
 
 
 
