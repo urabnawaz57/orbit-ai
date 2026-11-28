@@ -1,4 +1,4 @@
-# File: backend/services/combined_analysis_service.py
+﻿# File: backend/services/combined_analysis_service.py
 # Purpose: Master Orchestrator for Orbit AI
 # Version: 1.0.0 (Enterprise Grade)
 # Golden Laws: Zero-Crash | Auto-Purge | Data Validation | No AI Math
@@ -422,3 +422,4 @@ def analyze_documents(
         },
         "risk_score": risk_score,
     }
+
