@@ -1,6 +1,6 @@
-# File: backend/services/cross_matcher.py
+﻿# File: backend/services/cross_matcher.py
 # Purpose: Zero-Tolerance Fail-Safe Cross Matcher (Anchor Verified)
-# Version: 10.0.0 (Enterprise Grade — 6 Flaws Patched)
+# Version: 10.0.0 (Enterprise Grade â€” 6 Flaws Patched)
 # Author: Senior Enterprise Python Developer
 
 import logging
@@ -44,6 +44,7 @@ class OrbitCrossMatcher:
         self.passed = 0
         self.warnings = 0
         self.failures = 0
+        self.disabled_rule_ids = set()
 
     # ---------------- SAFE ACCESSORS ----------------
     def _get_val(self, doc: Dict, key: str) -> str:
@@ -610,7 +611,7 @@ if __name__ == "__main__":
     }
 
     print("\n" + "=" * 62)
-    print("  ORBIT AI  —  CROSS MATCHER SELF-TEST (v10.0.0)")
+    print("  ORBIT AI  â€”  CROSS MATCHER SELF-TEST (v10.0.0)")
     print("=" * 62)
     print("  Expected Errors:")
     print("    1) DATE_HIERARCHY  -> B/L (2026-10-15) < Invoice (2026-10-25)")

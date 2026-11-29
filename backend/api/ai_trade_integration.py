@@ -1,7 +1,7 @@
 ﻿from fastapi import APIRouter, UploadFile, File, Form, BackgroundTasks, HTTPException, Request, Depends
 from fastapi.responses import StreamingResponse
 from fastapi.concurrency import run_in_threadpool
-import shutil, os, tempfile, json, uuid, hashlib, logging, re
+import shutil, os, tempfile, json, uuid, hashlib, logging, re, base64
 from datetime import datetime
 from supabase import create_client
 from backend.services import combined_analysis_service, report_generator_v2
@@ -143,7 +143,7 @@ async def analyze_documents_stream(
                     analysis_id=analysis_id, user_id=user_id, result=result,
                     pdf_bytes=pdf_bytes, sha256_hash=sha256_hash, risk_score=result.get("risk_score", 0.0)
                 )
-            yield f"data: {json.dumps({'progress': 100, 'status': 'done', 'result': result, 'analysis_id': analysis_id})}\n\n"
+            yield f"data: {json.dumps({'progress': 100, 'status': 'done', 'result': result, 'analysis_id': analysis_id, 'FINAL_PDF_BASE64': base64.b64encode(pdf_bytes).decode()})}\n\n"
         except Exception as e:
             logger.error(f"Pipeline Error: {e}")
             yield f"data: {json.dumps({'error': str(e)})}\n\n"

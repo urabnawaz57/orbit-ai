@@ -22,3 +22,4 @@ filelockbcrypt==4.0.1
 passlib[bcrypt]
 pydantic-settings
 filelock
+pymupdf
