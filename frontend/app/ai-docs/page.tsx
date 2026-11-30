@@ -1,14 +1,17 @@
 ﻿"use client";
 
-import React, { useState, useEffect, ChangeEvent } from "react";
+import React, { useState, useEffect, useRef, ChangeEvent, DragEvent } from "react";
 import { UploadCloud, FileText, X, CheckCircle2, AlertCircle, Loader2, FileBox, Package } from "lucide-react";
 import { createBrowserClient } from "@supabase/ssr";
 import CombinedAnalysisPanel from "@/components/CombinedAnalysisPanel";
 
+type FileType = "invoice" | "pl" | "bl";
+type Status = "idle" | "uploading" | "success" | "error";
+
 export default function AIDocsPage() {
   const [files, setFiles] = useState<any>({ invoice: null, pl: null, bl: null });
   const [country, setCountry] = useState<string>("GCC");
-  const [status, setStatus] = useState<"idle" | "uploading" | "success" | "error">("idle");
+  const [status, setStatus] = useState<Status>("idle");
   const [progress, setProgress] = useState<number>(0);
   const [errorMessage, setErrorMessage] = useState<string>("");
   const [resultData, setResultData] = useState<any>(null);
@@ -19,7 +22,7 @@ export default function AIDocsPage() {
     fetch(backendUrl, { method: "HEAD" }).catch(() => console.log("Pinging backend..."));
   }, []);
 
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>, type: string) => {
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>, type: FileType) => {
     if (e.target.files && e.target.files[0]) {
       setFiles((prev: any) => ({ ...prev, [type]: e.target.files![0] }));
       setErrorMessage("");
@@ -33,7 +36,9 @@ export default function AIDocsPage() {
 
     const supabase = createBrowserClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!);
     const { data: { session } } = await supabase.auth.getSession();
-    if (!session) { setErrorMessage("Please login first."); setStatus("error"); return; }
+    
+    // ---> YAHAN CHANGE KIYA GAYA HAI (Frontend block removed) <---
+    const token = session?.access_token;
 
     const formData = new FormData();
     formData.append("invoice", files.invoice);
@@ -43,13 +48,19 @@ export default function AIDocsPage() {
 
     try {
       const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+      
+      const headers: any = {};
+      if (token) {
+        headers["Authorization"] = `Bearer ${token}`;
+      }
+
       const res = await fetch(`${backendUrl}/api/ai-trade-integration/pipeline/stream`, {
         method: "POST",
-        headers: { "Authorization": `Bearer ${session.access_token}` },
+        headers: headers,
         body: formData,
       });
 
-      if (!res.ok) throw new Error(`Server Error: ${res.status}`);
+      if (!res.ok) throw new Error(`Server Error: ${res.status} - ${res.statusText}`);
 
       const reader = res.body?.getReader();
       const decoder = new TextDecoder();
@@ -82,7 +93,7 @@ export default function AIDocsPage() {
       }
       throw new Error("Stream ended without result.");
     } catch (err: any) {
-      setErrorMessage(err.message || "Failed to connect.");
+      setErrorMessage(err.message || "Failed to connect to server.");
       setStatus("error");
     }
   };
@@ -130,7 +141,7 @@ export default function AIDocsPage() {
                 { type: "bl", title: "Bill of Lading", icon: FileBox }
               ].map(({ type, title, icon: Icon }) => (
                 <div key={type} className={`relative flex flex-col items-center justify-center p-8 rounded-xl border-2 border-dashed transition-all duration-200 ${files[type] ? "border-emerald-300 bg-emerald-50/30" : "border-slate-300 bg-white hover:bg-slate-50"}`}>
-                  <input type="file" onChange={(e) => handleFileChange(e, type)} className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" disabled={status === "uploading"} />
+                  <input type="file" onChange={(e) => handleFileChange(e, type as FileType)} className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" disabled={status === "uploading"} />
                   {!files[type] ? (
                     <>
                       <div className="p-4 rounded-full mb-4 bg-slate-100 text-slate-500"><Icon size={32} /></div>
