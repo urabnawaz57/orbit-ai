@@ -1,0 +1,8 @@
+case_01_gross_weight: B/L gross 1,325.00 vs 1,225.00
+case_02_net_weight: PL net 1,050.00 vs 1,150.00
+case_03_cbm: B/L 22.40 CBM vs PL 18.60
+case_04_seal: B/L CN2205199 vs PL CN2205183
+case_05_cartons: invoice+B/L 260 vs PL 240
+case_06_invoice_ref: PL INV-2026-0419 + B/L header INV-2026-0417
+case_07_container_vessel: B/L MSCU7382915 + voyage 026W
+case_08_all_wrong: gross, net, CBM, seal, cartons, invoice ref, container, PO, vessel, port, HS, marks, line-2 math, total, dates

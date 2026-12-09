@@ -10,6 +10,7 @@ import OrbitSpinner from "@/components/OrbitSpinner";
 export default function LoginPage() {
   const router = useRouter();
   const [supabase, setSupabase] = useState<any>(null);
+  const [agree, setAgree] = useState(false);
   const [isLogin, setIsLogin] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -94,7 +95,7 @@ export default function LoginPage() {
 
         <div className="relative z-10 flex items-center gap-2">
           <ShieldCheck className="text-sky-500 w-10 h-10" />
-          <span className="text-2xl font-extrabold text-white">Orbit AI</span>
+          <span className="text-2xl font-extrabold text-white">FalcTrust</span>
         </div>
 
         <div className="relative z-10 max-w-lg">
@@ -105,7 +106,7 @@ export default function LoginPage() {
             Streamline your UCP 600 document checks, sanctions screening, and cross-matching with strict AI rules.
           </p>
         </div>
-        <div className="relative z-10 text-slate-600 text-sm">© {new Date().getFullYear()} Orbit AI. All rights reserved.</div>
+        <div className="relative z-10 text-slate-600 text-sm">© {new Date().getFullYear()} FalcTrust. All rights reserved.</div>
       </div>
 
       {/* Right Side - Form (Light) */}
@@ -174,6 +175,10 @@ export default function LoginPage() {
                 </div>
               </div>
 
+              <label className="flex items-start gap-2 text-xs text-slate-600 mb-3">
+                <input type="checkbox" required checked={agree} onChange={(e) => setAgree(e.target.checked)} className="mt-0.5 w-4 h-4 accent-sky-600" />
+                <span>I agree to the <a href="/terms" target="_blank" className="text-sky-600 font-semibold underline">Terms of Service</a>, <a href="/privacy" target="_blank" className="text-sky-600 font-semibold underline">Privacy Policy</a> and <a href="/disclaimer" target="_blank" className="text-sky-600 font-semibold underline">Disclaimer</a>. My documents are processed automatically and deleted immediately after analysis.</span>
+              </label>
               <button type="submit" disabled={isLoading} className="w-full flex items-center justify-center gap-2 py-3 bg-sky-600 hover:bg-sky-700 text-white font-bold rounded-xl transition-colors shadow-sm disabled:opacity-70 mt-2">
                 {isLoading ? (
                   <OrbitSpinner size="sm" color="white" />

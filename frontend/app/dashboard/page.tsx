@@ -48,10 +48,12 @@ export default function DashboardPage() {
         // Fetching from backend
         const res = await fetch(`${backendUrl}/api/dashboard-stats`, {
            method: "GET",
-           headers: {
-               "Content-Type": "application/json",
-               "X-User-ID": "00000000-0000-0000-0000-000000000000" 
-           }
+           headers: await (async () => {
+            const { createBrowserClient } = await import("@supabase/ssr");
+            const sb = createBrowserClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!);
+            const { data: { session } } = await sb.auth.getSession();
+            return { "Content-Type": "application/json", ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}) };
+        })()
         });
 
         if (!res.ok) {
@@ -66,12 +68,13 @@ export default function DashboardPage() {
           { name: "Mon", scans: 0 }, { name: "Tue", scans: 0 }, { name: "Wed", scans: 0 },
           { name: "Thu", scans: 0 }, { name: "Fri", scans: 0 }, { name: "Sat", scans: 0 }, { name: "Sun", scans: 0 },
         ]);
-        setPieData(data.pieData || [
+        setPieData((data.pieData || []).map((p: any) => ({ ...p, color: p.color || (p.name === "Passed" ? "#10b981" : p.name === "Warnings" ? "#f59e0b" : "#ef4444") })) || [
           { name: "Passed", value: 0, color: "#10b981" },
           { name: "Warnings", value: 0, color: "#f59e0b" },
           { name: "Failures", value: 0, color: "#ef4444" },
         ]);
         setRecentActivity(data.recentActivity || []);
+     setPieData((prev) => prev.map((p) => ({ ...p, color: p.color || (p.name === "Passed" ? "#10b981" : p.name === "Warnings" ? "#f59e0b" : "#ef4444") })));
 
       } catch (error: any) {
         console.error("Dashboard Error:", error);
@@ -91,7 +94,9 @@ export default function DashboardPage() {
   }, []);
 
   const getStatusBadge = (status: string) => {
-    switch (status) {
+    switch ((status || "").toUpperCase()) {
+      case "PASSED": return "bg-emerald-50 text-emerald-700 border-emerald-200";
+      case "FAILED": return "bg-rose-50 text-rose-700 border-rose-200";
       case "PASS": return "bg-emerald-50 text-emerald-700 border-emerald-200";
       case "FAIL": return "bg-rose-50 text-rose-700 border-rose-200";
       case "REVIEW": return "bg-amber-50 text-amber-700 border-amber-200";
@@ -231,11 +236,15 @@ export default function DashboardPage() {
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm whitespace-nowrap">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
-              <tr><th className="px-6 py-4 font-semibold">Date</th><th className="px-6 py-4 font-semibold">Invoice No</th><th className="px-6 py-4 font-semibold">Buyer</th><th className="px-6 py-4 font-semibold">Status</th><th className="px-6 py-4 font-semibold text-right">Risk Score</th></tr>
+              <tr><th className="px-6 py-4 font-semibold">Date</th><th className="px-6 py-4 font-semibold">Invoice No</th><th className="px-6 py-4 font-semibold">Buyer</th><th className="px-6 py-4 font-semibold">Status</th><th className="px-6 py-4 font-semibold">Failed / Warnings</th>
+              <th className="px-6 py-4 font-semibold">Failed / Warnings</th>
+              <th className="px-6 py-4 font-semibold">Failed / Warnings</th>
+              <th className="px-6 py-4 font-semibold">Failed / Warnings</th>
+              <th className="px-6 py-4 font-semibold text-right">Risk Score</th></tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredActivity.length === 0 ? (
-                <tr><td colSpan={5} className="px-6 py-12 text-center text-slate-400">
+                <tr><td colSpan={6} className="px-6 py-12 text-center text-slate-400">
                   <div className="flex flex-col items-center justify-center">
                     <FileText className="w-10 h-10 mb-3 opacity-20" />
                     <p className="text-sm font-medium">No recent scans found.</p>
@@ -249,7 +258,11 @@ export default function DashboardPage() {
                     <td className="px-6 py-4 text-slate-800 font-semibold">{activity.invoiceNo}</td>
                     <td className="px-6 py-4 text-slate-600">{activity.buyer}</td>
                     <td className="px-6 py-4"><span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold border ${getStatusBadge(activity.status)}`}>{activity.status}</span></td>
-                    <td className="px-6 py-4 text-right"><span className={`font-mono font-bold ${activity.riskScore > 70 ? 'text-rose-600' : activity.riskScore > 30 ? 'text-amber-600' : 'text-emerald-600'}`}>{activity.riskScore}</span></td>
+                    <td className="px-6 py-4 max-w-md"><div className="flex flex-col gap-0.5">{(activity as any).issues?.length ? (activity as any).issues.slice(0, 2).map((iss: any, i: number) => (<span key={i} className={"text-[11px] font-bold truncate " + (iss.type === "CRITICAL_FAIL" ? "text-rose-600" : "text-amber-600")}>{iss.type === "CRITICAL_FAIL" ? "FAIL" : "WARN"}: {iss.field}</span>)) : <span className="text-slate-400 text-xs">Clean run</span>}{(activity as any).issues?.length > 2 && <span className="text-[10px] text-slate-400">+{(activity as any).issues.length - 2} more</span>}</div></td>
+                <td className="px-6 py-4 max-w-md"><div className="flex flex-col gap-0.5">{(activity as any).issues?.length ? (activity as any).issues.slice(0, 2).map((iss: any, i: number) => (<span key={i} className={"text-[11px] font-bold truncate " + (iss.type === "CRITICAL_FAIL" ? "text-rose-600" : "text-amber-600")}>{iss.type === "CRITICAL_FAIL" ? "FAIL" : "WARN"}: {iss.field}</span>)) : <span className="text-slate-400 text-xs">Clean run</span>}{(activity as any).issues?.length > 2 && <span className="text-[10px] text-slate-400">+{(activity as any).issues.length - 2} more</span>}</div></td>
+                <td className="px-6 py-4 max-w-md"><div className="flex flex-col gap-0.5">{(activity as any).issues?.length ? (activity as any).issues.slice(0, 2).map((iss: any, i: number) => (<span key={i} className={"text-[11px] font-bold truncate " + (iss.type === "CRITICAL_FAIL" ? "text-rose-600" : "text-amber-600")}>{iss.type === "CRITICAL_FAIL" ? "FAIL" : "WARN"}: {iss.field}</span>)) : <span className="text-slate-400 text-xs">Clean run</span>}{(activity as any).issues?.length > 2 && <span className="text-[10px] text-slate-400">+{(activity as any).issues.length - 2} more</span>}</div></td>
+                <td className="px-6 py-4 max-w-md"><div className="flex flex-col gap-0.5">{(activity as any).issues?.length ? (activity as any).issues.slice(0, 2).map((iss: any, i: number) => (<span key={i} className={"text-[11px] font-bold truncate " + (iss.type === "CRITICAL_FAIL" ? "text-rose-600" : "text-amber-600")}>{iss.type === "CRITICAL_FAIL" ? "FAIL" : "WARN"}: {iss.field}</span>)) : <span className="text-slate-400 text-xs">Clean run</span>}{(activity as any).issues?.length > 2 && <span className="text-[10px] text-slate-400">+{(activity as any).issues.length - 2} more</span>}</div></td>
+                <td className="px-6 py-4 text-right"><span className={`font-mono font-bold ${activity.riskScore > 70 ? 'text-rose-600' : activity.riskScore > 30 ? 'text-amber-600' : 'text-emerald-600'}`}>{activity.riskScore}</span></td>
                   </tr>
                 ))
               )}

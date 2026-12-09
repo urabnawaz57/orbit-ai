@@ -1,96 +1,75 @@
-﻿"use client";
-
-import React, { createContext, useContext, useState, useEffect, ReactNode } from "react";
+"use client";
+import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from "react";
 import { createBrowserClient } from "@supabase/ssr";
-
-export interface User {
-  name: string;
-  email: string;
-  role: string;
-  plan: string;
-  avatarUrl?: string;
-}
-
-interface UserContextType {
-  user: User;
-  updateUser: (data: Partial<User>) => void;
-}
-
-const defaultUser: User = {
-  name: "Guest User",
-  email: "guest@orbitai.com",
-  role: "Admin",
-  plan: "free",
-};
-
-const UserContext = createContext<UserContextType | undefined>(undefined);
-
+export interface User { id?: string; name: string; email: string; role: string; plan: string; company?: string; phone?: string; avatarUrl?: string; }
+interface Ctx { user: User; loading: boolean; updateUser: (d: Partial<User>) => void; saveProfile: (d: { name?: string; company?: string; phone?: string }) => Promise<void>; uploadAvatar: (f: File) => Promise<void>; refresh: () => Promise<void>; }
+const guest: User = { name: "Guest User", email: "", role: "User", plan: "free" };
+const sb = () => createBrowserClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!);
+const C = createContext<Ctx | undefined>(undefined);
 export function UserProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User>(defaultUser);
-  const [supabase, setSupabase] = useState<any>(null);
-
-  // Initialize Supabase and listen to Auth Changes
-  useEffect(() => {
-    if (process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
-      const client = createBrowserClient(
-        process.env.NEXT_PUBLIC_SUPABASE_URL,
-        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
-      );
-      setSupabase(client);
-
-      // 1. Get current session on load
-      client.auth.getSession().then(({ data: { session } }) => {
-        if (session?.user) {
-          syncUserFromSupabase(session.user);
-        }
-      });
-
-      // 2. Listen for real-time login/logout
-      const { data: authListener } = client.auth.onAuthStateChange((event, session) => {
-        if (session?.user) {
-          syncUserFromSupabase(session.user);
-        } else {
-          // If logged out, reset to guest
-          setUser(defaultUser); 
-        }
-      });
-
-      return () => {
-        authListener.subscription.unsubscribe();
+  const [user, setUser] = useState<User>(() => {
+    if (typeof window === "undefined") return guest;
+    try { const c = localStorage.getItem("orbit_user_data"); if (c) return { ...guest, ...JSON.parse(c) }; } catch {}
+    return guest;
+  });
+  const [loading, setLoading] = useState(true);
+  const hydrate = useCallback(async () => {
+    try {
+      const client = sb();
+      const { data: { session } } = await client.auth.getSession();
+      if (!session?.user) { setLoading(false); return; }
+      const uid = session.user.id; const email = session.user.email || "";
+      const meta: any = session.user.user_metadata || {};
+      const fallbackName = meta.full_name || meta.name || email.split("@")[0] || "User";
+      // core columns (hamesha mojood) - avatar alag se taake column na hone par bhi hydrate na toote
+      let row: any = null;
+      const core = await client.from("users").select("full_name,company_name,phone,plan,role").eq("id", uid).maybeSingle();
+      row = core.data;
+      if (!row && !core.error) {
+        const ins = await client.from("users").insert({ id: uid, email, full_name: fallbackName }).select("full_name,company_name,phone,plan,role").maybeSingle();
+        row = ins.data;
+      }
+      let avatar = meta.avatar_url || "";
+      try { const av = await client.from("users").select("avatar_url").eq("id", uid).maybeSingle(); if (av.data?.avatar_url) avatar = av.data.avatar_url; } catch {}
+      const next: User = {
+        id: uid, email,
+        name: row?.full_name || fallbackName,
+        role: row?.role || "User", plan: row?.plan || "free",
+        company: row?.company_name || "", phone: row?.phone || "", avatarUrl: avatar,
       };
-    }
+      setUser(next); localStorage.setItem("orbit_user_data", JSON.stringify(next));
+    } catch {}
+    setLoading(false);
   }, []);
-
-  const syncUserFromSupabase = (sbUser: any) => {
-    // Extract real data from Supabase auth
-    const name = sbUser.user_metadata?.full_name || sbUser.email?.split("@")[0] || "User";
-    const email = sbUser.email || "";
-    
-    setUser((prev) => ({
-      ...prev,
-      name: name,
-      email: email,
-      // In real app, you would fetch the user's plan from a `users` table in Supabase
-      plan: prev.plan, 
-    }));
-  };
-
-  const updateUser = (data: Partial<User>) => {
-    setUser((prev) => {
-      const updated = { ...prev, ...data };
-      return updated;
+  useEffect(() => { hydrate(); }, [hydrate]);
+  useEffect(() => {
+    const { data: sub } = sb().auth.onAuthStateChange((_e, s) => {
+      if (s) hydrate(); else { setUser(guest); localStorage.removeItem("orbit_user_data"); }
     });
+    return () => sub.subscription.unsubscribe();
+  }, [hydrate]);
+  const updateUser = (d: Partial<User>) => setUser(p => { const u = { ...p, ...d }; localStorage.setItem("orbit_user_data", JSON.stringify(u)); return u; });
+  const saveProfile = async (d: { name?: string; company?: string; phone?: string }) => {
+    const client = sb(); const { data: { session } } = await client.auth.getSession();
+    if (!session?.user) throw new Error("Login required to save profile.");
+    const payload: any = {};
+    if (d.name !== undefined) payload.full_name = d.name;
+    if (d.company !== undefined) payload.company_name = d.company;
+    if (d.phone !== undefined) payload.phone = d.phone;
+    const { error } = await client.from("users").update(payload).eq("id", session.user.id);
+    if (error) throw new Error(error.message);
+    if (d.name !== undefined) await client.auth.updateUser({ data: { full_name: d.name } });
+    setUser(p => { const u = { ...p, name: d.name ?? p.name, company: d.company ?? p.company, phone: d.phone ?? p.phone }; localStorage.setItem("orbit_user_data", JSON.stringify(u)); return u; });
   };
-
-  return (
-    <UserContext.Provider value={{ user, updateUser }}>
-      {children}
-    </UserContext.Provider>
-  );
+  const uploadAvatar = async (file: File) => {
+    if (file.size > 2 * 1024 * 1024) throw new Error("Image must be under 2MB.");
+    const dataUrl: string = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = rej; r.readAsDataURL(file); });
+    const client = sb(); const { data: { session } } = await client.auth.getSession();
+    if (!session?.user) throw new Error("Login required to upload avatar.");
+    const { error } = await client.from("users").update({ avatar_url: dataUrl }).eq("id", session.user.id);
+    if (error) throw new Error(error.message);
+    setUser(p => { const u = { ...p, avatarUrl: dataUrl }; localStorage.setItem("orbit_user_data", JSON.stringify(u)); return u; });
+  };
+  return <C.Provider value={{ user, loading, updateUser, saveProfile, uploadAvatar, refresh: hydrate }}>{children}</C.Provider>;
 }
-
-export function useUser() {
-  const context = useContext(UserContext);
-  if (!context) throw new Error("useUser must be used within UserProvider");
-  return context;
-}
+export function useUser() { const c = useContext(C); if (!c) throw new Error("useUser must be used within UserProvider"); return c; }

@@ -1,0 +1,38 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  body { font-family: 'Courier New', monospace; background: #f4f4f4; padding: 40px; color: #111; }
+  .doc-container { 
+    background: white; max-width: 800px; margin: auto; padding: 30px; 
+    border: 1px solid #ccc; box-shadow: 2px 2px 5px rgba(0,0,0,0.1);
+    transform: rotate(-0.3deg); /* Slight scan skew */
+    filter: contrast(1.05) brightness(0.98); /* Scan noise simulation */
+  }
+  table { border-collapse: collapse; width: 100%; margin-bottom: 15px; font-size: 11pt; }
+  td, th { border: 1px solid #333; padding: 6px 8px; vertical-align: top; }
+  h2 { text-align: center; text-transform: uppercase; font-size: 14pt; margin-bottom: 20px; }
+  .footer { margin-top: 30px; font-size: 9pt; text-align: right; }
+  .noise { position: absolute; opacity: 0.03; pointer-events: none; }
+</style>
+</head>
+<body>
+<div class="doc-container"><h2>COMMERCIAL INVOICE / PACKING LIST</h2>
+<table>
+<tr><td><b>Invoice No.:</b></td><td>INV-2026-0418</td><td><b>Date:</b></td><td>2026-11-20</td></tr>
+<tr><td><b>Seller/Shipper:</b></td><td colspan="3">BluePeak Manufacturing Co., Ltd.<br>No. 88 Industrial Ave, Suzhou, China</td></tr>
+<tr><td><b>Sold To:</b></td><td colspan="3">Pharmacia & Upjohn Co.<br>4500 Commerce Dr, Memphis, TN 38118</td></tr>
+<tr><td><b>Foreign Port of Export:</b></td><td>Shanghai, China</td><td><b>Port of Entry:</b></td><td>Los Angeles, USA</td></tr>
+<tr><td><b>HS Tariff Code:</b></td><td colspan="3">8482.10 / 4016.93 / 7616.99</td></tr> <!-- Correct HS -->
+<tr><td><b>Total Gross Weight:</b></td><td>1,225.00 KG</td><td><b>Total Net Weight:</b></td><td>1,150.00 KG</td></tr>
+<tr><td><b>Total Packages:</b></td><td>240 CARTONS</td><td><b>Total Value:</b></td><td>USD 19,955.00</td></tr>
+</table>
+<table>
+<tr><th>Item</th><th>Part No.</th><th>Qty</th><th>Unit Price</th><th>Extended</th></tr>
+<tr><td>1</td><td>BP-6205-2RS</td><td>2000 PCS</td><td>4.85</td><td>9,700.00</td></tr>
+<tr><td>2</td><td>BP-HSK-150</td><td>150 SETS</td><td>18.75</td><td>2,812.50</td></tr> <!-- Math Correct -->
+<tr><td>3</td><td>BP-AHS-1200</td><td>1200 PCS</td><td>6.20</td><td>7,440.00</td></tr>
+</table></div>
+</body>
+</html>

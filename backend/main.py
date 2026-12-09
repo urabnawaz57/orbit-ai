@@ -12,7 +12,7 @@ from backend.api import (
 )
 
 logger = logging.getLogger(__name__)
-app = FastAPI(title="Orbit AI", docs_url=None, redoc_url=None)
+app = FastAPI(title="FalcTrust", docs_url=None, redoc_url=None)
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -54,3 +54,15 @@ async def startup_event():
 @app.get("/")
 def read_root():
     return {"status": "ok", "message": "Server is awake and ready!"}
+
+from backend.api import rules as rules_api
+app.include_router(rules_api.router, prefix="/api/rules")
+
+from backend.api import usage as usage_api
+app.include_router(usage_api.router, prefix="/api/usage")
+
+from backend.api import master_admin
+app.include_router(master_admin.router, prefix="/api/master-admin")
+
+from backend.api import engagement
+app.include_router(engagement.router, prefix="/api/engagement")

@@ -11,7 +11,7 @@ export default function LandingPage() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <ShieldCheck className="text-sky-500 w-8 h-8" />
-            <span className="text-2xl font-extrabold tracking-tight">Orbit AI</span>
+            <span className="text-2xl font-extrabold tracking-tight">FalcTrust</span>
           </div>
           <div className="flex items-center gap-6">
             <Link href="/login" className="text-sm font-semibold text-slate-300 hover:text-white transition-colors">Log in</Link>

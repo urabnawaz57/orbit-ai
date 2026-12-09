@@ -1,16 +1,17 @@
 ﻿"use client";
 
 import React, { useState } from "react";
-import { CheckCircle, XCircle, AlertTriangle, Download, RefreshCw, ShieldCheck, Activity, FileText, Search, Loader2, Database, AlertCircle } from "lucide-react";
+import { CheckCircle, XCircle, AlertTriangle, Download, RefreshCw, ShieldCheck, Activity, FileText, Loader2, Database, AlertCircle } from "lucide-react";
 
 interface AnalysisResult {
   overall: string;
   risk_score: number;
-  compliance: Array<{ name: string; status: string; message: string }>;
+  compliance?: Array<{ name: string; status: string; message: string }>; // Made optional
   cross_match: {
     overall_status: string;
     executive_summary: { passed: number; warnings: number; failures: number };
     checks: Array<{ rule_id: string; status: string; message: string }>;
+    errors?: Array<{ type: string; field: string; message: string }>;
   };
   extracted?: Record<string, any>;
 }
@@ -20,10 +21,12 @@ interface Props {
   onReset: () => void;
 }
 
-type Tab = "compliance" | "cross_match" | "extracted";
+// Tab type updated (Removed compliance)
+type Tab = "cross_match" | "extracted";
 
 export default function CombinedAnalysisPanel({ result, onReset }: Props) {
-  const [activeTab, setActiveTab] = useState<Tab>("compliance");
+  // Default tab is now cross_match
+  const [activeTab, setActiveTab] = useState<Tab>("cross_match");
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
@@ -65,7 +68,7 @@ export default function CombinedAnalysisPanel({ result, onReset }: Props) {
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `Orbit_Compliance_Report_${new Date().getTime()}.pdf`;
+      a.download = `FalcTrust_Compliance_Report_${new Date().getTime()}.pdf`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -122,10 +125,8 @@ export default function CombinedAnalysisPanel({ result, onReset }: Props) {
           </div>
         )}
 
+        {/* TABS: Removed Compliance, Only Cross-Match & Extracted Data */}
         <div className="flex border-b border-slate-200 overflow-x-auto bg-slate-50">
-          <button onClick={() => setActiveTab("compliance")} className={`flex items-center gap-2 px-6 py-4 text-sm font-bold border-b-2 transition-colors whitespace-nowrap ${activeTab === "compliance" ? "border-sky-500 text-sky-600 bg-white" : "border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-100"}`}>
-            <ShieldCheck className="w-4 h-4" /> Compliance & Risk
-          </button>
           <button onClick={() => setActiveTab("cross_match")} className={`flex items-center gap-2 px-6 py-4 text-sm font-bold border-b-2 transition-colors whitespace-nowrap ${activeTab === "cross_match" ? "border-sky-500 text-sky-600 bg-white" : "border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-100"}`}>
             <Activity className="w-4 h-4" /> Cross-Match Matrix
           </button>
@@ -135,32 +136,6 @@ export default function CombinedAnalysisPanel({ result, onReset }: Props) {
         </div>
 
         <div className="p-6 bg-white min-h-[400px]">
-          {activeTab === "compliance" && (
-            <div className="space-y-4">
-              {result.compliance && result.compliance.length > 0 ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {result.compliance.map((check, idx) => (
-                    <div key={idx} className={`p-5 rounded-xl border ${getStatusColor(check.status)} flex items-start gap-4 transition-all hover:shadow-md`}>
-                      <div className="mt-0.5">{getStatusIcon(check.status)}</div>
-                      <div>
-                        <div className="flex items-center gap-2 mb-1">
-                          <h3 className="font-bold text-slate-800">{check.name}</h3>
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/50 border border-current opacity-80 uppercase tracking-wider">{check.status}</span>
-                        </div>
-                        <p className="text-sm text-slate-600 leading-relaxed">{check.message}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="flex flex-col items-center justify-center py-16 text-slate-400">
-                  <Search className="w-12 h-12 mb-3 opacity-20" />
-                  <p className="text-sm font-medium">No compliance checks found in the response.</p>
-                </div>
-              )}
-            </div>
-          )}
-
           {activeTab === "cross_match" && (
             <div className="space-y-6">
               <div className="grid grid-cols-3 gap-4">
@@ -182,7 +157,7 @@ export default function CombinedAnalysisPanel({ result, onReset }: Props) {
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-sm">
                       <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                        <tr><th className="px-6 py-4 font-bold">Rule ID</th><th className="px-6 py-4 font-bold">Status</th><th className="px-6 py-4 font-bold">Message</th></tr>
+                        <tr><th className="px-6 py-4 font-bold w-1/4">Rule ID</th><th className="px-6 py-4 font-bold w-1/4">Status</th><th className="px-6 py-4 font-bold">Message</th></tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 bg-white">
                         {result.cross_match.checks.map((check, idx) => (
@@ -212,14 +187,25 @@ export default function CombinedAnalysisPanel({ result, onReset }: Props) {
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-sm">
                       <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                        <tr><th className="px-6 py-4 font-bold w-1/3">Field Name</th><th className="px-6 py-4 font-bold">Extracted Value</th></tr>
+                        <tr><th className="px-6 py-4 font-bold w-1/3">Document / Field</th><th className="px-6 py-4 font-bold">Extracted Value</th></tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 bg-white">
-                        {Object.entries(result.extracted).map(([key, value], idx) => (
-                          <tr key={idx} className="hover:bg-slate-50/50 transition-colors">
-                            <td className="px-6 py-3 font-medium text-slate-700 capitalize">{key.replace(/_/g, " ")}</td>
-                            <td className="px-6 py-3 text-slate-600 break-words max-w-md">{renderExtractedValue(value)}</td>
-                          </tr>
+                        {Object.entries(result.extracted).map(([docName, docData]) => (
+                          <React.Fragment key={docName}>
+                            <tr className="bg-slate-100/50">
+                              <td colSpan={2} className="px-6 py-2 font-bold text-slate-800 uppercase tracking-wider text-xs border-y border-slate-200">
+                                {docName.replace(/_/g, " ")}
+                              </td>
+                            </tr>
+                            {Object.entries(docData).map(([key, value]: [string, any], idx) => (
+                              <tr key={idx} className="hover:bg-slate-50/50 transition-colors">
+                                <td className="px-6 py-3 font-medium text-slate-700 capitalize pl-10">{key.replace(/_/g, " ")}</td>
+                                <td className="px-6 py-3 text-slate-600 break-words max-w-md">
+                                  {typeof value === "object" && value !== null ? renderExtractedValue(value.value) : renderExtractedValue(value)}
+                                </td>
+                              </tr>
+                            ))}
+                          </React.Fragment>
                         ))}
                       </tbody>
                     </table>

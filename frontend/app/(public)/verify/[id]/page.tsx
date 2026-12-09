@@ -19,7 +19,7 @@ export default function VerifyPage({ params }: { params: { id: string } }) {
 
   useEffect(() => {
     let cancelled = false;
-    document.title = 'Verifying... | Orbit AI';
+    document.title = 'Verifying... | FalcTrust';
 
     const run = async () => {
       try {
@@ -31,16 +31,16 @@ export default function VerifyPage({ params }: { params: { id: string } }) {
           if (cancelled) return;
           setData(json);
           setState('authentic');
-          document.title = 'Authentic ✅ | Orbit AI';
+          document.title = 'Authentic ✅ | FalcTrust';
         } else {
           if (cancelled) return;
           setState('invalid');
-          document.title = 'Tampered ❌ | Orbit AI';
+          document.title = 'Tampered ❌ | FalcTrust';
         }
       } catch {
         if (cancelled) return;
         setState('invalid');
-        document.title = 'Tampered ❌ | Orbit AI';
+        document.title = 'Tampered ❌ | FalcTrust';
       }
     };
 
@@ -70,7 +70,7 @@ export default function VerifyPage({ params }: { params: { id: string } }) {
             <div className="w-8 h-8 shrink-0 rounded-full bg-gradient-to-br from-emerald-400 to-blue-500 flex items-center justify-center text-slate-950 font-bold text-sm">
               O
             </div>
-            <span className="font-bold tracking-tight text-lg">Orbit AI</span>
+            <span className="font-bold tracking-tight text-lg">FalcTrust</span>
             <span className="text-xs text-slate-500 hidden sm:inline truncate">
               | Verification Portal
             </span>
@@ -198,7 +198,7 @@ export default function VerifyPage({ params }: { params: { id: string } }) {
                     Strict Warning
                   </h2>
                   <p className="text-sm text-red-200/90 leading-relaxed print:text-red-900">
-                    This document could not be found in our secure database. It may be forged, tampered with, or not officially issued by Orbit AI. Do not proceed with this transaction without manual verification.
+                    This document could not be found in our secure database. It may be forged, tampered with, or not officially issued by FalcTrust. Do not proceed with this transaction without manual verification.
                   </p>
                 </div>
               </div>
@@ -231,7 +231,7 @@ export default function VerifyPage({ params }: { params: { id: string } }) {
             </svg>
             End-to-End Encrypted Verification
           </p>
-          <p className="text-xs text-slate-600">Protected by Orbit AI © 2026</p>
+          <p className="text-xs text-slate-600">Protected by FalcTrust © 2026</p>
         </div>
       </footer>
     </div>

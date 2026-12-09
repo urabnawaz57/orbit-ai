@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="60 40 380 470" width="500" height="600">
+  <defs>
+    <linearGradient id="ftShieldBorder" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="25%" stop-color="#E2E8F0"/><stop offset="50%" stop-color="#CBD5E1"/><stop offset="75%" stop-color="#94A3B8"/><stop offset="100%" stop-color="#64748B"/></linearGradient>
+    <linearGradient id="ftWingLight" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="30%" stop-color="#F1F5F9"/><stop offset="60%" stop-color="#CBD5E1"/><stop offset="100%" stop-color="#94A3B8"/></linearGradient>
+    <linearGradient id="ftWingMedium" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#F1F5F9"/><stop offset="40%" stop-color="#CBD5E1"/><stop offset="70%" stop-color="#94A3B8"/><stop offset="100%" stop-color="#64748B"/></linearGradient>
+    <linearGradient id="ftWingDark" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#CBD5E1"/><stop offset="50%" stop-color="#94A3B8"/><stop offset="100%" stop-color="#475569"/></linearGradient>
+    <linearGradient id="ftHead" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="50%" stop-color="#E2E8F0"/><stop offset="100%" stop-color="#94A3B8"/></linearGradient>
+    <linearGradient id="ftInner" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0%" stop-color="#0F1D35"/><stop offset="100%" stop-color="#09152B"/></linearGradient>
+    <linearGradient id="ftTop" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="50%" stop-color="#CBD5E1"/><stop offset="100%" stop-color="#64748B"/></linearGradient>
+    <linearGradient id="ftBottom" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0%" stop-color="#E2E8F0"/><stop offset="100%" stop-color="#64748B"/></linearGradient>
+  </defs>
+  <path d="M 250 55 L 420 110 L 420 280 Q 420 420 250 490 Q 80 420 80 280 L 80 110 Z" fill="url(#ftShieldBorder)"/>
+  <path d="M 250 72 L 403 122 L 403 278 Q 403 408 250 472 Q 97 408 97 278 L 97 122 Z" fill="url(#ftInner)"/>
+  <path d="M 250 72 L 403 122 L 403 278 Q 403 408 250 472 Q 97 408 97 278 L 97 122 Z" fill="none" stroke="#475569" stroke-width="1.5" opacity="0.5"/>
+  <path d="M 155 105 L 250 78 L 345 105 L 335 118 L 250 94 L 165 118 Z" fill="url(#ftTop)"/>
+  <path d="M 235 155 L 250 130 L 265 155 L 258 165 L 250 158 L 242 165 Z" fill="url(#ftHead)"/>
+  <path d="M 245 148 L 250 135 L 255 148 L 252 155 L 250 152 L 248 155 Z" fill="#FFFFFF" opacity="0.8"/>
+  <path d="M 230 175 L 100 130 L 115 145 L 220 190 L 210 200 L 110 160 L 120 172 L 215 210 Z" fill="url(#ftWingLight)"/>
+  <path d="M 225 195 L 110 165 L 122 180 L 215 215 L 205 225 L 115 190 L 125 202 L 210 235 Z" fill="url(#ftWingMedium)"/>
+  <path d="M 220 215 L 120 195 L 130 210 L 210 240 L 200 250 L 125 220 L 132 232 L 205 260 Z" fill="url(#ftWingDark)"/>
+  <path d="M 270 175 L 400 130 L 385 145 L 280 190 L 290 200 L 390 160 L 380 172 L 285 210 Z" fill="url(#ftWingLight)"/>
+  <path d="M 275 195 L 390 165 L 378 180 L 285 215 L 295 225 L 385 190 L 375 202 L 290 235 Z" fill="url(#ftWingMedium)"/>
+  <path d="M 280 215 L 380 195 L 370 210 L 290 240 L 300 250 L 375 220 L 368 232 L 295 260 Z" fill="url(#ftWingDark)"/>
+  <path d="M 130 230 L 245 370 L 255 360 L 145 220 Z" fill="url(#ftWingLight)"/>
+  <path d="M 140 240 L 248 375 L 252 368 L 148 232 Z" fill="url(#ftWingMedium)" opacity="0.6"/>
+  <path d="M 370 230 L 255 370 L 245 360 L 355 220 Z" fill="url(#ftWingLight)"/>
+  <path d="M 360 240 L 252 375 L 248 368 L 352 232 Z" fill="url(#ftWingMedium)" opacity="0.6"/>
+  <path d="M 240 355 L 250 380 L 260 355 L 255 365 L 250 372 L 245 365 Z" fill="#FFFFFF" opacity="0.9"/>
+  <path d="M 210 390 L 240 440 L 248 435 L 220 385 Z" fill="url(#ftWingMedium)"/>
+  <path d="M 215 395 L 242 442 L 246 438 L 222 390 Z" fill="url(#ftWingDark)" opacity="0.7"/>
+  <path d="M 290 390 L 260 440 L 252 435 L 280 385 Z" fill="url(#ftWingMedium)"/>
+  <path d="M 285 395 L 258 442 L 254 438 L 278 390 Z" fill="url(#ftWingDark)" opacity="0.7"/>
+  <path d="M 240 400 L 250 420 L 260 400 L 255 410 L 250 415 L 245 410 Z" fill="url(#ftHead)"/>
+  <path d="M 200 450 L 250 470 L 300 450 L 290 455 L 250 465 L 210 455 Z" fill="url(#ftBottom)" opacity="0.8"/>
+</svg>
