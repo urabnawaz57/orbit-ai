@@ -1,27 +1,19 @@
 ﻿"use client";
-
 import React, { useState, useEffect } from "react";
-import { FileText, ShieldAlert, Clock, Activity, Search, AlertTriangle } from "lucide-react";
+import { FileText, ShieldAlert, Clock, Activity, Search, AlertTriangle, Lock, Copy, Check, Filter } from "lucide-react";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from "recharts";
 import Link from "next/link";
 
-interface DashboardStats {
-  totalScans: number;
-  blockedRisks: number;
-  savedHours: number;
-  avgConfidence: number;
-}
-
+interface DashboardStats { totalScans: number; blockedRisks: number; savedHours: number; avgConfidence: number; }
 interface ChartDataPoint { name: string; scans: number; }
 interface PieDataPoint { name: string; value: number; color: string; }
-interface ActivityRecord { 
-  id: string; 
-  date: string; 
-  invoiceNo: string; 
-  buyer: string; 
-  status: "PASS" | "FAIL" | "REVIEW"; 
-  riskScore: number; 
-}
+interface ActivityRecord { id: string; date: string; invoiceNo: string; buyer: string; status: "PASS" | "FAIL" | "REVIEW"; riskScore: number; }
+type StatusFilter = "ALL" | "PASSED" | "REVIEW" | "FAILED";
+
+const normStatus = (s: string) => { const u = (s || "").toUpperCase(); if (u === "PASS" || u === "PASSED") return "PASSED"; if (u === "FAIL" || u === "FAILED") return "FAILED"; if (u === "REVIEW" || u === "WARN" || u === "WARNING" || u === "WARNINGS") return "REVIEW"; return u; };
+const refLabel = (v: string) => { const t = (v || "").trim(); if (!t) return "—"; return /^[0-9a-f]{8}$/i.test(t) ? `REF-${t.toUpperCase()}` : t; };
+const buyerLabel = (b: string) => { const t = (b || "").trim(); return !t || t === "[BUYER_NAME]" ? "Masked buyer" : t; };
+const riskClass = (n: number) => n > 70 ? "text-rose-600" : n > 30 ? "text-amber-600" : "text-emerald-600";
 
 export default function DashboardPage() {
   const [stats, setStats] = useState<DashboardStats>({ totalScans: 0, blockedRisks: 0, savedHours: 0, avgConfidence: 0 });
@@ -35,34 +27,26 @@ export default function DashboardPage() {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // FETCH REAL DATA FROM BACKEND
   useEffect(() => {
     const fetchDashboardData = async () => {
-      setIsLoading(true); 
+      setIsLoading(true);
       setFetchError(null);
-      
       try {
         const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-        
-        // Fetching from backend
         const res = await fetch(`${backendUrl}/api/dashboard-stats`, {
-           method: "GET",
-           headers: await (async () => {
+          method: "GET",
+          headers: await (async () => {
             const { createBrowserClient } = await import("@supabase/ssr");
             const sb = createBrowserClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!);
             const { data: { session } } = await sb.auth.getSession();
             return { "Content-Type": "application/json", ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}) };
-        })()
+          })()
         });
-
-        if (!res.ok) {
-            throw new Error("Failed to fetch dashboard data");
-        }
-
+        if (!res.ok) throw new Error("Failed to fetch dashboard data");
         const data = await res.json();
-
-        // Map data if backend returns it, otherwise defaults to 0
         setStats(data.stats || { totalScans: 0, blockedRisks: 0, savedHours: 0, avgConfidence: 0 });
         setChartData(data.chartData || [
           { name: "Mon", scans: 0 }, { name: "Tue", scans: 0 }, { name: "Wed", scans: 0 },
@@ -73,23 +57,22 @@ export default function DashboardPage() {
           { name: "Warnings", value: 0, color: "#f59e0b" },
           { name: "Failures", value: 0, color: "#ef4444" },
         ]);
-        setRecentActivity((data.recentActivity || []).map((r: any) => ({ ...r, invoiceNo: r.invoiceNo ?? r.invoice_no ?? "", riskScore: r.riskScore ?? r.risk_score ?? 0 })));
-     setPieData((prev) => prev.map((p) => ({ ...p, color: p.color || (p.name === "Passed" ? "#10b981" : p.name === "Warnings" ? "#f59e0b" : "#ef4444") })));
-
+        setRecentActivity((data.recentActivity || []).map((r: any) => ({
+          ...r,
+          invoiceNo: r.invoiceNo ?? r.invoice_no ?? "",
+          riskScore: r.riskScore ?? r.risk_score ?? 0,
+        })));
+        setPieData((prev) => prev.map((p) => ({ ...p, color: p.color || (p.name === "Passed" ? "#10b981" : p.name === "Warnings" ? "#f59e0b" : "#ef4444") })));
       } catch (error: any) {
         console.error("Dashboard Error:", error);
-        // Fallback silently if backend is not running locally, just show 0s
         setStats({ totalScans: 0, blockedRisks: 0, savedHours: 0, avgConfidence: 0 });
         setChartData([
           { name: "Mon", scans: 0 }, { name: "Tue", scans: 0 }, { name: "Wed", scans: 0 },
           { name: "Thu", scans: 0 }, { name: "Fri", scans: 0 }, { name: "Sat", scans: 0 }, { name: "Sun", scans: 0 },
         ]);
         setRecentActivity([]);
-      } finally { 
-        setIsLoading(false); 
-      }
+      } finally { setIsLoading(false); }
     };
-    
     fetchDashboardData();
   }, []);
 
@@ -104,25 +87,55 @@ export default function DashboardPage() {
     }
   };
 
-  const filteredActivity = recentActivity.filter(
-    (a) => a.invoiceNo.toLowerCase().includes(searchQuery.toLowerCase()) || a.buyer.toLowerCase().includes(searchQuery.toLowerCase())
+  const copyRef = async (id: string, text: string) => {
+    try { await navigator.clipboard.writeText(text); setCopiedId(id); setTimeout(() => setCopiedId(null), 1500); } catch {}
+  };
+
+  const counts: Record<StatusFilter, number> = {
+    ALL: recentActivity.length,
+    PASSED: recentActivity.filter(a => normStatus(a.status) === "PASSED").length,
+    REVIEW: recentActivity.filter(a => normStatus(a.status) === "REVIEW").length,
+    FAILED: recentActivity.filter(a => normStatus(a.status) === "FAILED").length,
+  };
+  const q = searchQuery.toLowerCase();
+  const filteredActivity = recentActivity.filter(a =>
+    (statusFilter === "ALL" || normStatus(a.status) === statusFilter) &&
+    ((a.invoiceNo || "").toLowerCase().includes(q) || (a.buyer || "").toLowerCase().includes(q) || buyerLabel(a.buyer).toLowerCase().includes(q))
   );
 
-  // SKELETON LOADER
+  const IssuesBlock = ({ a }: { a: any }) => (
+    <div className="flex flex-col gap-0.5">
+      {a.issues?.length ? a.issues.slice(0, 2).map((iss: any, i: number) => (
+        <span key={i} className={"text-[11px] font-bold truncate " + (iss.type === "CRITICAL_FAIL" ? "text-rose-600" : "text-amber-600")}>
+          {iss.type === "CRITICAL_FAIL" ? "FAIL" : "WARN"}: {iss.field}
+        </span>
+      )) : <span className="text-slate-400 text-xs">Clean run</span>}
+      {a.issues?.length > 2 && <span className="text-[10px] text-slate-400">+{a.issues.length - 2} more</span>}
+    </div>
+  );
+
+  const EmptyState = () => (
+    <div className="flex flex-col items-center justify-center py-12 text-slate-400">
+      <FileText className="w-10 h-10 mb-3 opacity-20" />
+      <p className="text-sm font-medium">No recent scans found.</p>
+      <p className="text-xs mt-1">Upload a document to get started.</p>
+    </div>
+  );
+
   if (isLoading) {
     return (
-      <div className="p-6 sm:p-8 max-w-7xl mx-auto space-y-8 animate-pulse">
+      <div className="p-4 sm:p-8 max-w-7xl mx-auto space-y-6 sm:space-y-8 animate-pulse">
         <div className="space-y-2"><div className="h-8 bg-slate-200 rounded-md w-1/4"></div><div className="h-4 bg-slate-200 rounded-md w-1/3"></div></div>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">{[1,2,3,4].map((i) => <div key={i} className="h-32 bg-slate-200 rounded-2xl"></div>)}</div>
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6"><div className="lg:col-span-2 h-80 bg-slate-200 rounded-2xl"></div><div className="h-80 bg-slate-200 rounded-2xl"></div></div>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-6">{[1, 2, 3, 4].map((i) => <div key={i} className="h-28 sm:h-32 bg-slate-200 rounded-2xl"></div>)}</div>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6"><div className="lg:col-span-2 h-64 sm:h-80 bg-slate-200 rounded-2xl"></div><div className="h-64 sm:h-80 bg-slate-200 rounded-2xl"></div></div>
         <div className="h-64 bg-slate-200 rounded-2xl"></div>
       </div>
     );
   }
 
   return (
-    <div className="p-6 sm:p-8 max-w-7xl mx-auto space-y-8 animate-in fade-in duration-500">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <div className="p-4 sm:p-8 max-w-7xl mx-auto space-y-6 sm:space-y-8 animate-in fade-in duration-500">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4">
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Overview</h1>
           <p className="text-sm text-slate-500 mt-1">Welcome back. Here is your real-time activity.</p>
@@ -141,81 +154,62 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* STAT CARDS */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-6">
+        <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
           <div className="flex justify-between items-start">
-            <div>
-              <p className="text-sm font-medium text-slate-500 mb-1">Total Scans</p>
-              <h3 className="text-3xl font-black text-slate-900">{stats.totalScans.toLocaleString()}</h3>
-            </div>
-            <div className="p-3 bg-sky-50 text-sky-600 rounded-xl"><FileText className="w-5 h-5" /></div>
+            <div><p className="text-xs sm:text-sm font-medium text-slate-500 mb-1">Total Scans</p><h3 className="text-2xl sm:text-3xl font-black text-slate-900 tabular-nums">{stats.totalScans.toLocaleString()}</h3></div>
+            <div className="p-2 sm:p-3 bg-sky-50 text-sky-600 rounded-xl"><FileText className="w-4 h-4 sm:w-5 sm:h-5" /></div>
           </div>
         </div>
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
+        <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
           <div className="flex justify-between items-start">
-            <div>
-              <p className="text-sm font-medium text-slate-500 mb-1">Blocked Risks</p>
-              <h3 className="text-3xl font-black text-slate-900">{stats.blockedRisks.toLocaleString()}</h3>
-            </div>
-            <div className="p-3 bg-rose-50 text-rose-600 rounded-xl"><ShieldAlert className="w-5 h-5" /></div>
+            <div><p className="text-xs sm:text-sm font-medium text-slate-500 mb-1">Blocked Risks</p><h3 className="text-2xl sm:text-3xl font-black text-slate-900 tabular-nums">{stats.blockedRisks.toLocaleString()}</h3></div>
+            <div className="p-2 sm:p-3 bg-rose-50 text-rose-600 rounded-xl"><ShieldAlert className="w-4 h-4 sm:w-5 sm:h-5" /></div>
           </div>
         </div>
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
+        <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
           <div className="flex justify-between items-start">
-            <div>
-              <p className="text-sm font-medium text-slate-500 mb-1">Saved Hours</p>
-              <h3 className="text-3xl font-black text-slate-900">{stats.savedHours}h</h3>
-            </div>
-            <div className="p-3 bg-amber-50 text-amber-600 rounded-xl"><Clock className="w-5 h-5" /></div>
+            <div><p className="text-xs sm:text-sm font-medium text-slate-500 mb-1">Saved Hours</p><h3 className="text-2xl sm:text-3xl font-black text-slate-900 tabular-nums">{stats.savedHours}h</h3></div>
+            <div className="p-2 sm:p-3 bg-amber-50 text-amber-600 rounded-xl"><Clock className="w-4 h-4 sm:w-5 sm:h-5" /></div>
           </div>
         </div>
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
+        <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
           <div className="flex justify-between items-start">
-            <div>
-              <p className="text-sm font-medium text-slate-500 mb-1">Avg Confidence</p>
-              <h3 className="text-3xl font-black text-slate-900">{stats.avgConfidence}%</h3>
-            </div>
-            <div className="p-3 bg-emerald-50 text-emerald-600 rounded-xl"><Activity className="w-5 h-5" /></div>
+            <div><p className="text-xs sm:text-sm font-medium text-slate-500 mb-1">Avg Confidence</p><h3 className="text-2xl sm:text-3xl font-black text-slate-900 tabular-nums">{stats.avgConfidence}%</h3></div>
+            <div className="p-2 sm:p-3 bg-emerald-50 text-emerald-600 rounded-xl"><Activity className="w-4 h-4 sm:w-5 sm:h-5" /></div>
           </div>
         </div>
       </div>
 
-      {/* CHARTS */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
-          <h3 className="text-sm font-bold text-slate-700 mb-6">Scanning Volume (Last 7 Days)</h3>
-          <div className="h-72 w-full">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
+        <div className="lg:col-span-2 bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-sm">
+          <h3 className="text-sm font-bold text-slate-700 mb-4 sm:mb-6">Scanning Volume (Last 7 Days)</h3>
+          <div className="h-56 sm:h-72 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="colorScans" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#0ea5e9" stopOpacity={0.3} />
-                    <stop offset="95%" stopColor="#0ea5e9" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
+                <defs><linearGradient id="colorScans" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="#0ea5e9" stopOpacity={0.3} /><stop offset="95%" stopColor="#0ea5e9" stopOpacity={0} /></linearGradient></defs>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
-                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: "#64748b", fontSize: 12 }} dy={10} />
-                <YAxis axisLine={false} tickLine={false} tick={{ fill: "#64748b", fontSize: 12 }} allowDecimals={false} />
+                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: "#64748b", fontSize: 11 }} dy={10} />
+                <YAxis axisLine={false} tickLine={false} tick={{ fill: "#64748b", fontSize: 11 }} allowDecimals={false} />
                 <Tooltip contentStyle={{ borderRadius: "12px", border: "none", boxShadow: "0 4px 6px -1px rgb(0 0 0 / 0.1)" }} cursor={{ stroke: "#cbd5e1", strokeWidth: 1, strokeDasharray: "3 3" }} />
                 <Area type="monotone" dataKey="scans" stroke="#0ea5e9" strokeWidth={3} fillOpacity={1} fill="url(#colorScans)" />
               </AreaChart>
             </ResponsiveContainer>
           </div>
         </div>
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
-          <h3 className="text-sm font-bold text-slate-700 mb-6">Status Breakdown</h3>
-          <div className="h-72 w-full flex items-center justify-center">
+        <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-sm">
+          <h3 className="text-sm font-bold text-slate-700 mb-4 sm:mb-6">Status Breakdown</h3>
+          <div className="h-56 sm:h-72 w-full flex items-center justify-center">
             {pieData.every((d) => d.value === 0) ? (
               <p className="text-sm text-slate-400 font-medium">No data available</p>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
-                  <Pie data={pieData} cx="50%" cy="45%" innerRadius={60} outerRadius={85} paddingAngle={5} dataKey="value" stroke="none">
+                  <Pie data={pieData} cx="50%" cy="45%" innerRadius={55} outerRadius={80} paddingAngle={5} dataKey="value" stroke="none">
                     {pieData.map((entry, index) => (<Cell key={`cell-${index}`} fill={entry.color} />))}
                   </Pie>
                   <Tooltip contentStyle={{ borderRadius: "8px", border: "none", boxShadow: "0 4px 6px -1px rgb(0 0 0 / 0.1)" }} />
-                  <Legend verticalAlign="bottom" height={36} iconType="circle" formatter={(value) => <span className="text-slate-600 text-sm font-medium ml-1">{value}</span>} />
+                  <Legend verticalAlign="bottom" height={36} iconType="circle" formatter={(value) => <span className="text-slate-600 text-xs sm:text-sm font-medium ml-1">{value}</span>} />
                 </PieChart>
               </ResponsiveContainer>
             )}
@@ -223,49 +217,78 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* RECENT ACTIVITY TABLE */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-6 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <h3 className="text-sm font-bold text-slate-700">Recent Activity</h3>
-          <div className="relative w-full sm:w-72">
-            <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none"><Search className="w-4 h-4 text-slate-400" /></div>
-            <input type="text" placeholder="Search Invoice or Buyer..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} aria-label="Search recent activity"
-              className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-transparent transition-all" />
+        <div className="p-4 sm:p-6 border-b border-slate-200 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <h3 className="text-sm font-bold text-slate-700">Recent Activity <span className="ml-1 text-xs font-semibold text-slate-400">({filteredActivity.length})</span></h3>
+            <div className="relative w-full sm:w-72">
+              <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none"><Search className="w-4 h-4 text-slate-400" /></div>
+              <input type="text" placeholder="Search Invoice or Buyer..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} aria-label="Search recent activity"
+                className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-transparent transition-all" />
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-500"><Filter className="w-3.5 h-3.5" /> Filter:</span>
+            {(["ALL", "PASSED", "REVIEW", "FAILED"] as StatusFilter[]).map(f => (
+              <button key={f} onClick={() => setStatusFilter(f)}
+                className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-colors ${statusFilter === f ? "bg-slate-900 text-white border-slate-900" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"}`}>
+                {f === "ALL" ? "All" : f === "PASSED" ? "Passed" : f === "REVIEW" ? "Warnings" : "Failed"}
+                <span className="ml-1 opacity-70 tabular-nums">{counts[f]}</span>
+              </button>
+            ))}
           </div>
         </div>
-        <div className="overflow-x-auto">
+
+        {/* Mobile card list */}
+        <div className="md:hidden divide-y divide-slate-100">
+          {filteredActivity.length === 0 ? <EmptyState /> : filteredActivity.map((a) => (
+            <div key={a.id} className="p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <button onClick={() => copyRef(a.id, refLabel(a.invoiceNo))} className="font-mono text-xs font-bold text-slate-800 flex items-center gap-1.5" title="Copy reference">
+                  {refLabel(a.invoiceNo)} {copiedId === a.id ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3 text-slate-400" />}
+                </button>
+                <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold border ${getStatusBadge(a.status)}`}>{a.status}</span>
+              </div>
+              <div className="flex items-center justify-between text-xs text-slate-500">
+                <span>{a.date}</span>
+                <span className={`font-mono font-bold ${riskClass(a.riskScore)}`}>Risk {a.riskScore}</span>
+              </div>
+              <div className="flex items-center gap-1.5 text-xs text-slate-500"><Lock className="w-3 h-3" /> {buyerLabel(a.buyer)}</div>
+              <IssuesBlock a={a} />
+            </div>
+          ))}
+        </div>
+
+        {/* Desktop table */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-sm whitespace-nowrap">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
-              <tr><th className="px-6 py-4 font-semibold">Date</th><th className="px-6 py-4 font-semibold">Invoice No</th><th className="px-6 py-4 font-semibold">Buyer</th><th className="px-6 py-4 font-semibold">Status</th><th className="px-6 py-4 font-semibold">Failed / Warnings</th>
-              <th className="px-6 py-4 font-semibold">Failed / Warnings</th>
-              <th className="px-6 py-4 font-semibold">Failed / Warnings</th>
-              <th className="px-6 py-4 font-semibold">Failed / Warnings</th>
-              <th className="px-6 py-4 font-semibold text-right">Risk Score</th></tr>
+              <tr>
+                <th className="px-6 py-4 font-semibold">Date</th>
+                <th className="px-6 py-4 font-semibold">Reference</th>
+                <th className="px-6 py-4 font-semibold">Buyer</th>
+                <th className="px-6 py-4 font-semibold">Status</th>
+                <th className="px-6 py-4 font-semibold">Issues / Warnings</th>
+                <th className="px-6 py-4 font-semibold text-right">Risk Score</th>
+              </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredActivity.length === 0 ? (
-                <tr><td colSpan={6} className="px-6 py-12 text-center text-slate-400">
-                  <div className="flex flex-col items-center justify-center">
-                    <FileText className="w-10 h-10 mb-3 opacity-20" />
-                    <p className="text-sm font-medium">No recent scans found.</p>
-                    <p className="text-xs mt-1">Upload a document to get started.</p>
-                  </div>
-                </td></tr>
-              ) : (
-                filteredActivity.map((activity) => (
-                  <tr key={activity.id} className="hover:bg-slate-50/50 transition-colors">
-                    <td className="px-6 py-4 text-slate-600 font-medium">{activity.date}</td>
-                    <td className="px-6 py-4 text-slate-800 font-semibold">{activity.invoiceNo}</td>
-                    <td className="px-6 py-4 text-slate-600">{activity.buyer}</td>
-                    <td className="px-6 py-4"><span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold border ${getStatusBadge(activity.status)}`}>{activity.status}</span></td>
-                    <td className="px-6 py-4 max-w-md"><div className="flex flex-col gap-0.5">{(activity as any).issues?.length ? (activity as any).issues.slice(0, 2).map((iss: any, i: number) => (<span key={i} className={"text-[11px] font-bold truncate " + (iss.type === "CRITICAL_FAIL" ? "text-rose-600" : "text-amber-600")}>{iss.type === "CRITICAL_FAIL" ? "FAIL" : "WARN"}: {iss.field}</span>)) : <span className="text-slate-400 text-xs">Clean run</span>}{(activity as any).issues?.length > 2 && <span className="text-[10px] text-slate-400">+{(activity as any).issues.length - 2} more</span>}</div></td>
-                <td className="px-6 py-4 max-w-md"><div className="flex flex-col gap-0.5">{(activity as any).issues?.length ? (activity as any).issues.slice(0, 2).map((iss: any, i: number) => (<span key={i} className={"text-[11px] font-bold truncate " + (iss.type === "CRITICAL_FAIL" ? "text-rose-600" : "text-amber-600")}>{iss.type === "CRITICAL_FAIL" ? "FAIL" : "WARN"}: {iss.field}</span>)) : <span className="text-slate-400 text-xs">Clean run</span>}{(activity as any).issues?.length > 2 && <span className="text-[10px] text-slate-400">+{(activity as any).issues.length - 2} more</span>}</div></td>
-                <td className="px-6 py-4 max-w-md"><div className="flex flex-col gap-0.5">{(activity as any).issues?.length ? (activity as any).issues.slice(0, 2).map((iss: any, i: number) => (<span key={i} className={"text-[11px] font-bold truncate " + (iss.type === "CRITICAL_FAIL" ? "text-rose-600" : "text-amber-600")}>{iss.type === "CRITICAL_FAIL" ? "FAIL" : "WARN"}: {iss.field}</span>)) : <span className="text-slate-400 text-xs">Clean run</span>}{(activity as any).issues?.length > 2 && <span className="text-[10px] text-slate-400">+{(activity as any).issues.length - 2} more</span>}</div></td>
-                <td className="px-6 py-4 max-w-md"><div className="flex flex-col gap-0.5">{(activity as any).issues?.length ? (activity as any).issues.slice(0, 2).map((iss: any, i: number) => (<span key={i} className={"text-[11px] font-bold truncate " + (iss.type === "CRITICAL_FAIL" ? "text-rose-600" : "text-amber-600")}>{iss.type === "CRITICAL_FAIL" ? "FAIL" : "WARN"}: {iss.field}</span>)) : <span className="text-slate-400 text-xs">Clean run</span>}{(activity as any).issues?.length > 2 && <span className="text-[10px] text-slate-400">+{(activity as any).issues.length - 2} more</span>}</div></td>
-                <td className="px-6 py-4 text-right"><span className={`font-mono font-bold ${activity.riskScore > 70 ? 'text-rose-600' : activity.riskScore > 30 ? 'text-amber-600' : 'text-emerald-600'}`}>{activity.riskScore}</span></td>
-                  </tr>
-                ))
-              )}
+                <tr><td colSpan={6}><EmptyState /></td></tr>
+              ) : filteredActivity.map((activity) => (
+                <tr key={activity.id} className="hover:bg-slate-50/50 transition-colors">
+                  <td className="px-6 py-4 text-slate-600 font-medium">{activity.date}</td>
+                  <td className="px-6 py-4">
+                    <button onClick={() => copyRef(activity.id, refLabel(activity.invoiceNo))} className="font-mono text-xs font-bold text-slate-800 flex items-center gap-1.5 hover:text-sky-600" title="Copy reference">
+                      {refLabel(activity.invoiceNo)} {copiedId === activity.id ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3 text-slate-400" />}
+                    </button>
+                  </td>
+                  <td className="px-6 py-4 text-slate-600"><span className="inline-flex items-center gap-1.5"><Lock className="w-3 h-3 text-slate-400" />{buyerLabel(activity.buyer)}</span></td>
+                  <td className="px-6 py-4"><span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold border ${getStatusBadge(activity.status)}`}>{activity.status}</span></td>
+                  <td className="px-6 py-4 max-w-md"><IssuesBlock a={activity} /></td>
+                  <td className="px-6 py-4 text-right"><span className={`font-mono font-bold ${riskClass(activity.riskScore)}`}>{activity.riskScore}</span></td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
@@ -273,4 +296,3 @@ export default function DashboardPage() {
     </div>
   );
 }
-
