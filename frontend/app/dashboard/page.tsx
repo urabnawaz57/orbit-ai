@@ -73,7 +73,7 @@ export default function DashboardPage() {
           { name: "Warnings", value: 0, color: "#f59e0b" },
           { name: "Failures", value: 0, color: "#ef4444" },
         ]);
-        setRecentActivity(data.recentActivity || []);
+        setRecentActivity((data.recentActivity || []).map((r: any) => ({ ...r, invoiceNo: r.invoiceNo ?? r.invoice_no ?? "", riskScore: r.riskScore ?? r.risk_score ?? 0 })));
      setPieData((prev) => prev.map((p) => ({ ...p, color: p.color || (p.name === "Passed" ? "#10b981" : p.name === "Warnings" ? "#f59e0b" : "#ef4444") })));
 
       } catch (error: any) {
