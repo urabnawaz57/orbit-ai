@@ -1,6 +1,6 @@
 ﻿"use client";
 import React, { useState, useEffect } from "react";
-import { FileText, ShieldAlert, Clock, Activity, Search, AlertTriangle, Lock, Copy, Check, Filter } from "lucide-react";
+import { FileText, ShieldAlert, Clock, Activity, Search, AlertTriangle, Lock, Copy, Check, Filter, ChevronDown, ChevronUp, RotateCcw } from "lucide-react";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from "recharts";
 import Link from "next/link";
 
@@ -9,11 +9,17 @@ interface ChartDataPoint { name: string; scans: number; }
 interface PieDataPoint { name: string; value: number; color: string; }
 interface ActivityRecord { id: string; date: string; invoiceNo: string; buyer: string; status: "PASS" | "FAIL" | "REVIEW"; riskScore: number; }
 type StatusFilter = "ALL" | "PASSED" | "REVIEW" | "FAILED";
+type RiskBand = "ALL" | "HIGH" | "MED" | "LOW";
+type DateRange = "ALL" | "7" | "30";
+type SortKey = "NEW" | "OLD" | "RISK_DESC" | "RISK_ASC";
 
 const normStatus = (s: string) => { const u = (s || "").toUpperCase(); if (u === "PASS" || u === "PASSED") return "PASSED"; if (u === "FAIL" || u === "FAILED") return "FAILED"; if (u === "REVIEW" || u === "WARN" || u === "WARNING" || u === "WARNINGS") return "REVIEW"; return u; };
 const refLabel = (v: string) => { const t = (v || "").trim(); if (!t) return "—"; return /^[0-9a-f]{8}$/i.test(t) ? `REF-${t.toUpperCase()}` : t; };
 const buyerLabel = (b: string) => { const t = (b || "").trim(); return !t || t === "[BUYER_NAME]" ? "Masked buyer" : t; };
 const riskClass = (n: number) => n > 70 ? "text-rose-600" : n > 30 ? "text-amber-600" : "text-emerald-600";
+const riskBandOf = (n: number) => n > 70 ? "HIGH" : n > 30 ? "MED" : "LOW";
+const selCls = "w-full sm:w-auto px-3 py-2 border border-slate-200 rounded-xl text-xs font-semibold text-slate-600 bg-white focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-transparent transition-all";
+const scrollCls = "[scrollbar-width:thin] [scrollbar-color:#cbd5e1_transparent]";
 
 export default function DashboardPage() {
   const [stats, setStats] = useState<DashboardStats>({ totalScans: 0, blockedRisks: 0, savedHours: 0, avgConfidence: 0 });
@@ -28,6 +34,10 @@ export default function DashboardPage() {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
+  const [riskBand, setRiskBand] = useState<RiskBand>("ALL");
+  const [dateRange, setDateRange] = useState<DateRange>("ALL");
+  const [sortKey, setSortKey] = useState<SortKey>("NEW");
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -90,6 +100,15 @@ export default function DashboardPage() {
   const copyRef = async (id: string, text: string) => {
     try { await navigator.clipboard.writeText(text); setCopiedId(id); setTimeout(() => setCopiedId(null), 1500); } catch {}
   };
+  const toggleExpanded = (id: string) => setExpanded((p) => ({ ...p, [id]: !p[id] }));
+
+  const withinRange = (dateStr: string) => {
+    if (dateRange === "ALL") return true;
+    const d = new Date(`${dateStr}T00:00:00Z`);
+    if (isNaN(d.getTime())) return true;
+    const days = dateRange === "7" ? 7 : 30;
+    return d.getTime() >= Date.now() - days * 86400000;
+  };
 
   const counts: Record<StatusFilter, number> = {
     ALL: recentActivity.length,
@@ -98,27 +117,57 @@ export default function DashboardPage() {
     FAILED: recentActivity.filter(a => normStatus(a.status) === "FAILED").length,
   };
   const q = searchQuery.toLowerCase();
-  const filteredActivity = recentActivity.filter(a =>
-    (statusFilter === "ALL" || normStatus(a.status) === statusFilter) &&
-    ((a.invoiceNo || "").toLowerCase().includes(q) || (a.buyer || "").toLowerCase().includes(q) || buyerLabel(a.buyer).toLowerCase().includes(q))
-  );
+  const filteredActivity = recentActivity
+    .filter(a =>
+      (statusFilter === "ALL" || normStatus(a.status) === statusFilter) &&
+      (riskBand === "ALL" || riskBandOf(a.riskScore) === riskBand) &&
+      withinRange(a.date) &&
+      (q === "" || (a.invoiceNo || "").toLowerCase().includes(q) || (a.buyer || "").toLowerCase().includes(q) || buyerLabel(a.buyer).toLowerCase().includes(q))
+    )
+    .slice()
+    .sort((x, y) =>
+      sortKey === "NEW" ? (y.date || "").localeCompare(x.date || "") :
+      sortKey === "OLD" ? (x.date || "").localeCompare(y.date || "") :
+      sortKey === "RISK_DESC" ? y.riskScore - x.riskScore : x.riskScore - y.riskScore
+    );
+  const filtersActive = statusFilter !== "ALL" || riskBand !== "ALL" || dateRange !== "ALL" || sortKey !== "NEW" || searchQuery !== "";
+  const resetFilters = () => { setStatusFilter("ALL"); setRiskBand("ALL"); setDateRange("ALL"); setSortKey("NEW"); setSearchQuery(""); };
 
-  const IssuesBlock = ({ a }: { a: any }) => (
-    <div className="flex flex-col gap-0.5">
-      {a.issues?.length ? a.issues.slice(0, 2).map((iss: any, i: number) => (
-        <span key={i} className={"text-[11px] font-bold truncate " + (iss.type === "CRITICAL_FAIL" ? "text-rose-600" : "text-amber-600")}>
-          {iss.type === "CRITICAL_FAIL" ? "FAIL" : "WARN"}: {iss.field}
-        </span>
-      )) : <span className="text-slate-400 text-xs">Clean run</span>}
-      {a.issues?.length > 2 && <span className="text-[10px] text-slate-400">+{a.issues.length - 2} more</span>}
-    </div>
-  );
+  const IssuesBlock = ({ a }: { a: any }) => {
+    const issues: any[] = a.issues || [];
+    if (!issues.length) return <span className="text-slate-400 text-xs">Clean run</span>;
+    const open = !!expanded[a.id];
+    const shown = open ? issues : issues.slice(0, 2);
+    return (
+      <div className="flex flex-col gap-1 whitespace-normal">
+        {shown.map((iss: any, i: number) => (
+          <div key={i} className="flex flex-col gap-0.5">
+            <span className={"text-[11px] font-bold " + (iss.type === "CRITICAL_FAIL" ? "text-rose-600" : "text-amber-600")}>
+              {iss.type === "CRITICAL_FAIL" ? "FAIL" : "WARN"}: {iss.field}
+            </span>
+            {open && iss.message && <span className="text-[11px] leading-4 text-slate-500">{iss.message}</span>}
+          </div>
+        ))}
+        {issues.length > 2 && (
+          <button onClick={() => toggleExpanded(a.id)} aria-expanded={open}
+            className="self-start inline-flex items-center gap-1 text-[11px] font-bold text-sky-600 hover:text-sky-700 transition-colors">
+            {open ? <><ChevronUp className="w-3 h-3" /> Show less</> : <><ChevronDown className="w-3 h-3" /> +{issues.length - 2} more</>}
+          </button>
+        )}
+      </div>
+    );
+  };
 
-  const EmptyState = () => (
+  const EmptyState = ({ filtered }: { filtered: boolean }) => (
     <div className="flex flex-col items-center justify-center py-12 text-slate-400">
       <FileText className="w-10 h-10 mb-3 opacity-20" />
-      <p className="text-sm font-medium">No recent scans found.</p>
-      <p className="text-xs mt-1">Upload a document to get started.</p>
+      <p className="text-sm font-medium">{filtered ? "No scans match your filters." : "No recent scans found."}</p>
+      <p className="text-xs mt-1">{filtered ? "Try adjusting or resetting the filters." : "Upload a document to get started."}</p>
+      {filtered && (
+        <button onClick={resetFilters} className="mt-3 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition-colors">
+          <RotateCcw className="w-3.5 h-3.5" /> Reset filters
+        </button>
+      )}
     </div>
   );
 
@@ -237,11 +286,37 @@ export default function DashboardPage() {
               </button>
             ))}
           </div>
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+            <div className="grid grid-cols-3 gap-2 flex-1 sm:flex-none">
+              <select value={riskBand} onChange={(e) => setRiskBand(e.target.value as RiskBand)} aria-label="Filter by risk band" className={selCls}>
+                <option value="ALL">All risks</option>
+                <option value="HIGH">High (&gt;70)</option>
+                <option value="MED">Medium (31-70)</option>
+                <option value="LOW">Low (0-30)</option>
+              </select>
+              <select value={dateRange} onChange={(e) => setDateRange(e.target.value as DateRange)} aria-label="Filter by date range" className={selCls}>
+                <option value="ALL">All time</option>
+                <option value="7">Last 7 days</option>
+                <option value="30">Last 30 days</option>
+              </select>
+              <select value={sortKey} onChange={(e) => setSortKey(e.target.value as SortKey)} aria-label="Sort activity" className={selCls}>
+                <option value="NEW">Newest first</option>
+                <option value="OLD">Oldest first</option>
+                <option value="RISK_DESC">Risk: high to low</option>
+                <option value="RISK_ASC">Risk: low to high</option>
+              </select>
+            </div>
+            {filtersActive && (
+              <button onClick={resetFilters} className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 transition-colors">
+                <RotateCcw className="w-3.5 h-3.5" /> Reset
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Mobile card list */}
         <div className="md:hidden divide-y divide-slate-100">
-          {filteredActivity.length === 0 ? <EmptyState /> : filteredActivity.map((a) => (
+          {filteredActivity.length === 0 ? <EmptyState filtered={recentActivity.length > 0} /> : filteredActivity.map((a) => (
             <div key={a.id} className="p-4 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <button onClick={() => copyRef(a.id, refLabel(a.invoiceNo))} className="font-mono text-xs font-bold text-slate-800 flex items-center gap-1.5" title="Copy reference">
@@ -260,7 +335,7 @@ export default function DashboardPage() {
         </div>
 
         {/* Desktop table */}
-        <div className="hidden md:block overflow-x-auto">
+        <div className={`hidden md:block overflow-x-auto ${scrollCls}`}>
           <table className="w-full text-left text-sm whitespace-nowrap">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
               <tr>
@@ -274,9 +349,9 @@ export default function DashboardPage() {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredActivity.length === 0 ? (
-                <tr><td colSpan={6}><EmptyState /></td></tr>
+                <tr><td colSpan={6}><EmptyState filtered={recentActivity.length > 0} /></td></tr>
               ) : filteredActivity.map((activity) => (
-                <tr key={activity.id} className="hover:bg-slate-50/50 transition-colors">
+                <tr key={activity.id} className="hover:bg-slate-50/50 transition-colors align-top">
                   <td className="px-6 py-4 text-slate-600 font-medium">{activity.date}</td>
                   <td className="px-6 py-4">
                     <button onClick={() => copyRef(activity.id, refLabel(activity.invoiceNo))} className="font-mono text-xs font-bold text-slate-800 flex items-center gap-1.5 hover:text-sky-600" title="Copy reference">
