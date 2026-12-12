@@ -53,8 +53,8 @@ async def verify_subscription_and_limits(user_id: str) -> tuple[bool, str]:
             return False, f"Scan limit reached ({u.get('scans_used', 0)}/{u.get('scans_limit', 50)}). Please upgrade your plan to continue."
         return True, ""
     except Exception as e:
-        logger.error(f"Quota pre-check failed (fail-open): {e}")
-        return True, ""
+        logger.error(f"Quota pre-check failed (fail-closed): {e}")
+        return False, "Quota check unavailable; please retry shortly."
 
 
 def mask_pii_data(result: dict) -> dict:
