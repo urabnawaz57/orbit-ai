@@ -45,8 +45,8 @@ export default function BillingPage() {
         if (!alive) return;
         setScansUsed(u.scans_used ?? 0);
         setScansLimit(u.scans_limit ?? 50);
-        setCycleEndDate((u.plan || "free") === "free" ? "Lifetime" : "N/A");
-        setIsExpired(false);
+        setCycleEndDate(u.subscription_end_date ? new Date(u.subscription_end_date).toLocaleDateString() : ((u.plan || "free") === "free" ? "Lifetime" : "N/A"));
+        setIsExpired(!!u.expired);
       } catch {}
     })();
     (async () => {
@@ -55,12 +55,13 @@ export default function BillingPage() {
         const { data: { session: s2 } } = await sb2.auth.getSession();
         if (s2?.access_token) {
           const mr = await fetch((process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000") + "/api/engagement/payment/mine", { headers: { Authorization: `Bearer ${s2.access_token}` } });
-          if (mr.ok) { const mp = ((await mr.json()).payments || []).filter((x: any) => x.status === "pending"); if (mp.length > 0) { setHasPendingPayment(true); setPendingPlanName(mp[0].plan_name); } }
+          if (mr.ok) { const pr = ((await mr.json()).payments || []).find((x: any) => (x.status || "").toLowerCase() === "pending"); if (pr) { setHasPendingPayment(true); setPendingPlanName(pr.plan_name || pr.plan_id); } }
         }
       } catch {}
     })();
     return () => { alive = false; };
   }, [user.name]);
+
   useEffect(() => { if (toast) { const t = setTimeout(() => setToast(null), 3000); return () => clearTimeout(t); } }, [toast]);
 
   const currentPlanId = user.plan || "free";
@@ -102,10 +103,10 @@ export default function BillingPage() {
   const copyToClipboard = (text: string) => { navigator.clipboard.writeText(text); setToast({ message: "Copied!", type: "success" }); };
 
   const METHODS = [
-  { id: "Meezan", label: "Meezan", icon: Landmark, on: "border-purple-600 bg-purple-50 text-purple-700" },
-  { id: "JazzCash", label: "JazzCash", icon: Wallet, on: "border-rose-600 bg-rose-50 text-rose-700" },
-  { id: "Payoneer", label: "Payoneer (Intl)", icon: Globe, on: "border-sky-600 bg-sky-50 text-sky-700" },
-];
+    { id: "Meezan", label: "Meezan", icon: Landmark, on: "border-purple-600 bg-purple-50 text-purple-700" },
+    { id: "JazzCash", label: "JazzCash", icon: Wallet, on: "border-rose-600 bg-rose-50 text-rose-700" },
+    { id: "Payoneer", label: "Payoneer (Intl)", icon: Globe, on: "border-sky-600 bg-sky-50 text-sky-700" },
+  ];
 
   return (
     <div className="p-4 sm:p-8 max-w-7xl mx-auto space-y-6 sm:space-y-8 animate-in fade-in">
@@ -129,16 +130,15 @@ export default function BillingPage() {
           <p className="text-sm text-white/80 mt-2">{currentPlan.features.join(" · ")}</p>
         </div>
         <div className="flex flex-col items-start sm:items-end gap-3">
-          <p className="text-3xl font-bold">${currentPlan.priceUSD}<span className="text-xs text-white/60 font-normal ml-2">Rs {currentPlan.pricePKR}{suffixOf(currentPlan.billing)}</span></p>
+          <p className="text-3xl font-bold">${currentPlan.priceUSD} <span className="text-xs text-white/60 font-normal ml-2">Rs {currentPlan.pricePKR}{suffixOf(currentPlan.billing)}</span></p>
           <button onClick={() => setIsPricingModalOpen(true)} className="px-6 py-2.5 bg-white text-slate-900 font-bold text-sm rounded-xl">Renew / Upgrade</button>
         </div>
       </div>
       <div className="bg-white rounded-2xl border p-6">
-        <div className="flex justify-between items-center mb-6"><h3 className="text-lg font-bold text-slate-900">Usage & Limits</h3><p className={`text-xs font-semibold px-3 py-1 rounded-lg ${isExpired ? "bg-rose-50 text-rose-600" : "bg-slate-100"}`}>{isExpired ? "Expired" : `Ends ${cycleEndDate}`}</p></div>
-        <div className="flex justify-between items-end mb-2"><p className="text-sm font-bold text-slate-800">Document Scans</p><p className="text-sm text-slate-700"><span className={`font-bold ${isExpired || isLimitReached ? "text-rose-600" : "text-sky-600"}`}>{scansUsed}</span> / {scansLimit}</p></div>
-        <div className="w-full bg-slate-100 rounded-full h-3"><div className={`h-3 rounded-full ${isExpired || isLimitReached ? "bg-rose-500" : "bg-sky-500"}`} style={{ width: `${Math.min((scansUsed / Math.max(scansLimit, 1)) * 100, 100)}%` }}></div></div>
+        <div className="flex justify-between items-center mb-6"> <h3 className="text-lg font-bold text-slate-900">Usage & Limits</h3> <p className={`text-xs font-semibold px-3 py-1 rounded-lg ${isExpired ? "bg-rose-50 text-rose-600" : "bg-slate-100"}`}>{isExpired ? "Expired" : `Ends ${cycleEndDate}`}</p> </div>
+        <div className="flex justify-between items-end mb-2"> <p className="text-sm font-bold text-slate-800">Document Scans</p> <p className="text-sm text-slate-700"> <span className={`font-bold ${isExpired || isLimitReached ? "text-rose-600" : "text-sky-600"}`}>{scansUsed}</span> / {scansLimit} </p> </div>
+        <div className="w-full bg-slate-100 rounded-full h-3"> <div className={`h-3 rounded-full ${isExpired || isLimitReached ? "bg-rose-500" : "bg-sky-500"}`} style={{ width: `${Math.min((scansUsed / Math.max(scansLimit, 1)) * 100, 100)}%` }}></div> </div>
       </div>
-
       {isPricingModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
           <div className="bg-slate-50 rounded-3xl shadow-2xl w-full max-w-6xl max-h-[90vh] overflow-y-auto">
@@ -169,7 +169,6 @@ export default function BillingPage() {
           </div>
         </div>
       )}
-
       {isPaymentModalOpen && selectedPlanForPayment && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
           <div className="bg-white rounded-2xl w-full max-w-md max-h-[95vh] overflow-y-auto">

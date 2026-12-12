@@ -39,15 +39,70 @@ def _safe_date(val: Any) -> str:
     except Exception:
         return date.today().isoformat()
 
+def _safe_date_opt(val: Any) -> Optional[str]:
+    v = str(val or "").strip()[:10]
+    if not v or v.upper() == "MISSING": return None
+    try:
+        datetime.strptime(v, "%Y-%m-%d"); return v
+    except Exception:
+        return None
+
 def _value_tier(amount: float) -> str:
     if amount < 10000: return "tier_1_under_10k"
     if amount < 50000: return "tier_2_10k_50k"
     if amount < 200000: return "tier_3_50k_200k"
     return "tier_4_above_200k"
 
+def _value_tier_label(amount: float) -> str:
+    if amount < 10000: return "Low (<10k)"
+    if amount < 50000: return "Medium (10k-50k)"
+    if amount < 250000: return "High (50k-250k)"
+    return "Enterprise (>250k)"
+
+def _num(val: Any) -> Optional[float]:
+    if val in (None, "", "MISSING"): return None
+    m = re.search(r"-?\d+(?:\.\d+)?", str(val).replace(",", ""))
+    if not m: return None
+    try: return float(m.group(0))
+    except Exception: return None
+
+def _kg(val: Any) -> Optional[float]:
+    if val in (None, "", "MISSING"): return None
+    n = _num(val)
+    if n is None: return None
+    u = str(val).upper()
+    if "MT" in u or "TON" in u: return round(n * 1000.0, 3)
+    if "LB" in u: return round(n * 0.45359237, 3)
+    return round(n, 3)
+
+def _int(val: Any) -> Optional[int]:
+    n = _num(val)
+    return int(n) if n is not None else None
+
+def _first(extracted: dict, doc: str, *keys) -> Any:
+    d = extracted.get(doc, {}) or {}
+    for k in keys:
+        v = get_val(d.get(k))
+        if v not in (None, "", "MISSING"):
+            return v
+    return None
+
+def _split_list(val: Any) -> list:
+    if not val: return []
+    if isinstance(val, list): return [str(x) for x in val]
+    return [p.strip() for p in str(val).split(",") if p.strip()]
+
+def _days_between(a: Optional[str], b: Optional[str]) -> Optional[int]:
+    if not a or not b: return None
+    try:
+        return (datetime.strptime(b[:10], "%Y-%m-%d") - datetime.strptime(a[:10], "%Y-%m-%d")).days
+    except Exception:
+        return None
+
 _LINE = {"MSCU": "MSC", "MEDU": "MSC", "MAEU": "Maersk", "MSKU": "Maersk",
          "CMDU": "CMA CGM", "CGMU": "CMA CGM", "COSU": "COSCO", "OOLU": "OOCL",
          "HLCU": "Hapag-Lloyd", "EGLV": "Evergreen", "ONEY": "ONE", "HDMU": "HMM"}
+
 def _shipping_line(extracted: dict) -> str:
     bl = extracted.get("bill_of_lading", {})
     direct = get_val(bl.get("shipping_line", "")) or get_val(bl.get("carrier", ""))
@@ -68,7 +123,7 @@ def sanitize_data(result: dict) -> dict:
     overall = str(result.get("overall") or cross_match.get("overall_status") or "").upper()
     status = overall if overall in ("PASSED", "REVIEW", "FAILED") else ("FAILED" if errors else "PASSED")
     err_fields = [str(e.get("field", "")) for e in errors if e.get("field")]
-    error_type = ",".join(dict.fromkeys(err_fields)) if err_fields else "None"
+    error_type = ", ".join(dict.fromkeys(err_fields)) if err_fields else "None"
     errors_detail = [{"type": str(e.get("type", "")), "field": str(e.get("field", "")),
                       "message": str(e.get("message", ""))[:160]} for e in errors[:20]]
     amount = safe_float(get_val(invoice.get("total_amount", 0)))
@@ -76,8 +131,73 @@ def sanitize_data(result: dict) -> dict:
     vessel = get_val(bl.get("vessel_name", ""))
     route = get_val(bl.get("port_of_loading", ""))
     docmap = {"invoice": "INVOICE", "packing_list": "PL", "bill_of_lading": "BL"}
-    return {
-        "date": _safe_date(get_val(invoice.get("invoice_date", ""))),
+
+    inv_gw = _kg(_first(extracted, "invoice", "gross_weight", "gross_weight_kg", "total_gross_weight"))
+    pl_gw = _kg(_first(extracted, "packing_list", "gross_weight", "gross_weight_kg", "total_gross_weight"))
+    bl_gw = _kg(_first(extracted, "bill_of_lading", "gross_weight", "gross_weight_kg"))
+    inv_nw = _kg(_first(extracted, "invoice", "net_weight", "net_weight_kg"))
+    pl_nw = _kg(_first(extracted, "packing_list", "net_weight", "net_weight_kg"))
+    gw = inv_gw if inv_gw is not None else (pl_gw if pl_gw is not None else bl_gw)
+    nw = inv_nw if inv_nw is not None else pl_nw
+    inv_qty = _num(_first(extracted, "invoice", "total_quantity", "quantity", "packages"))
+    pl_qty = _num(_first(extracted, "packing_list", "total_quantity", "quantity", "package_count"))
+    qty = inv_qty if inv_qty is not None else pl_qty
+    qvar = None
+    if inv_qty is not None and pl_qty is not None and max(inv_qty, pl_qty) > 0:
+        qvar = round(abs(inv_qty - pl_qty) / max(inv_qty, pl_qty) * 100.0, 2)
+    wvar = None
+    if inv_gw is not None and pl_gw is not None and max(inv_gw, pl_gw) > 0:
+        wvar = round(abs(inv_gw - pl_gw) / max(inv_gw, pl_gw) * 100.0, 2)
+    cbm = _num(_first(extracted, "packing_list", "cbm", "total_cbm", "measurement")) or _num(_first(extracted, "bill_of_lading", "cbm", "total_cbm"))
+    inv_date = _safe_date(get_val(invoice.get("invoice_date", "")))
+    sob = _safe_date_opt(_first(extracted, "bill_of_lading", "shipped_on_board_date", "on_board_date", "date_of_issue"))
+    lc_exp = _safe_date_opt(_first(extracted, "invoice", "lc_expiry_date", "lc_expiry", "latest_shipment_date"))
+    freight = _num(_first(extracted, "invoice", "freight_amount", "freight", "freight_charges")) or _num(_first(extracted, "bill_of_lading", "freight_amount", "freight"))
+    unit_price = _num(_first(extracted, "invoice", "unit_price", "unit_price_avg", "price_per_unit"))
+
+    macro = {
+        "origin_country": get_val(invoice.get("country_of_origin", "")) or None,
+        "destination_country": result.get("destination_country", "") or None,
+        "pol": get_val(bl.get("port_of_loading", "")) or get_val(invoice.get("port_of_loading", "")) or None,
+        "pod": get_val(bl.get("port_of_discharge", "")) or get_val(invoice.get("port_of_discharge", "")) or None,
+        "transshipment_ports": _split_list(_first(extracted, "bill_of_lading", "transshipment_ports", "transshipment_port")),
+        "shipping_line": _shipping_line(extracted) or None,
+        "vessel_route": f"{vessel} -> {route}".strip(" -> ") or None,
+        "invoice_date": inv_date or None,
+        "shipped_on_board_date": sob,
+        "lead_time_days": _days_between(inv_date, sob),
+        "lc_expiry_date": lc_exp,
+        "date_gap_days": _days_between(sob, lc_exp),
+        "hs_code": get_val(invoice.get("hs_code", "")) or None,
+        "total_quantity": qty,
+        "uom": _first(extracted, "invoice", "uom", "unit", "units") or _first(extracted, "packing_list", "uom", "unit"),
+        "gross_weight_kg": gw,
+        "net_weight_kg": nw,
+        "total_cbm": cbm,
+        "container_count": _int(_first(extracted, "bill_of_lading", "container_count", "number_of_containers", "containers")),
+        "container_type": _first(extracted, "bill_of_lading", "container_type", "container_size_type"),
+        "currency": get_val(invoice.get("currency", "")) or None,
+        "value_tier": _value_tier_label(amount),
+        "unit_price_avg": unit_price,
+        "freight_to_value_pct": round(freight / amount * 100.0, 2) if (freight is not None and amount) else None,
+        "incoterms": get_val(invoice.get("incoterms", "")) or None,
+        "payment_terms": get_val(invoice.get("payment_terms", "")) or None,
+        "bank_bic_code": _first(extracted, "invoice", "bank_bic_code", "swift_code", "bic"),
+        "status": {"PASSED": "Passed", "REVIEW": "Warning", "FAILED": "Failed"}.get(status, status),
+        "risk_score": int(round(safe_float(result.get("risk_score", 0.0)))),
+        "weight_variance_pct": wvar,
+        "quantity_variance_pct": qvar,
+        "error_fields": err_fields,
+        "errors_detail": [{"field": e["field"], "issue": e["message"],
+                           "severity": "High" if e["type"] == "CRITICAL_FAIL" else ("Medium" if e["type"] == "WARNING" else "Low")}
+                          for e in errors_detail],
+        "masked_9_columns": {"buyer": "[BUYER_NAME]", "seller": "[SELLER_NAME]", "consignee": "[CONSIGNEE_NAME]",
+                             "invoice_number_hash": hashlib.sha256(inv_no.encode()).hexdigest() if inv_no else "",
+                             "hashed_entity_id": hashlib.sha256(buyer_name.encode()).hexdigest()},
+    }
+
+    m = {
+        "date": inv_date,
         "origin_country": get_val(invoice.get("country_of_origin", "")),
         "destination_country": result.get("destination_country", ""),
         "hs_code": get_val(invoice.get("hs_code", "")),
@@ -94,12 +214,13 @@ def sanitize_data(result: dict) -> dict:
         "pod": get_val(bl.get("port_of_discharge", "")) or get_val(invoice.get("port_of_discharge", "")),
         "shipping_line": _shipping_line(extracted),
         "doc_types_checked": [docmap[k] for k in ("invoice", "packing_list", "bill_of_lading") if extracted.get(k)],
-        "vessel_route": f"{vessel} -> {route}".strip(" ->"),
+        "vessel_route": f"{vessel} -> {route}".strip(" -> "),
         "hashed_entity_id": hashlib.sha256(buyer_name.encode()).hexdigest(),
+        "macro": macro,
     }
+    return m
 
 def save_full_record(analysis_id: str, user_id: str, result: dict, pdf_bytes: bytes, sha256_hash: str, risk_score: float) -> bool:
-    # PDF kahin store NAHI hota; sirf data + SHA-256 fingerprint (QR/tamper-check isi se)
     try:
         supabase = get_supabase_client()
         if not supabase:
