@@ -1,6 +1,6 @@
 import logging
 from datetime import datetime, timezone
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Body
 from pydantic import BaseModel
 from typing import Optional
 from backend.services import database_service
@@ -56,16 +56,10 @@ async def request_payment(p: PayReq, user_id: str = Depends(get_current_user)):
     user_email = (e.data or [{}])[0].get("email")
     if not user_email:
         raise HTTPException(status_code=400, detail="Profile email missing; contact support.")
-    row = {
-        "user_id": user_id,
-        "user_email": user_email,
-        "plan_id": p.plan_id,
-        "amount_usd": p.amount_usd,
-        "method": p.method,
-        "transaction_id": p.transaction_id,
-        "screenshot_url": p.screenshot,
-        "status": "Pending",
-    }
+    row = {"user_id": user_id, "user_email": user_email, "plan_id": p.plan_id,
+           "amount_usd": p.amount_usd, "method": p.method,
+           "transaction_id": p.transaction_id, "screenshot_url": p.screenshot,
+           "status": "Pending"}
     ins = (c.table("payments").insert(row).execute()).data
     return {"ok": True, "id": ins[0]["id"] if ins else None}
 
@@ -73,3 +67,19 @@ async def request_payment(p: PayReq, user_id: str = Depends(get_current_user)):
 async def my_payments(user_id: str = Depends(get_current_user)):
     c = sb()
     return {"payments": (c.table("payments").select("*").eq("user_id", user_id).order("created_at", desc=True).execute()).data or []}
+
+@router.get("/notifications/mine")
+async def my_notifications(user_id: str = Depends(get_current_user)):
+    c = sb()
+    r = c.table("notifications").select("id,kind,title,body,link,read,created_at").eq("user_id", user_id).order("created_at", desc=True).limit(50).execute()
+    return {"notifications": r.data or []}
+
+@router.post("/notifications/read")
+async def mark_notifications_read(payload: dict = Body(default={}), user_id: str = Depends(get_current_user)):
+    c = sb()
+    ids = payload.get("ids") or []
+    q = c.table("notifications").update({"read": True}).eq("user_id", user_id)
+    if ids:
+        q = q.in_("id", ids)
+    q.execute()
+    return {"ok": True}
