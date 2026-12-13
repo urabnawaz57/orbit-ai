@@ -161,7 +161,7 @@ export default function RulesPage() {
                       {locked ? (
                         <span className="px-2 py-0.5 bg-slate-900 text-white text-[10px] font-bold rounded-md flex items-center gap-1"><Lock className="w-3 h-3" /> LOCKED - ALWAYS ON</span>
                       ) : (
-                        <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold rounded-md">OPTIONAL - YOUR CHOICE</span>
+                        <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold rounded-md">{r.executable === false ? "GATED - AWAITING INPUT" : "OPTIONAL - YOUR CHOICE"}</span>
                       )}
                       {r.cite?.lc_only && <span className="px-2 py-0.5 bg-indigo-50 text-indigo-600 text-[10px] font-bold rounded-md">LC-ONLY</span>}
                     </div>
@@ -177,7 +177,7 @@ export default function RulesPage() {
                       <span className="inline-block h-5 w-5 translate-x-6 rounded-full bg-white shadow flex items-center justify-center"><Lock className="w-3 h-3 text-emerald-600" /></span>
                     </span>
                   ) : (
-                    <button onClick={() => toggle(r)} disabled={busy === r.rule_id} title={r.enabled ? "Disable for your account" : "Enable for your account"}
+                    <button onClick={() => toggle(r)} disabled={busy === r.rule_id || r.executable === false} title={r.enabled ? "Disable for your account" : "Enable for your account"}
                       className={"relative inline-flex h-7 w-12 items-center rounded-full transition-colors " + (r.enabled ? "bg-emerald-500" : "bg-slate-300") + (busy === r.rule_id ? " opacity-50" : "")}>
                       {busy === r.rule_id ? <Loader2 className="w-4 h-4 text-white animate-spin" /> : <span className={"inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform " + (r.enabled ? "translate-x-6" : "translate-x-1")} />}
                     </button>
@@ -243,7 +243,7 @@ export default function RulesPage() {
                 ? "Reference entry from the verified legal catalog. It will execute automatically once its document parser and applicability gate are available."
                 : (detail.locked || detail.core)
                   ? "Mandatory integrity check. It always runs on every scan and cannot be disabled, so weight, HS-code, seal and party conflicts can never be silently ignored."
-                  : "Optional check. You can enable or disable it for your own account at any time; the choice is saved per user."}
+                  : detail.status === "gated" ? "Registered legal rule with applicability gate. It produces no findings until its required document parser is live; it can never fake a PASS." : "Optional check. You can enable or disable it for your own account at any time; the choice is saved per user."}
             </p>
           </div>
         </div>

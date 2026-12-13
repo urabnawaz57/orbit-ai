@@ -28,6 +28,16 @@ _MOD = {"Air Transport (MC99)": "MC99", "Customs Declaration (RKC)": "RKC",
  "Contract Layer (UNIDROIT)": "UNIDROIT", "Sale Contract (CISG)": "CISG",
  "Trade Terms (Incoterms 2020)": "INCOTERMS", "Collections (URC 522)": "URC",
  "Guarantees (URDG 758)": "URDG"}
+GATES = {
+    "MC99": {"gate": "G3_AIR", "transport": "air", "lc": "any", "docs": ["air_waybill"]},
+    "RKC": {"gate": "G6_CUSTOMS", "transport": "any", "lc": "any", "docs": ["goods_declaration"]},
+    "HS": {"gate": "G6_CUSTOMS", "transport": "any", "lc": "any", "docs": []},
+    "UNIDROIT": {"gate": "G7_CONTRACT", "transport": "any", "lc": "non_lc", "docs": ["contract"]},
+    "CISG": {"gate": "G7_CONTRACT", "transport": "any", "lc": "non_lc", "docs": ["contract"]},
+    "INCOTERMS": {"gate": "G8_INCOTERMS", "transport": "any", "lc": "any", "docs": []},
+    "URC": {"gate": "G4_COLLECTION", "transport": "any", "lc": "collection", "docs": ["collection_instruction"]},
+    "URDG": {"gate": "G5_GUARANTEE", "transport": "any", "lc": "any", "docs": ["guarantee"]},
+}
 _cache = None
 
 def _master():
@@ -54,14 +64,21 @@ def catalog_list(disabled=None):
                     "enabled": True if locked else (rid not in disabled)})
     for m in _master().get("rules", []):
         rid = m["rule_id"]
-        if rid not in EXECUTABLE_MASTER: continue
         mod = _MOD.get(m.get("category", ""), "CORE")
+        g = GATES.get(mod, {})
+        exe = rid in EXECUTABLE_MASTER
         out.append({"rule_id": rid, "title": m.get("rule_name", rid), "docs": "INV",
-                    "severity": "warning", "core": False, "locked": False,
-                    "enabled": rid not in disabled,
+                    "severity": "critical" if m.get("severity") == "CRITICAL_FAIL" else "warning",
+                    "core": False, "locked": False,
+                    "enabled": exe and rid not in disabled,
                     "desc": m.get("user_error_message", ""), "module": mod,
-                    "cite": {"type": "law", "ref": m.get("legal_reference", ""), "quote": m.get("legal_quote", ""), "module": mod, "lc_only": False},
-                    "executable": True, "status": "active", "validation_logic": m.get("validation_logic", "")})
+                    "cite": {"type": "law", "ref": m.get("legal_reference", ""), "quote": m.get("legal_quote", ""),
+                             "module": mod, "lc_only": g.get("lc") == "lc_only"},
+                    "executable": exe, "status": "active" if exe else "gated",
+                    "gate": g.get("gate", ""), "transport": g.get("transport", "any"),
+                    "lc_scope": g.get("lc", "any"), "required_docs": g.get("docs", []),
+                    "covered_by": COVERED.get(rid),
+                    "validation_logic": m.get("validation_logic", "")})
     return out
 
 def library_list():
