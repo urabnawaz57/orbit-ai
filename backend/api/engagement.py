@@ -11,8 +11,7 @@ router = APIRouter()
 
 def sb():
     c = database_service.get_supabase_client()
-    if not c:
-        raise HTTPException(500, "DB unavailable")
+    if not c: raise HTTPException(500, "DB unavailable")
     return c
 
 class SupportMsg(BaseModel):
@@ -24,8 +23,7 @@ async def send_support(m: SupportMsg, user_id: str = Depends(get_current_user)):
     c = sb()
     th = (c.table("support_threads").select("id,unread_admin").eq("user_id", user_id).eq("status", "open").order("created_at", desc=True).limit(1).execute()).data or []
     if th:
-        tid = th[0]["id"]
-        unread = (th[0].get("unread_admin") or 0) + 1
+        tid = th[0]["id"]; unread = (th[0].get("unread_admin") or 0) + 1
         c.table("support_threads").update({"unread_admin": unread, "last_message_at": datetime.now(timezone.utc).isoformat()}).eq("id", tid).execute()
     else:
         ins = (c.table("support_threads").insert({"user_id": user_id, "subject": m.subject, "unread_admin": 1}).execute()).data
@@ -57,7 +55,7 @@ async def request_payment(p: PayReq, user_id: str = Depends(get_current_user)):
     if not user_email:
         raise HTTPException(status_code=400, detail="Profile email missing; contact support.")
     row = {"user_id": user_id, "user_email": user_email, "plan_id": p.plan_id,
-           "amount_usd": p.amount_usd, "method": p.method,
+           "plan_name": p.plan_name, "amount_usd": p.amount_usd, "method": p.method,
            "transaction_id": p.transaction_id, "screenshot_url": p.screenshot,
            "status": "Pending"}
     ins = (c.table("payments").insert(row).execute()).data
@@ -75,11 +73,10 @@ async def my_notifications(user_id: str = Depends(get_current_user)):
     return {"notifications": r.data or []}
 
 @router.post("/notifications/read")
-async def mark_notifications_read(payload: dict = Body(default={}), user_id: str = Depends(get_current_user)):
+async def mark_read(payload: dict = Body(default={}), user_id: str = Depends(get_current_user)):
     c = sb()
     ids = payload.get("ids") or []
     q = c.table("notifications").update({"read": True}).eq("user_id", user_id)
-    if ids:
-        q = q.in_("id", ids)
+    if ids: q = q.in_("id", ids)
     q.execute()
     return {"ok": True}
