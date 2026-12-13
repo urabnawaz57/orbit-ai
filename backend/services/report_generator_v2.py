@@ -208,8 +208,8 @@ def generate_report(analysis_data: dict, output_path: str = None):
                 conf = err.get("confidence", 0.0)
                 conf_str = " (Regex 100%)" if conf >= 0.95 else (" (AI 90%)" if conf > 0 else "")
                 cite = err.get("cite") or {}
-             cite_str = (" | " + str(cite.get("ref", ""))) if cite.get("ref") else ""
-             full_details = details + conf_str + cite_str
+                cite_str = (" | " + str(cite.get("ref", ""))) if cite.get("ref") else ""
+                full_details = details + conf_str + cite_str
 
                 if "CRITICAL" in estatus or "FAIL" in estatus:
                     lbl, txt_col, bg_col = "CRITICAL FAIL", (153, 27, 27), (254, 226, 226)
