@@ -388,7 +388,12 @@ def run_cross_match(extracted_data: dict, all_text: str = "", destination_countr
     else:
         add("DOCUMENTS_PRESENT", "PASS", "All three documents (Invoice, Packing List, B/L) present.")
 
+    try:
+        from backend.services.rules_catalog import SUPERSEDED as _SUP
+    except ImportError:
+        from services.rules_catalog import SUPERSEDED as _SUP
     for rid, fn in RULE_FNS.items():
+        if rid in _SUP: continue
         if rid in disabled and rid not in CORE_RULES:
             continue
         req = _docs_for(rid)

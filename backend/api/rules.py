@@ -41,7 +41,11 @@ async def field_options():
 async def list_rules(authorization: str = Header(None)):
     uid = _user_id(authorization) or "anon"
     disabled = reg.disabled_for(uid)
-    rules = reg.registry_list()
+    try:
+        from backend.services import rules_catalog as _cat
+    except ImportError:
+        from services import rules_catalog as _cat
+    rules = _cat.catalog_list(disabled)
     for r in rules:
         if "enabled" not in r:
             r["enabled"] = True if r["core"] else (r["rule_id"] not in disabled)
@@ -62,6 +66,7 @@ async def toggle(req: ToggleReq, authorization: str = Header(None)):
     uid = _user_id(authorization)
     if not uid: raise HTTPException(status_code=401, detail="Login required to change rules.")
     if req.rule_id in reg.CORE_RULES: raise HTTPException(status_code=409, detail="Core rule cannot be disabled.")
+    if req.rule_id.startswith("RULE_") and req.rule_id not in _cat.EXECUTABLE_MASTER: raise HTTPException(status_code=409, detail="Catalog rule - gate not executable yet.")
     if req.rule_id.startswith("CUSTOM_"):
         cr = [c for c in reg.load_custom_rules() if ("CUSTOM_" + str(c.get("id",""))[:8]) == req.rule_id]
         if not cr: raise HTTPException(status_code=404, detail="Unknown custom rule.")
