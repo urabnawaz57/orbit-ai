@@ -1,5 +1,9 @@
 import os, time, logging
 logger = logging.getLogger(__name__)
+try:
+    from backend.services.rule_citations import cite_for
+except ImportError:
+    from services.rule_citations import cite_for
 # (id, title, docs, severity, core, desc)  - ALL TEXT IN PROPER ENGLISH
 RULES = [
  ("DOCUMENTS_PRESENT","All 3 documents present","INV+PL+BL","critical",True,"All three documents must be uploaded"),
@@ -65,7 +69,7 @@ def _sb():
     from supabase import create_client
     return create_client(os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_SERVICE_ROLE_KEY"))
 def registry_list():
-    return [{"rule_id": r[0], "title": r[1], "docs": r[2], "severity": r[3], "core": r[4], "desc": r[5]} for r in RULES]
+    return [{"rule_id": r[0], "title": r[1], "docs": r[2], "severity": r[3], "core": r[4], "desc": r[5], "cite": cite_for(r[0])} for r in RULES]
 def disabled_for(user_id):
     key = user_id or "anon"
     now = time.time()

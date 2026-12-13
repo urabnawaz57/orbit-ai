@@ -1,4 +1,4 @@
-﻿from fastapi import APIRouter, UploadFile, File, Form, BackgroundTasks, HTTPException, Request, Depends, Header, Response
+from fastapi import APIRouter, UploadFile, File, Form, BackgroundTasks, HTTPException, Request, Depends, Header, Response
 from fastapi.responses import StreamingResponse
 from fastapi.concurrency import run_in_threadpool
 import shutil, os, tempfile, json, uuid, hashlib, logging, re, base64
@@ -78,7 +78,7 @@ def mask_pii_data(result: dict) -> dict:
 async def analyze_documents_stream(
     request: Request, background_tasks: BackgroundTasks, user_id: str = Depends(get_current_user),
     invoice: UploadFile = File(...), packing_list: UploadFile = File(...), bill_of_lading: UploadFile = File(...),
-    destination_country: str = Form("US")
+    destination_country: str = Form("US"), lc_mode: str = Form("auto")
 ):
     is_allowed, error_msg = await verify_subscription_and_limits(user_id)
     try:
@@ -105,7 +105,7 @@ async def analyze_documents_stream(
             yield f"data: {json.dumps({'progress': 10, 'message': 'Files uploaded. Processing...'})}\n\n"
             result = await run_in_threadpool(
                 combined_analysis_service.analyze_documents,
-                temp_paths.get("invoice"), temp_paths.get("packing_list"), temp_paths.get("bill_of_lading"), destination_country, disabled_rules=disabled_rules
+                temp_paths.get("invoice"), temp_paths.get("packing_list"), temp_paths.get("bill_of_lading"), destination_country, disabled_rules=disabled_rules, lc_mode=lc_mode
             )
             logger.info(f"\n===== 🔍 EXTRACTED DATA =====\n{json.dumps(result.get('extracted', {}), indent=2, default=str)}")
             analysis_id = str(uuid.uuid4())

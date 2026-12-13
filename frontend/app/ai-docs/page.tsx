@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 import React, { useState, useEffect, useRef, ChangeEvent, DragEvent } from "react";
 import { UploadCloud, FileText, X, CheckCircle2, AlertCircle, Loader2, FileBox, Package, ShieldAlert } from "lucide-react";
 import { createBrowserClient } from "@supabase/ssr";
@@ -87,6 +87,7 @@ export default function AIDocsPage() {
   const [resultData, setResultData] = useState<AnalysisResult | null>(null);
   const [pdfBase64, setPdfBase64] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState<FileType | null>(null);
+  const [lcMode, setLcMode] = useState<"auto"|"on"|"off">("auto");
   const abortControllerRef = useRef<AbortController | null>(null);
   const uploadedCount = [files.invoice, files.pl, files.bl].filter(Boolean).length;
   const canAnalyze = uploadedCount >= 2 && status !== "uploading";
@@ -154,6 +155,7 @@ export default function AIDocsPage() {
     formData.append("packing_list", files.pl || blankPdf());
     formData.append("bill_of_lading", files.bl || blankPdf());
     formData.append("destination_country", "US");
+    formData.append("lc_mode", lcMode);
     abortControllerRef.current = new AbortController();
     try {
       const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";

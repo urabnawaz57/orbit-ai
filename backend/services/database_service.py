@@ -1,4 +1,4 @@
-﻿import os
+import os
 import re
 import hashlib
 import logging
@@ -216,6 +216,7 @@ def sanitize_data(result: dict) -> dict:
         "doc_types_checked": [docmap[k] for k in ("invoice", "packing_list", "bill_of_lading") if extracted.get(k)],
         "vessel_route": f"{vessel} -> {route}".strip(" -> "),
         "hashed_entity_id": hashlib.sha256(buyer_name.encode()).hexdigest(),
+        "profile": result.get("profile", {}),
         "macro": macro,
     }
     return m
