@@ -1,4 +1,4 @@
-﻿import os
+import os
 import re
 import time
 import logging
@@ -83,11 +83,17 @@ def analyze_documents(invoice_path=None, packing_list_path=None, bill_of_lading_
 
     checks = list(cross_res.get("checks", []))
     errors = list(cross_res.get("errors", []))
+    try:
+        from backend.services.rules_catalog import run_catalog_checks
+    except ImportError:
+        from services.rules_catalog import run_catalog_checks
+    _catres = run_catalog_checks(extracted_data, all_text, lc_on, disabled_rules)
+    checks.extend(_catres["checks"]); errors.extend(_catres["errors"])
 
     # attach citations (checks by code; errors matched to their check)
     if cites:
         for c in checks:
-            c["cite"] = cites.cite_for(c.get("code", ""))
+            c.setdefault("cite", cites.cite_for(c.get("code", "")))
         for e in errors:
             m = next((c for c in checks if c.get("rule") == e.get("rule") and c.get("message") == e.get("message") and c.get("status") == e.get("type")), None)
             e["cite"] = (m or {}).get("cite") or cites.cite_for("")
