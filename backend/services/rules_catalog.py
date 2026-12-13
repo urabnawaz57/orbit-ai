@@ -8,8 +8,6 @@ except ImportError:
     from services.rule_citations import cite_for
 
 _PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rules_master.json")
-
-# Duplicate aliases: primary rule رکھا جائے گا، یہ skip ہوں گے
 SUPERSEDED = {
  "DATE_HIERARCHY": "X05_DATE_HIERARCHY", "WEIGHT_MATCH": "X08_GROSS_WEIGHT",
  "NET_WEIGHT": "X09_NET_WEIGHT", "INVOICE_REFERENCE": "X04_INVOICE_REF",
@@ -50,20 +48,37 @@ def catalog_list(disabled=None):
         rid = r["rule_id"]
         if rid in SUPERSEDED: continue
         c = r.get("cite") or cite_for(rid)
+        locked = bool(r.get("core"))
         out.append({**r, "module": c.get("module", "CORE"), "cite": c,
-                    "executable": True, "status": "active",
-                    "enabled": True if r.get("core") else (rid not in disabled)})
+                    "executable": True, "locked": locked, "status": "active",
+                    "enabled": True if locked else (rid not in disabled)})
     for m in _master().get("rules", []):
-        rid = m["rule_id"]; mod = _MOD.get(m.get("category", ""), "CORE")
-        exe = rid in EXECUTABLE_MASTER
-        out.append({"rule_id": rid, "title": m.get("rule_name", rid), "docs": "",
-                    "severity": "critical" if m.get("severity") == "CRITICAL_FAIL" else "warning",
-                    "core": False, "enabled": exe and rid not in disabled,
+        rid = m["rule_id"]
+        if rid not in EXECUTABLE_MASTER: continue
+        mod = _MOD.get(m.get("category", ""), "CORE")
+        out.append({"rule_id": rid, "title": m.get("rule_name", rid), "docs": "INV",
+                    "severity": "warning", "core": False, "locked": False,
+                    "enabled": rid not in disabled,
                     "desc": m.get("user_error_message", ""), "module": mod,
                     "cite": {"type": "law", "ref": m.get("legal_reference", ""), "quote": m.get("legal_quote", ""), "module": mod, "lc_only": False},
-                    "executable": exe, "status": ("covered" if rid in COVERED else ("active" if exe else "catalog")),
-                    "covered_by": COVERED.get(rid), "validation_logic": m.get("validation_logic", "")})
+                    "executable": True, "status": "active", "validation_logic": m.get("validation_logic", "")})
     return out
+
+def library_list():
+    out = []
+    for m in _master().get("rules", []):
+        rid = m["rule_id"]
+        if rid in EXECUTABLE_MASTER: continue
+        mod = _MOD.get(m.get("category", ""), "CORE")
+        out.append({"rule_id": rid, "title": m.get("rule_name", rid), "module": mod,
+                    "severity": "critical" if m.get("severity") == "CRITICAL_FAIL" else "warning",
+                    "desc": m.get("user_error_message", ""),
+                    "cite": {"type": "law", "ref": m.get("legal_reference", ""), "quote": m.get("legal_quote", ""), "module": mod},
+                    "validation_logic": m.get("validation_logic", ""),
+                    "covered_by": COVERED.get(rid), "status": "library"})
+    return out
+
+def library_count(): return len(library_list())
 
 def _gv(doc, key):
     f = (doc or {}).get(key)
