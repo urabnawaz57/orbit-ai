@@ -4,7 +4,7 @@ import { Scale, Lock, RefreshCw, ShieldAlert, AlertTriangle, Search, Loader2, X,
 import { createBrowserClient } from "@supabase/ssr";
 
 interface Cite { type?: string; ref?: string; quote?: string; module?: string; lc_only?: boolean; }
-interface Rule { rule_id: string; title: string; docs: string; severity: string; core: boolean; locked?: boolean; enabled: boolean; desc: string; module?: string; cite?: Cite; executable?: boolean; status?: string; covered_by?: string; validation_logic?: string; }
+interface Rule { rule_id: string; title: string; docs: string; severity: string; core: boolean; locked?: boolean; enabled: boolean; desc: string; module?: string; cite?: Cite; executable?: boolean; status?: string; covered_by?: string; validation_logic?: string; gate?: string; transport?: string; lc_scope?: string; }
 interface Stats { total: number; active: number; disabled: number; core: number; critical: number; warning: number; library?: number; locked?: number; }
 const MODULES = ["all", "UCP_ISBP", "INCOTERMS", "HS", "CISG", "UNIDROIT", "URC", "URDG", "MC99", "RKC", "CORE", "STANDARD"];
 const scrollCls = "[scrollbar-width:thin] [scrollbar-color:#0ea5e9_#e2e8f0]";
@@ -20,6 +20,10 @@ export default function RulesPage() {
   const [q, setQ] = useState("");
   const [sev, setSev] = useState<"all" | "critical" | "warning" | "disabled">("all");
   const [mod, setMod] = useState("all");
+  const [gate, setGate] = useState("all");
+  const [trans, setTrans] = useState("all");
+  const [lcs, setLcs] = useState("all");
+  const [stat, setStat] = useState < "all" | "locked" | "optional" | "gated" >("all");
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<any>(null);
   const [detail, setDetail] = useState<Rule | null>(null);
@@ -58,6 +62,14 @@ export default function RulesPage() {
   useEffect(() => { if (tab === "library") loadLibrary(); }, [tab, loadLibrary]);
   useEffect(() => { if (toast) { const t = setTimeout(() => setToast(null), 2500); return () => clearTimeout(t); } }, [toast]);
 
+  const resetRules = async () => {
+    try {
+      const res = await fetch(backendUrl + "/api/rules/reset", { method: "POST", headers: await authHeaders() });
+      if (!res.ok) throw new Error("Reset failed");
+      setToast({ message: "Rule preferences reset to defaults for your account", type: "success" });
+      load();
+    } catch (e: any) { setToast({ message: e.message, type: "error" }); }
+  };
   const toggle = async (r: Rule) => {
     if (r.locked || r.core || !r.executable) return;
     setBusy(r.rule_id);
@@ -75,6 +87,12 @@ export default function RulesPage() {
     const t = (r.title + " " + r.rule_id + " " + r.desc + " " + (r.cite?.ref || "")).toLowerCase();
     if (q && !t.includes(q.toLowerCase())) return false;
     if (mod !== "all" && (r.module || "CORE") !== mod) return false;
+    if (gate !== "all" && (r.gate || "") !== gate) return false;
+    if (trans !== "all" && (r.transport || "any") !== trans) return false;
+    if (lcs !== "all" && (r.lc_scope || "any") !== lcs) return false;
+    if (stat === "locked" && !(r.locked || r.core)) return false;
+    if (stat === "optional" && ((r.locked || r.core) || r.executable === false)) return false;
+    if (stat === "gated" && r.executable !== false) return false;
     if (sev === "critical") return r.severity === "critical";
     if (sev === "warning") return r.severity === "warning";
     if (sev === "disabled") return !r.enabled;
@@ -105,7 +123,7 @@ export default function RulesPage() {
           <h1 className="text-2xl font-extrabold text-slate-900 flex items-center gap-3"><Scale className="w-7 h-7 text-sky-600" /> Compliance Rules</h1>
           <p className="text-sm text-slate-500 mt-1">Every rule cites its source book and article. Locked integrity checks always run; optional checks are your choice. The LC/UCP mode toggle lives on the AI Docs page.</p>
         </div>
-        <button onClick={load} className="self-start p-2.5 bg-white border border-slate-200 rounded-xl hover:bg-slate-50"><RefreshCw className={"w-4 h-4 text-slate-600 " + (loading ? "animate-spin" : "")} /></button>
+        <div className="flex gap-2"><button onClick={resetRules} className="self-start px-4 py-2.5 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 text-sm font-bold text-slate-600">Reset</button><button onClick={load} className="self-start p-2.5 bg-white border border-slate-200 rounded-xl hover:bg-slate-50"><RefreshCw className={"w-4 h-4 text-slate-600 " + (loading ? "animate-spin" : "")} /></button></div>
       </div>
 
       <div className="flex gap-2">
@@ -126,7 +144,21 @@ export default function RulesPage() {
         <div className="relative">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search rule, citation, book..." className="w-full pl-9 pr-4 py-2.5 bg-white border border-slate-200 rounded-xl text-sm outline-none focus:border-sky-500" />
-        </div>
+     </div>
+     <div className="flex flex-wrap gap-2">
+       <select value={gate} onChange={e => setGate(e.target.value)} className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-600">
+         <option value="all">All gates</option><option value="G1_LC">G1 LC</option><option value="G2_SEA">G2 Sea</option><option value="G3_AIR">G3 Air</option><option value="G4_COLLECTION">G4 Collection</option><option value="G5_GUARANTEE">G5 Guarantee</option><option value="G6_CUSTOMS">G6 Customs</option><option value="G7_CONTRACT">G7 Contract</option><option value="G8_INCOTERMS">G8 Incoterms</option>
+       </select>
+       <select value={trans} onChange={e => setTrans(e.target.value)} className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-600">
+         <option value="all">Any transport</option><option value="air">Air only</option><option value="sea">Sea only</option><option value="any">Mode-neutral</option>
+       </select>
+       <select value={lcs} onChange={e => setLcs(e.target.value)} className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-600">
+         <option value="all">Any LC scope</option><option value="any">LC & non-LC</option><option value="lc_only">LC only</option><option value="non_lc">Non-LC only</option><option value="collection">Collection</option>
+       </select>
+       {(["all", "locked", "optional", "gated"] as const).map(s => (
+         <button key={s} onClick={() => setStat(s)} className={"px-3 py-1.5 rounded-full text-xs font-bold capitalize border " + (stat === s ? "bg-slate-900 text-white border-slate-900" : "bg-white text-slate-600 border-slate-200")}>{s}</button>
+       ))}
+     </div>
         <div className={"flex gap-2 overflow-x-auto pb-1 " + scrollCls}>
           {MODULES.map(m => (
             <button key={m} onClick={() => setMod(m)} className={"px-3 py-1.5 rounded-full text-xs font-bold border whitespace-nowrap " + (mod === m ? "bg-slate-900 text-white border-slate-900" : "bg-white text-slate-600 border-slate-200")}>{m === "all" ? "All modules" : m}</button>
