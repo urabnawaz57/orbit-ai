@@ -35,7 +35,7 @@ def gv(doc, key):
         return ""
     f = doc.get(key)
     v = f.get("value") if isinstance(f, dict) else f
-    return "" if v is None else str(v).strip()
+    return "" if v in (None, "MISSING") else str(v).strip()
 
 
 def num(s):

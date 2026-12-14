@@ -4,64 +4,85 @@ import time
 import logging
 from pathlib import Path
 from typing import Optional, Dict, Any, List
+
 logger = logging.getLogger(__name__)
+
 
 def _safe_import(name: str):
     try:
         from importlib import import_module
         for prefix in ("backend.services", "services"):
-            try: return import_module(f"{prefix}.{name}")
-            except ImportError: continue
-    except Exception: pass
+            try:
+                return import_module(f"{prefix}.{name}")
+            except ImportError:
+                continue
+    except Exception:
+        pass
     return None
+
 
 def _empty_response(analysis_id: str, reason: str, status: str = "FAILED") -> dict:
     return {
         "analysis_id": analysis_id, "overall": status, "confidence": 0.0,
         "ai_review": f"Analysis failed: {reason}", "detected_language": "en",
         "documents_count": 0, "extracted": {}, "compliance": [],
-        "cross_match": {"overall_status": status, "executive_summary": {"passed": 0, "warnings": 0, "failures": 0}, "checks": [], "errors": [{"type": "CRITICAL_FAIL", "field": "System", "message": reason}]},
+        "cross_match": {"overall_status": status, "executive_summary": {"passed": 0, "warnings": 0, "failures": 0},
+                        "checks": [], "errors": [{"type": "CRITICAL_FAIL", "field": "System", "message": reason}]},
         "risk_score": 100, "reason": reason,
     }
 
-_LC_DETECT = re.compile(r"(UCP\s*600|subject\s+to\s+ucp|letter\s+of\s+credit|L/C\s*(No|Number)|MT\s*700)", re.I)
 
-def analyze_documents(invoice_path=None, packing_list_path=None, bill_of_lading_path=None, destination_country="US", disabled_rules=None, lc_mode="auto") -> dict:
+_LC_DETECT = re.compile(r"(UCP\s600|subject\s+to\s+ucp|letter\s+of\s+credit|L/C\s(No|Number)|MT\s*700)", re.I)
+_COLL_DETECT = re.compile(r"(URC\s522|COLLECTION\s+INSTRUCTION|DOCUMENTS\s+AGAINST\s+(PAYMENT|ACCEPTANCE)|\bD/P\b|\bD/A\b)", re.I)
+
+
+def analyze_documents(invoice_path=None, packing_list_path=None, bill_of_lading_path=None,
+                      destination_country="US", disabled_rules=None, lc_mode="auto") -> dict:
     t0 = time.time()
     analysis_id = f"anl-{int(t0 * 1000)}"
     print(f"\n[DEBUG] Analyze Started. Destination: {destination_country} | lc_mode={lc_mode}")
+
     parser = _safe_import("document_parser_v2")
     extractor = _safe_import("field_extractor_v2")
     cm = _safe_import("cross_matcher")
     cites = _safe_import("rule_citations")
+
     if not parser or not extractor:
         return _empty_response(analysis_id, "Parser or Extractor missing")
+
     paths = {"invoice": invoice_path, "packing_list": packing_list_path, "bill_of_lading": bill_of_lading_path}
     extracted_data: Dict[str, Any] = {}
     all_text = ""
     parsed_count = 0
     for slot, path in paths.items():
-        if not path: continue
+        if not path:
+            continue
+        abs_path = ""
         try:
             abs_path = str(Path(path).resolve())
-            if not os.path.exists(abs_path): continue
+            if not os.path.exists(abs_path):
+                continue
             raw_text = ""
             parsed = parser.extract_text_any(abs_path)
-            if isinstance(parsed, dict): raw_text = parsed.get("text", "") or ""
+            if isinstance(parsed, dict):
+                raw_text = parsed.get("text", "") or ""
             logger.info(f"[{slot}] Extracted Text Length: {len(raw_text)} chars")
             if raw_text:
                 fields = extractor.extract_fields(raw_text)
                 if isinstance(fields, dict) and fields:
                     extracted_data[slot] = fields
-                    parsed_count += 1
-            all_text += f"\n\n===== {slot.upper()} =====\n{raw_text}"
+                parsed_count += 1
+                all_text += f"\n\n===== {slot.upper()} =====\n{raw_text}"
         except Exception as e:
             logger.error(f"[{slot}] Error: {e}")
         finally:
             try:
-                if os.path.exists(abs_path): os.remove(abs_path)
-                logger.info(f"[{slot}] Auto-purged.")
-            except: pass
+                if abs_path and os.path.exists(abs_path):
+                    os.remove(abs_path)
+                    logger.info(f"[{slot}] Auto-purged.")
+            except Exception:
+                pass
+
     if parsed_count == 0:
         return _empty_response(analysis_id, "No documents parsed. Check files.")
 
@@ -70,32 +91,43 @@ def analyze_documents(invoice_path=None, packing_list_path=None, bill_of_lading_
         (d.get("lc_number") or {}).get("value") not in (None, "", "MISSING")
         for d in extracted_data.values() if isinstance(d, dict)
     )
+    coll_detected = bool(_COLL_DETECT.search(all_text))
     mode = (lc_mode or "auto").lower()
     lc_on = True if mode == "on" else (False if mode == "off" else lc_detected)
+    # URC 522 Art. 4(a)(2), 12(c): when collection detected and mode auto, LC examination OFF
+    if coll_detected and mode == "auto":
+        lc_on = False
 
-    cross_res = {"status": "PASS", "risk_score": 0, "executive_summary": {"passed": 0, "warnings": 0, "failures": 0}, "checks": [], "errors": []}
+    cross_res = {"status": "PASS", "risk_score": 0,
+                 "executive_summary": {"passed": 0, "warnings": 0, "failures": 0},
+                 "checks": [], "errors": []}
     if cm and hasattr(cm, "run_cross_match"):
         try:
             cr = cm.run_cross_match(extracted_data, all_text, destination_country, disabled_rules)
-            if isinstance(cr, dict): cross_res = cr
+            if isinstance(cr, dict):
+                cross_res = cr
         except Exception as e:
             logger.error(f"Cross-match error: {e}")
 
     checks = list(cross_res.get("checks", []))
     errors = list(cross_res.get("errors", []))
+
     try:
         from backend.services.rules_catalog import run_catalog_checks
     except ImportError:
         from services.rules_catalog import run_catalog_checks
     _catres = run_catalog_checks(extracted_data, all_text, lc_on, disabled_rules)
-    checks.extend(_catres["checks"]); errors.extend(_catres["errors"])
+    checks.extend(_catres["checks"])
+    errors.extend(_catres["errors"])
 
     # attach citations (checks by code; errors matched to their check)
     if cites:
         for c in checks:
             c.setdefault("cite", cites.cite_for(c.get("code", "")))
         for e in errors:
-            m = next((c for c in checks if c.get("rule") == e.get("rule") and c.get("message") == e.get("message") and c.get("status") == e.get("type")), None)
+            m = next((c for c in checks if c.get("rule") == e.get("rule")
+                      and c.get("message") == e.get("message")
+                      and c.get("status") == e.get("type")), None)
             e["cite"] = (m or {}).get("cite") or cites.cite_for("")
         lc_only = getattr(cites, "LC_ONLY_CODES", set())
     else:
@@ -104,19 +136,27 @@ def analyze_documents(invoice_path=None, packing_list_path=None, bill_of_lading_
     # LC gate: drop UCP-layer-only findings when LC off
     if not lc_on:
         checks = [c for c in checks if c.get("code") not in lc_only and "To-Order" not in str(c.get("message", ""))]
-        errors = [e for e in errors if "To-Order" not in str(e.get("message", "")) and not any(c.get("code") in lc_only and c.get("message") == e.get("message") for c in cross_res.get("checks", []))]
+        errors = [e for e in errors if "To-Order" not in str(e.get("message", ""))
+                  and not any(c.get("code") in lc_only and c.get("message") == e.get("message")
+                              for c in cross_res.get("checks", []))]
 
-    # de-duplicate identical findings (alias pairs / repeated doc-pairs)
-    seen = set(); dchecks = []
+    # de-duplicate identical findings
+    seen = set()
+    dchecks = []
     for c in checks:
         k = (c.get("rule"), c.get("status"), c.get("message"))
-        if k in seen: continue
-        seen.add(k); dchecks.append(c)
-    seen = set(); derrors = []
+        if k in seen:
+            continue
+        seen.add(k)
+        dchecks.append(c)
+    seen = set()
+    derrors = []
     for e in errors:
         k = (e.get("rule"), e.get("type"), e.get("message"))
-        if k in seen: continue
-        seen.add(k); derrors.append(e)
+        if k in seen:
+            continue
+        seen.add(k)
+        derrors.append(e)
     checks, errors = dchecks, derrors
 
     final_failures = len([e for e in errors if e.get("type") == "CRITICAL_FAIL"])
@@ -124,11 +164,16 @@ def analyze_documents(invoice_path=None, packing_list_path=None, bill_of_lading_
     final_passed = sum(1 for c in checks if c.get("status") == "PASS")
     overall = "FAILED" if final_failures > 0 else ("REVIEW" if final_warnings > 0 else "PASSED")
     risk_score = min(100, final_failures * 30 + final_warnings * 5)
+
     return {
-        "analysis_id": analysis_id, "overall": overall, "confidence": 0.95 if overall == "PASSED" else 0.0,
+        "analysis_id": analysis_id, "overall": overall,
+        "confidence": 0.95 if overall == "PASSED" else 0.0,
         "ai_review": f"Analysis {overall}.", "detected_language": "en",
         "documents_count": parsed_count, "extracted": extracted_data, "compliance": [],
-        "profile": {"lc_mode": mode, "lc_effective": lc_on, "lc_detected": lc_detected},
-        "cross_match": {"overall_status": overall, "executive_summary": {"passed": final_passed, "warnings": final_warnings, "failures": final_failures}, "checks": checks, "errors": errors},
+        "profile": {"lc_mode": mode, "lc_effective": lc_on, "lc_detected": lc_detected,
+                    "collection_detected": coll_detected},
+        "cross_match": {"overall_status": overall,
+                        "executive_summary": {"passed": final_passed, "warnings": final_warnings, "failures": final_failures},
+                        "checks": checks, "errors": errors},
         "risk_score": risk_score,
     }
