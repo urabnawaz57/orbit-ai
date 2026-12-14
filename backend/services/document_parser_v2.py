@@ -1,99 +1,75 @@
-﻿import os
-import re
-import gc
-import shutil
-import logging
-import concurrent.futures
-from typing import Dict, Any, Tuple, List
-
-try:
-    import pymupdf as fitz
-except ImportError:
-    try:
-        import fitz
-    except ImportError:
-        fitz = None
-
-try:
-    import pdfplumber
-except ImportError:
-    pdfplumber = None
-
-import pytesseract
-from PIL import Image
-import numpy as np
-
-try:
-    import cv2
-except ImportError:
-    cv2 = None
-
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+﻿import os, re, glob, logging, subprocess, tempfile
 logger = logging.getLogger(__name__)
 
-# ==========================================
-# FIX: WINDOWS TESSERACT PATH
-# ==========================================
-if os.path.exists(r'C:\Program Files\Tesseract-OCR\tesseract.exe'):
-    pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
-elif os.path.exists('/usr/bin/tesseract'):
-    pytesseract.pytesseract.tesseract_cmd = '/usr/bin/tesseract'
-elif shutil.which('tesseract'):
-    pytesseract.pytesseract.tesseract_cmd = shutil.which('tesseract')
+def _score(text):
+    t = text or ""
+    if not t.strip(): return 0
+    words = re.findall(r"[A-Za-z0-9]+", t)
+    uniq = len(set(w.lower() for w in words))
+    digits = len(re.findall(r"\d", t))
+    return len(t) + uniq * 5 + digits * 2
 
-def clean_text(text: str) -> str:
-    if not text: return ""
-    text = re.sub(r'\n+', '\n', text)
-    text = re.sub(r'[ \t]+', ' ', text)
-    return text.strip()
+def _norm(text):
+    t = (text or "").replace("\u00a0", " ").replace("\ufeff", "")
+    t = re.sub(r"[ \t]+", " ", t)
+    return re.sub(r"\n{3,}", "\n\n", t).strip()
 
-def extract_text_any(file_path: str, lang: str = "en") -> Dict[str, Any]:
-    if not file_path or not os.path.exists(file_path):
-        return {"text": "", "pages": 0, "method": None, "confidence": 0.0, "error": "File not found", "is_suspicious": False, "is_low_quality": False, "warnings": []}
-
-    ext = os.path.splitext(file_path)[1].lower()
-    
-    # Step 1: Digital PDF Extraction (PyMuPDF -> pdfplumber)
-    if ext == '.pdf':
-        text = ""
-        pages = 0
-        if fitz:
+def _eng_pdfplumber(path):
+    import pdfplumber
+    out = []
+    with pdfplumber.open(path) as pdf:
+        for page in pdf.pages:
             try:
-                with fitz.open(file_path) as doc:
-                    pages = len(doc)
-                    text = "".join([page.get_text() + "\n" for page in doc])
-            except Exception: pass
-        
-        if not text and pdfplumber:
-            try:
-                with pdfplumber.open(file_path) as pdf:
-                    pages = len(pdf.pages)
-                    text = "\n".join([page.extract_text() for page in pdf.pages if page.extract_text()])
-            except Exception: pass
+                for tbl in (page.extract_tables() or []):
+                    for row in tbl:
+                        cells = [(c or "").replace("\n", " ").strip() for c in row]
+                        if any(cells): out.append(" | ".join(cells))
+            except Exception:
+                pass
+            out.append(page.extract_text() or "")
+    return "\n".join(out)
 
-        if len(text.strip()) > 50:
-            gc.collect()
-            return {"text": clean_text(text), "pages": pages, "method": "digital", "confidence": 0.99, "error": None, "is_suspicious": False, "is_low_quality": False, "warnings": []}
+def _eng_fitz(path):
+    import fitz
+    with fitz.open(path) as doc:
+        return "\n".join((p.get_text("text") or "") for p in doc)
 
-    # Step 2: Fallback to OCR
-    if not shutil.which('tesseract') and not os.path.exists(r'C:\Program Files\Tesseract-OCR\tesseract.exe'):
-        return {"text": "", "pages": 0, "method": None, "confidence": 0.0, "error": "Tesseract missing", "is_suspicious": False, "is_low_quality": False, "warnings": []}
+def _eng_pypdf(path):
+    from pypdf import PdfReader
+    return "\n".join((pg.extract_text() or "") for pg in PdfReader(path).pages)
 
-    try:
-        text = ""
-        pages = 0
-        if ext == '.pdf':
-            with fitz.open(file_path) as doc:
-                pages = len(doc)
-                for page in doc:
-                    pix = page.get_pixmap(dpi=200)
-                    img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                    text += pytesseract.image_to_string(img, lang='eng') + "\n"
-        else:
-            img = Image.open(file_path)
-            pages = 1
-            text += pytesseract.image_to_string(img, lang='eng')
-            
-        return {"text": clean_text(text), "pages": pages, "method": "tesseract", "confidence": 0.85, "error": None, "is_suspicious": False, "is_low_quality": False, "warnings": []}
-    except Exception as e:
-        return {"text": "", "pages": 0, "method": "failed", "confidence": 0.0, "error": f"OCR Error: {e}", "is_suspicious": False, "is_low_quality": False, "warnings": []}
+def _eng_pdfminer(path):
+    from pdfminer.high_level import extract_text
+    return extract_text(path)
+
+def _eng_ocr(path):
+    tmp = tempfile.mkdtemp()
+    subprocess.run(["pdftoppm", "-png", "-r", "300", path, os.path.join(tmp, "pg")],
+                   check=True, capture_output=True, timeout=600)
+    texts = []
+    for f in sorted(glob.glob(os.path.join(tmp, "pg-*.png"))):
+        r = subprocess.run(["tesseract", f, "stdout", "-l", "eng+ara"],
+                           capture_output=True, text=True, timeout=600)
+        texts.append(r.stdout)
+    return "\n".join(texts)
+
+_ENGINES = [("pdfplumber", _eng_pdfplumber), ("fitz", _eng_fitz),
+            ("pypdf", _eng_pypdf), ("pdfminer", _eng_pdfminer)]
+
+def extract_text_any(path):
+    best, best_name, best_score = "", "", 0
+    for name, fn in _ENGINES:
+        try:
+            t = _norm(fn(path)); s = _score(t)
+            if s > best_score: best, best_name, best_score = t, name, s
+        except Exception as e:
+            logger.warning(f"parser engine {name} failed: {e}")
+    if best_score < 300:
+        try:
+            t = _norm(_eng_ocr(path)); s = _score(t)
+            if s > best_score: best, best_name, best_score = t, "ocr", s
+        except Exception as e:
+            logger.warning(f"OCR fallback failed: {e}")
+    if not best:
+        logger.error(f"ALL parser engines failed for {path}")
+    return {"text": best, "engine": best_name or "none", "chars": len(best)}
