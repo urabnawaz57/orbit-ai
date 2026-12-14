@@ -22,7 +22,7 @@ def _garbled_ratio(text):
     return len(_GARBLED_RE.findall(text)) / max(len(text), 1)
 
 def _norm(text):
-    """Column spacing (2+ spaces) محفوظ رکھتا ہے تاکہ table columns ضم نہ ہوں۔"""
+    """Column spacing (2+ spaces) اور pipes محفوظ رکھتا ہے۔"""
     if not text:
         return ""
     t = (text.replace("\u00a0", " ").replace("\ufeff", "")
