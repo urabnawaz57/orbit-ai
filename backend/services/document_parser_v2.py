@@ -14,7 +14,8 @@ def _score(text):
     uniq    = len(set(w.lower() for w in words))
     digits  = len(_DIGIT_RE.findall(t))
     garbage = len(_GARBLED_RE.findall(t))
-    return len(t) + uniq * 5 + digits * 2 - garbage * 20
+    pipes   = t.count("|")
+    return len(t) + uniq * 5 + digits * 2 + pipes * 3 - garbage * 20
 
 def _garbled_ratio(text):
     if not text:
@@ -22,7 +23,6 @@ def _garbled_ratio(text):
     return len(_GARBLED_RE.findall(text)) / max(len(text), 1)
 
 def _norm(text):
-    """Column spacing (2+ spaces) اور pipes محفوظ رکھتا ہے۔"""
     if not text:
         return ""
     t = (text.replace("\u00a0", " ").replace("\ufeff", "")
@@ -33,29 +33,117 @@ def _norm(text):
     t = re.sub(r"\n{3,}", "\n\n", t)
     return "\n".join(line.rstrip() for line in t.splitlines()).strip()
 
+def _words_to_lines(words, y_tol=3.5, gap_thresh=14.0):
+    """Coordinates سے visual rows بناتا ہے اور columns کو ' | ' سے الگ کرتا ہے۔"""
+    if not words:
+        return []
+    norm = []
+    for w in words:
+        if isinstance(w, dict):
+            txt = (w.get("text") or "").strip()
+            if not txt:
+                continue
+            x0  = float(w.get("x0", w.get("x", 0)))
+            x1  = float(w.get("x1", x0 + len(txt) * 5))
+            top = float(w.get("top", w.get("y0", w.get("y", 0))))
+            bot = float(w.get("bottom", w.get("y1", top + 10)))
+            norm.append({"text": txt, "x0": x0, "x1": x1, "top": top, "bottom": bot})
+        elif isinstance(w, (list, tuple)) and len(w) >= 5:
+            txt = str(w[4]).strip()
+            if not txt:
+                continue
+            norm.append({"text": txt, "x0": float(w[0]), "x1": float(w[2]),
+                         "top": float(w[1]), "bottom": float(w[3])})
+    if not norm:
+        return []
+    norm.sort(key=lambda x: (round(x["top"], 1), x["x0"]))
+
+    rows, cur, cur_top = [], [], None
+    for w in norm:
+        if cur_top is None or abs(w["top"] - cur_top) <= y_tol:
+            cur.append(w)
+            if cur_top is None:
+                cur_top = w["top"]
+        else:
+            rows.append(cur)
+            cur = [w]
+            cur_top = w["top"]
+    if cur:
+        rows.append(cur)
+
+    out = []
+    for row in rows:
+        row.sort(key=lambda x: x["x0"])
+        cells = []
+        cell_words = [row[0]["text"]]
+        prev_x1 = row[0]["x1"]
+        for w in row[1:]:
+            gap = w["x0"] - prev_x1
+            if gap > gap_thresh:
+                cells.append(" ".join(cell_words).strip())
+                cell_words = [w["text"]]
+            else:
+                cell_words.append(w["text"])
+            prev_x1 = max(prev_x1, w["x1"])
+        cells.append(" ".join(cell_words).strip())
+        cells = [c for c in cells if c]
+        if not cells:
+            continue
+        out.append(" | ".join(cells) if len(cells) > 1 else cells[0])
+    return out
+
 def _eng_pdfplumber(path):
     import pdfplumber
-    out = []
+    out, seen = [], set()
     with pdfplumber.open(path) as pdf:
         for page in pdf.pages:
+            got_table = False
             try:
                 for tbl in (page.extract_tables() or []):
                     for row in tbl:
                         cells = [re.sub(r"\s+", " ", str(c)).strip() if c else "" for c in row]
                         if any(cells):
-                            out.append(" | ".join(cells))
+                            line = " | ".join(cells)
+                            if line not in seen:
+                                seen.add(line)
+                                out.append(line)
+                                got_table = True
             except Exception:
                 pass
             try:
-                out.append(page.extract_text() or "")
+                words = page.extract_words(
+                    keep_blank_chars=False, use_text_flow=False,
+                    extra_attrs=["fontname", "size"],
+                )
+                for line in _words_to_lines(words):
+                    if line not in seen:
+                        seen.add(line)
+                        out.append(line)
             except Exception:
                 pass
+            if not got_table and not any(seen):
+                try:
+                    t = page.extract_text() or ""
+                    if t.strip():
+                        out.append(t)
+                except Exception:
+                    pass
     return "\n".join(out)
 
 def _eng_fitz(path):
     import fitz
+    out, seen = [], set()
     with fitz.open(path) as doc:
-        return "\n".join((p.get_text("text") or "") for p in doc)
+        for page in doc:
+            try:
+                words = page.get_text("words")
+                for line in _words_to_lines(words):
+                    if line not in seen:
+                        seen.add(line)
+                        out.append(line)
+            except Exception:
+                pass
+    return "\n".join(out)
 
 def _eng_pypdf(path):
     from pypdf import PdfReader
