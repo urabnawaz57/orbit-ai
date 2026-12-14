@@ -8,23 +8,27 @@ try:
 except ImportError:
     from services import rules_registry as reg
     from services import rules_catalog as _cat
+
 logger = logging.getLogger(__name__)
 router = APIRouter()
 ADMIN_PASSWORD = os.getenv("ORBIT_ADMIN_PASSWORD", "OrbitMaster@2026!")
+
 FIELDS = ["invoice_number", "invoice_date", "seller_name", "buyer_name", "total_amount", "currency", "incoterms",
           "hs_code", "country_of_origin", "net_weight", "gross_weight", "number_of_packages", "cbm",
           "container_number", "seal_number", "vessel_name", "voyage_number", "port_of_loading",
           "port_of_discharge", "freight_terms", "mark_and_numbers", "goods_description", "notify_party",
           "quantity", "bl_number", "bl_date"]
 
+
 def _user_id(authorization):
-    if not authorization or not authorization.startswith("Bearer "): return None
+    if not authorization or not authorization.startswith("Bearer "):
+        return None
     try:
         import re as _re
         from supabase import create_client
         raw_url = os.getenv("SUPABASE_URL") or ""
         raw_key = os.getenv("SUPABASE_ANON_KEY") or ""
-        m = _re.search(r"https?://([a-z0-9-]+\.supabase\.co)", raw_url)
+        m = _re.search(r"https?://([a-z0-9-]+.supabase.co)", raw_url)
         url = f"https://{m.group(1)}" if m else raw_url.strip()
         key = _re.sub(r"[^A-Za-z0-9._-]", "", raw_key)
         u = create_client(url, key).auth.get_user(authorization[7:])
@@ -32,12 +36,16 @@ def _user_id(authorization):
     except Exception:
         return None
 
+
 def _master(x_admin_key):
-    if x_admin_key != ADMIN_PASSWORD: raise HTTPException(status_code=403, detail="Master key required.")
+    if x_admin_key != ADMIN_PASSWORD:
+        raise HTTPException(status_code=403, detail="Master key required.")
+
 
 @router.get("/fields")
 async def field_options():
     return {"fields": FIELDS}
+
 
 @router.get("")
 async def list_rules(authorization: str = Header(None)):
@@ -55,23 +63,46 @@ async def list_rules(authorization: str = Header(None)):
              "library": len(library)}
     return {"rules": rules, "library": library, "stats": stats}
 
+
 @router.get("/library")
 async def legal_library():
     return {"library": _cat.library_list()}
+
 
 class ToggleReq(BaseModel):
     rule_id: str
     enabled: bool
 
+
 @router.post("/toggle")
 async def toggle(req: ToggleReq, authorization: str = Header(None)):
     uid = _user_id(authorization)
-    if not uid: raise HTTPException(status_code=401, detail="Login required to change rules.")
-    if req.rule_id in reg.CORE_RULES: raise HTTPException(status_code=409, detail="Core integrity rule cannot be disabled.")
-    if req.rule_id.startswith("RULE_") and req.rule_id not in _cat.EXECUTABLE_MASTER:
-        raise HTTPException(status_code=409, detail="Reference-only rule; not executable yet.")
+    if not uid:
+        raise HTTPException(status_code=401, detail="Login required to change rules.")
+    if req.rule_id in reg.CORE_RULES:
+        raise HTTPException(status_code=409, detail="Core integrity rule cannot be disabled.")
+    # NEW: locked legal master rules (CRITICAL_FAIL in master) cannot be toggled off
+    if req.enabled is False and req.rule_id in _cat.locked_master_ids():
+        raise HTTPException(status_code=409, detail="Locked legal rule (penalty-bearing) cannot be disabled.")
+    if req.enabled is False and req.rule_id in _cat.locked_master_ids():
+        raise HTTPException(status_code=409, detail="Locked legal rule (penalty-bearing) cannot be disabled.")
     reg.set_rule(uid, req.rule_id, req.enabled)
     return {"ok": True}
+
+
+@router.post("/reset")
+async def reset_rules(authorization: str = Header(None)):
+    """Delete all per-user rule_settings rows, returning user to defaults."""
+    uid = _user_id(authorization)
+    if not uid:
+        raise HTTPException(status_code=401, detail="Login required to reset rules.")
+    from supabase import create_client
+    sb = create_client(os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_SERVICE_ROLE_KEY"))
+    sb.table("rule_settings").delete().eq("user_id", uid).execute()
+    reg._cache.pop(uid, None)
+    logger.info(f"rule_settings reset for user {uid}")
+    return {"ok": True}
+
 
 class CustomReq(BaseModel):
     title: str
@@ -84,17 +115,22 @@ class CustomReq(BaseModel):
     tolerance: float = 1.0
     severity: str = "WARNING"
 
+
 @router.get("/custom")
 async def custom_list(x_admin_key: str = Header(None)):
     _master(x_admin_key)
     return {"rules": reg.load_custom_rules()}
 
+
 @router.post("/custom")
 async def custom_create(req: CustomReq, x_admin_key: str = Header(None)):
     _master(x_admin_key)
-    if not req.title.strip(): raise HTTPException(status_code=422, detail="Title required.")
-    if req.field_a not in FIELDS or req.field_b not in FIELDS: raise HTTPException(status_code=422, detail="Unknown field.")
-    if req.match_type not in ("exact", "fuzzy", "numeric", "presence"): raise HTTPException(status_code=422, detail="Bad match_type.")
+    if not req.title.strip():
+        raise HTTPException(status_code=422, detail="Title required.")
+    if req.field_a not in FIELDS or req.field_b not in FIELDS:
+        raise HTTPException(status_code=422, detail="Unknown field.")
+    if req.match_type not in ("exact", "fuzzy", "numeric", "presence"):
+        raise HTTPException(status_code=422, detail="Bad match_type.")
     row = {"id": str(uuid.uuid4()), "title": req.title.strip(), "descr": (req.descr or "").strip(),
            "doc_a": req.doc_a, "field_a": req.field_a, "doc_b": req.doc_b, "field_b": req.field_b,
            "match_type": req.match_type, "tolerance": req.tolerance,
@@ -107,9 +143,11 @@ async def custom_create(req: CustomReq, x_admin_key: str = Header(None)):
     logger.info(f"Master added custom rule: {row['title']}")
     return {"ok": True, "id": row["id"]}
 
+
 class CustomToggle(BaseModel):
     id: str
     enabled: bool
+
 
 @router.post("/custom/toggle")
 async def custom_toggle(req: CustomToggle, x_admin_key: str = Header(None)):
@@ -119,6 +157,7 @@ async def custom_toggle(req: CustomToggle, x_admin_key: str = Header(None)):
     sb.table("custom_rules").update({"enabled": req.enabled}).eq("id", req.id).execute()
     reg._cache.pop("custom", None)
     return {"ok": True}
+
 
 @router.delete("/custom/{rid}")
 async def custom_delete(rid: str, x_admin_key: str = Header(None)):
