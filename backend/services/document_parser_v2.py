@@ -2,6 +2,7 @@ import os, re, glob, logging, subprocess, tempfile, shutil
 
 logger = logging.getLogger(__name__)
 
+# ---------- scoring / normalisation ----------
 _WORD_RE    = re.compile(r"[A-Za-z]+")
 _DIGIT_RE   = re.compile(r"\d")
 _GARBLED_RE = re.compile(r"[\ufffd\ue000-\uf8ff]|[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -22,15 +23,19 @@ def _garbled_ratio(text):
     return len(_GARBLED_RE.findall(text)) / max(len(text), 1)
 
 def _norm(text):
+    """Preserve column spacing (2+ spaces) for layout parsing."""
     if not text:
         return ""
     t = (text.replace("\u00a0", " ").replace("\ufeff", "")
              .replace("\u200b", "").replace("\u200e", "").replace("\u200f", ""))
     t = re.sub(r"\r\n?", "\n", t)
-    t = re.sub(r"[ \t]+", " ", t)
+    t = t.replace("\t", "    ")
+    # only collapse very long runs, keep 2+ as column separators
+    t = re.sub(r" {10,}", "        ", t)
     t = re.sub(r"\n{3,}", "\n\n", t)
-    return t.strip()
+    return "\n".join(line.rstrip() for line in t.splitlines()).strip()
 
+# ---------- engines ----------
 def _eng_pdfplumber(path):
     import pdfplumber
     out = []
