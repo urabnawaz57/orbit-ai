@@ -5,6 +5,7 @@ logger = logging.getLogger(__name__)
 _WORD_RE    = re.compile(r"[A-Za-z]+")
 _DIGIT_RE   = re.compile(r"\d")
 _GARBLED_RE = re.compile(r"[\ufffd\ue000-\uf8ff]|[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_CURRENCY_TOKEN_RE = re.compile(r"^\([A-Z]{3}\)$")
 
 def _score(text):
     t = text or ""
@@ -33,8 +34,7 @@ def _norm(text):
     t = re.sub(r"\n{3,}", "\n\n", t)
     return "\n".join(line.rstrip() for line in t.splitlines()).strip()
 
-def _words_to_lines(words, y_tol=3.5, gap_thresh=14.0):
-    """Coordinates سے visual rows بناتا ہے اور columns کو ' | ' سے الگ کرتا ہے۔"""
+def _words_to_lines(words, y_tol=3.5, gap_thresh=16.0):
     if not words:
         return []
     norm = []
@@ -74,12 +74,14 @@ def _words_to_lines(words, y_tol=3.5, gap_thresh=14.0):
     out = []
     for row in rows:
         row.sort(key=lambda x: x["x0"])
-        cells = []
-        cell_words = [row[0]["text"]]
+        cells, cell_words = [], [row[0]["text"]]
         prev_x1 = row[0]["x1"]
         for w in row[1:]:
             gap = w["x0"] - prev_x1
-            if gap > gap_thresh:
+            # never split '(USD)' / '(EUR)' currency token away from previous cell
+            if _CURRENCY_TOKEN_RE.match(w["text"]) and gap <= 28:
+                cell_words.append(w["text"])
+            elif gap > gap_thresh:
                 cells.append(" ".join(cell_words).strip())
                 cell_words = [w["text"]]
             else:
@@ -111,10 +113,8 @@ def _eng_pdfplumber(path):
             except Exception:
                 pass
             try:
-                words = page.extract_words(
-                    keep_blank_chars=False, use_text_flow=False,
-                    extra_attrs=["fontname", "size"],
-                )
+                words = page.extract_words(keep_blank_chars=False, use_text_flow=False,
+                                           extra_attrs=["fontname", "size"])
                 for line in _words_to_lines(words):
                     if line not in seen:
                         seen.add(line)
