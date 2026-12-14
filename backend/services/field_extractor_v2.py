@@ -1,150 +1,197 @@
-﻿import os
-import re
-import json
-import logging
-import concurrent.futures
-from typing import Dict, Any, List, Tuple
-from dateutil import parser as date_parser
-
+import re, logging
 logger = logging.getLogger(__name__)
 
-_ai_router = None
-try:
-    from services import api_router as _ai_router
-except ImportError:
-    try:
-        from . import api_router as _ai_router
-    except ImportError:
-        pass
+# ---------- helpers ----------
+def _clean_num(s):
+    if s is None: return ""
+    s = str(s).strip()
+    s = re.sub(r"(?i)\b(usd|eur|gbp|cny|rs|pk|kgs?|kg|mt|lbs?|cbm|m3|units?|crates?|cartons?|pcs|pieces)\b", "", s)
+    s = s.replace(" ", "")
+    # European decimal comma: 1234,56 -> 1234.56 ; thousands: 12,400.00 -> 12400.00
+    if re.fullmatch(r"\d{1,3}(,\d{3})+(.\d+)?", s):
+        s = s.replace(",", "")
+    elif re.fullmatch(r"\d+,\d{1,2}", s):
+        s = s.replace(",", ".")
+    else:
+        s = s.replace(",", "")
+    return s.strip()
 
-CRITICAL_FIELDS = ["total_amount", "gross_weight", "buyer_name", "seller_name"]
-NUMBER_FIELDS = {"total_amount", "gross_weight", "net_weight", "quantity",
-                 "number_of_packages", "insurance_amount"}
-DATE_FIELDS = {"invoice_date", "bl_date"}
+def _snippet(text, m, width=90):
+    a = max(0, m.start() - 20); b = min(len(text), m.end() + width)
+    return re.sub(r"\s+", " ", text[a:b]).strip()
 
+def _first(patterns, text):
+    for pat in patterns:
+        m = re.search(pat, text, re.I | re.S)
+        if m:
+            val = (m.group(1) or "").strip()
+            if val:
+                return val, _snippet(text, m)
+    return None, None
+
+# label-anchored value patterns (value = group 1). Order = priority.
 PATTERNS = {
-    "invoice_number": [r"(?i)(?:Invoice|Inv|Facture|Factura)(?:\s*(?:No|Number|#).?)?[\s:.-#]+((?!INVOICE)[A-Z0-9][A-Z0-9-/]{2,24})\b"],
-    # PL par invoice reference
-    "pl_invoice_number": [r"(?i)(?:Invoice|Inv)(?:\s*(?:No|Number|#|Ref).?)?[\s:.-#]+((?!INVOICE)[A-Z0-9][A-Z0-9-/]{2,24})\b"],
-    # FIXED: B/L ke andar Invoice Ref
-    "bl_invoice_ref": [r"(?i)(?:Commercial\s+Invoice\s+Ref|Invoice\s+Ref)[\s:.-#]*(INV-[A-Z0-9-]+)\b"],
-    "bl_invoice_number": [r"(?i)(?:Commercial\s+Invoice\s+Ref|Invoice\s+Ref|Invoice\s+No)[\s:.-#]*(INV-[A-Z0-9-]+)\b"],
-    "bl_number": [r"(?i)(?:B/L|Bill\s+of\s+Lading)(?:\s*(?:No|Number|#).?)?[\s:.-#]+((?!BILL)[A-Z0-9][A-Z0-9-/]{5,25})\b"],
-    "po_number": [r"(?i)(?:P.?O.?|Purchase\s+Order)(?:\s*(?:No|Number).?)?[\s:.-#]+((?!ORDER)[A-Z0-9][A-Z0-9-/]{3,20})\b"],
-    "invoice_date": [r"(?i)(?:Invoice\s+Date|Date)[\s:.-]*(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})\b"],
-    "bl_date": [r"(?i)(?:B/L\s+Date|Shipped\s+on\s+Board|Date)[\s:.-]*(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})\b"],
-    # FIXED: GE label "Seller/Shipper Name and Address:" + next-line value
-    "seller_name": [
-        r"(?i)(?:Shipper|Seller|Exporter|Supplier)(?:\s*/\s*(?:Shipper|Seller))?(?:\s+(?:Name\s*(?:and|&)\s*Address|Name))?\s*[:#]?\s*\n?\s*([A-Za-z0-9][A-Za-z0-9\s&.,'()-]{2,60})(?=\n|$)",
-        r"(?i)(?:Shipper|Seller|Exporter)[\s:.-]+(?:Name:?[\s]+)?([A-Za-z0-9][A-Za-z0-9\s&.,'()-]{2,60})(?=\n|$)"
-    ],
-    # FIXED: Ship To / Sold To = consignee (GE + Pfizer labels) + next-line value
-    "buyer_name": [
-        r"(?i)(?:Consignee|Buyer|Importer|Ship\s+To|Sold\s+To)(?:\s+(?:Party|Name\s*(?:and|&)\s*Address|Name))?\s*[:#]?\s*\n?\s*([A-Za-z0-9][A-Za-z0-9\s&.,'()-]{2,60})(?=\n|$)",
-        r"(?i)(?:Consignee|Buyer|Importer)[\s:.-]+(?:Name:?[\s]+)?([A-Za-z0-9][A-Za-z0-9\s&.,'()-]{2,60})(?=\n|$)"
-    ],
-    "consignee": [r"(?i)(?:Consignee|Ship\s+To)(?:\s+(?:Party|Name\s*(?:and|&)\s*Address))?\s*[:#]?\s*\n?\s*([A-Za-z0-9][A-Za-z0-9\s&.,'()-]{2,60})(?=\n|$)"],
-    "shipper_name": [r"(?i)(?:Shipper|Seller/Shipper|Exporter)(?:\s+(?:Name\s*(?:and|&)\s*Address))?\s*[:#]?\s*\n?\s*([A-Za-z0-9][A-Za-z0-9\s&.,'()-]{2,60})(?=\n|$)"],
-    # FIXED: Total Amount ab "Total Value: USD 19,955.00" bhi pakray ga
-    "total_amount": [
-        r"(?i)(?:Total\s+Value|Total\s+Amount|Total|Grand\s+Total)[\s:.-]*(?:USD|EUR|GBP|AED|SAR|PKR)?[\s$€£]*([\d,]+(?:\.\d{1,2})?)\b",
-        r"(?i)Total\s+Invoice\s+Value\s*(?:USD|EUR|GBP)?[\s$€£]*([\d,]+(?:\.\d{1,2})?)"
-    ],
-    # FIXED: "Total Gross Weight(KG):" paren format
-    "gross_weight": [r"(?i)(?:Total\s+Gross\s+Weight|Gross\s+Weight|Gross\s+Wt\.?)(?:\s*\((?:KG|KGS)\))?\s*[:#]?\s*([\d,]+(?:\.\d{1,3})?)\s*(?:KGS|KG)?\b"],
-    # FIXED: "Total Net Weight(KG):" paren format
-    "net_weight": [r"(?i)(?:Total\s+Net\s+Weight|Net\s+Weight|Net\s+Wt\.?|N\.W\.)(?:\s*\((?:KG|KGS)\))?\s*[:#]?\s*([\d,]+(?:\.\d{1,3})?)\s*(?:KGS|KG)?\b"],
-    # FIXED: Foreign Port of Export = POL
-    "port_of_loading": [
-        r"(?i)(?:Foreign\s+Port\s+of\s+Export|Port\s+of\s+Export|Port\s+of\s+Loading|Port\s+of\s+Shipment|Loading\s+Port|POL)[\s:.-]+([A-Za-z][A-Za-z\s,.-]{2,40})(?=\n|$)"
-    ],
-    # FIXED: Port of Entry = POD
-    "port_of_discharge": [
-        r"(?i)(?:Port\s+of\s+Entry|Port\s+of\s+Discharge|Port\s+of\s+Destination|Discharge\s+Port|Unloading\s+Port|POD)[\s:.-]+([A-Za-z][A-Za-z\s,.-]{2,40})(?=\n|$)"
-    ],
-    # FIXED: vessel name "/" se pehle kat-ta hai
-    "vessel_name": [
-        r"(?i)(?:Vessel\s*(?:Name)?\s*/\s*Voy(?:age)?\.?\s*(?:No\.?|Number)?|Vessel\s*(?:Name)?|Carrier\s+Vessel)\s*[:#]?\s*([A-Za-z][A-Za-z0-9 .\-]{2,40}?)(?=\s*/|\n|$)"
-    ],
-    # FIXED: voyage alag (026E / 099W)
-    "voyage_number": [
-        r"(?i)Voy(?:age)?\.?\s*(?:No\.?|Number)?\s*[:#]?\s*([0-9]{2,4}[A-Z]?)\b",
-        r"/\s*(\d{3,4}[A-Z])\b"
-    ],
-    "incoterms": [
-        r"(?i)Incoterms\s*(?:Rule\s*(?:and\s+Place)?)?\s*[:#]?\s*\b(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b",
-        r"\b(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b"
-    ],
-    "country_of_origin": [r"(?i)(?:Country\s+of\s+Origin|Made\s+In(?:\s*\([^)]*\))?)\s*[:#]?\s*([A-Za-z][A-Za-z\s]{2,40})(?=\n|$)"],
-    "container_number": [r"\b([A-Z]{4}\d{7})\b"],
-    # FIXED: seal - container token skip hota hai loop mein
-    "seal_number": [r"(?i)Seal\s*(?:No\.?|Number|Num|#)?\s*[:#\-]?\s*([A-Z0-9][A-Z0-9\-]{3,20})\b"],
-    "freight_terms": [
-        r"(?i)(?:Freight\s*(?:Terms)?|Freight\s*&?\s*Charges?)\s*[:#]?\s*(PREPAID|COLLECT)\b",
-        r"\bFREIGHT\s+(PREPAID|COLLECT)\b"
-    ],
-    "notify_party": [r"(?i)Notify\s+Party\s*[:#]?\s*\n?\s*([A-Za-z0-9][A-Za-z0-9\s&.,'()-]{3,80})(?=\n|$)"],
-    "mark_and_numbers": [r"(?i)(?:Shipping\s+)?Marks?\s*(?:&|And)?\s*(?:Numbers?|Nos?\.?)?\s*[:#]?\s*([A-Z0-9][A-Z0-9 /\-.]{3,80})"],
-    "number_of_packages": [
-        r"(?i)(?:Total\s+(?:Outer\s+)?(?:Packages|Cartons|Ctns|Boxes)|No\.?\s*of\s+Packages|Total\s+Packages)\s*[:#]?\s*(\d[\d,]{0,6})",
-        r"(?i)(\d[\d,]{0,6})\s*(?:Cartons|Ctns|Packages|Pkgs|Boxes|Cases)\b"
-    ],
-    "hs_code": [r"(?i)(?:HS\s+(?:Tariff\s+)?Code|HTS\s+Code|Tariff\s+Code|HS\s+Code)\s*[:#]?\s*(\d{4}\.\d{2}(?:\.\d{2,6})?|\d{6,10})"],
-    "currency": [r"(?i)Currency\s*[:#]?\s*(USD|EUR|GBP|AED|SAR|PKR|JPY|CNY|CHF|CAD|AUD)\b"],
-    "goods_description": [r"(?i)(?:Description\s+of\s+(?:Goods|Merchandise)|Cargo\s+Description|Commodity|Description)\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9\s,.\-()]{5,120})(?=\n|$)"],
-    "payment_terms": [r"(?i)(?:Terms\s+of\s+Payment|Payment\s+Terms|Terms)\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9\s,.\-]{2,40})(?=\n|$)"],
-    "vat_number": [r"(?i)(?:VAT|Tax\s+ID|Exporter\s+ID)\s*(?:No\.?|Number|#)?\s*[:#]?\s*([A-Z]{0,2}[A-Z0-9]{6,15})\b"],
-    "eori": [r"(?i)\bEORI\s*(?:No\.?|Number)?\s*[:#]?\s*([A-Z]{2}[A-Z0-9]{13})\b"],
-    "eccn": [r"(?i)\bECCN\s*[:#]?\s*([0-9][A-Z][0-9A-Z]{2,5})\b"],
-    "lc_number": [r"(?i)(?:L/C|Letter\s+of\s+Credit|LC)\s*(?:No\.?|Number)?\s*[:#]?\s*([A-Z0-9\-/]{4,20})\b"],
-    "bank_name": [r"(?i)(?:Bank|Beneficiary\s+Bank|Remit\s+To)\s*[:#]?\s*([A-Za-z][A-Za-z\s&.,'-]{3,60})(?=\n|$)"],
-    "insurance_amount": [r"(?i)(?:Insurance\s+(?:Amount|Value)|Insured\s+Amount)\s*[:#]?\s*([\d,]+(?:\.\d{1,2})?)"],
-    "isf_reference": [r"(?i)(?:ISF|Importer\s+Security\s+Filing)\s*(?:Ref|No\.?|Number)?\s*[:#]?\s*([A-Z0-9\-/]{4,20})\b"],
-    "packaging_type": [r"(?i)(?:Packaging|Package\s+Type|Packed\s+In)\s*[:#]?\s*([A-Za-z][A-Za-z\s]{2,30})(?=\n|$)"],
-    "place_of_delivery": [r"(?i)(?:Place\s+of\s+Delivery|Final\s+Destination|Delivery\s+Site)\s*[:#]?\s*([A-Za-z][A-Za-z\s,.-]{2,40})(?=\n|$)"],
-    "quantity": [r"(?i)(?:Total\s+(?:Qty|Quantity)|Quantity|Qty)\s*[:#]?\s*(\d[\d,]{0,9})"],
-    "arabic_description": [r"([\u0600-\u06FF][\u0600-\u06FF\s]{3,120})"]
+ "invoice_number": [
+   r"(?:commercial\s+)?invoice\s*(?:no|number|#|num)[.:\s]*([A-Z0-9][A-Z0-9\-/_.]{3,})",
+   r"inv\s*(?:no|number|#)[.:\s]*([A-Z0-9][A-Z0-9\-/_.]{3,})",
+   r"invoice\s*[:#]\s*([A-Z0-9][A-Z0-9\-/_.]{3,})",
+ ],
+ "pl_invoice_number": [
+   r"invoice\s*(?:no|number|#|ref)[.:\s]*([A-Z0-9][A-Z0-9\-/_.]{3,})",
+ ],
+ "bl_invoice_ref": [
+   r"invoice\s*(?:no|number|#|ref)[.:\s]*([A-Z0-9][A-Z0-9\-/_.]{3,})",
+ ],
+ "bl_number": [
+   r"(?:b/l|bill\s+of\s+lading|bl)\s*(?:no|number|#)[.:\s]*([A-Z0-9][A-Z0-9\-/_.]{3,})",
+   r"(?:b/l|bl)\s*[:#]\s*([A-Z0-9][A-Z0-9\-/_.]{3,})",
+ ],
+ "po_number": [ r"(?:p\.?o\.?|purchase\s+order)\s*(?:no|number|#)?[.:\s]*([A-Z0-9][A-Z0-9\-/_.]{3,})" ],
+ "invoice_date": [
+   r"(?:invoice\s+)?date\s*[:]\s*([A-Za-z0-9 ,/\-]{6,20}?)(?=\s+(?:invoice|l/c|lc|po|p\.o|payment|incoterm|vessel|port|total|gross|net|currency)|\n|$)",
+   r"dated\s*[:]\s*([A-Za-z0-9 ,/\-]{6,20})",
+   r"date\s*[:]\s*([0-9]{1,2}[/\-][0-9]{1,2}[/\-][0-9]{2,4})",
+   r"date\s*[:]\s*([A-Za-z]+ [0-9]{1,2},? [0-9]{4})",
+ ],
+ "bl_date": [
+   r"(?:b/l|bill\s+of\s+lading|shipped\s+on\s+board|on\s+board)\s*(?:date)?\s*[:]\s*([A-Za-z0-9 ,/\-]{6,20})",
+   r"date\s+of\s+issue\s*[:]\s*([A-Za-z0-9 ,/\-]{6,20})",
+ ],
+ "seller_name": [
+   r"(?:seller|shipper|exporter|beneficiary|sold\s+by|from)\s*(?:/[^:\n]*)?[:]\s*([A-Z][A-Za-z0-9 &.,'\-()]{3,60}?)(?=\s+(?:no\.|address|road|street|avenue|city|tel|vat|contact|\n)|$)",
+   r"^([A-Z][A-Z &.,'\-()]{3,60}(?:CO|LTD|LLC|INC|GMBH|B\.V|CORP|CORPORATION|LIMITED)[.,]?)",
+ ],
+ "buyer_name": [
+   r"(?:buyer|consignee|importer|applicant|sold\s+to|bill\s+to|to)\s*(?:/[^:\n]*)?[:]\s*([A-Z][A-Za-z0-9 &.,'\-()]{3,60}?)(?=\s+(?:no\.|address|road|street|avenue|city|tel|vat|contact|\n)|$)",
+ ],
+ "consignee": [
+   r"consignee\s*(?:/[^:\n]*)?[:]\s*([A-Z][A-Za-z0-9 &.,'\-()]{3,60}?)(?=\s+(?:no\.|address|road|street|avenue|city|tel|vat|contact|\n)|$)",
+   r"consignee\s*\n\s*([A-Z][A-Za-z0-9 &.,'\-()]{3,60})",
+ ],
+ "shipper_name": [
+   r"shipper\s*(?:/[^:\n]*)?[:]\s*([A-Z][A-Za-z0-9 &.,'\-()]{3,60}?)(?=\s+(?:no\.|address|road|street|avenue|city|tel|vat|contact|\n)|$)",
+ ],
+ "notify_party": [
+   r"notify\s*(?:party)?\s*(?:/[^:\n]*)?[:]\s*([A-Z][A-Za-z0-9 &.,'\-()]{3,60}?)(?=\s+(?:no\.|address|road|street|avenue|city|tel|vat|contact|\n)|$)",
+ ],
+ "total_amount": [
+   r"(?:total\s+amount|grand\s+total|invoice\s+total|total\s+value|amount\s+due|total)\s*(?:\([A-Z]{3}\)|[A-Z]{3})?\s*[:]\s*([0-9][0-9,]*\.?[0-9]*)",
+   r"(?:total|amount)\s*(?:\(([A-Z]{3})\))?\s*[:]?\s*(?:USD|EUR|GBP|CNY)?\s*([0-9][0-9,]*\.[0-9]{2})",
+   r"(?:USD|EUR|GBP|CNY)\s*([0-9][0-9,]*\.[0-9]{2})\s*(?:total|grand)",
+ ],
+ "currency": [
+   r"currency\s*[:]\s*([A-Z]{3})",
+   r"\(([A-Z]{3})\)",
+   r"(?:total|amount|price|value)\s*(?:\(([A-Z]{3})\))",
+   r"\b(USD|EUR|GBP|CNY|AED|SAR)\b",
+ ],
+ "gross_weight": [
+   r"(?:total\s+)?gross\s*(?:weight|wt|w\.?t\.?)\s*(?:\([^)]*\))?\s*[:]\s*([0-9][0-9,]*\.?[0-9]*)",
+   r"gross\s+weight\s*(?:\(kgs?\))?\s*[:\s]*([0-9][0-9,]*\.?[0-9]*)",
+   r"(?:total|grand)\s*[:\s|]*[0-9,]+\s+[0-9,]+\s+([0-9][0-9,]*\.[0-9]{2})\s+[0-9.]+\s*$",
+ ],
+ "net_weight": [
+   r"(?:total\s+)?net\s*(?:weight|wt|w\.?t\.?)\s*(?:\([^)]*\))?\s*[:]\s*([0-9][0-9,]*\.?[0-9]*)",
+   r"net\s+weight\s*(?:\(kgs?\))?\s*[:\s]*([0-9][0-9,]*\.?[0-9]*)",
+ ],
+ "number_of_packages": [
+   r"(?:total\s+)?(?:number\s+of\s+)?packages\s*[:]\s*([0-9]+)",
+   r"total\s+packages\s*[:]\s*([0-9]+)",
+   r"([0-9]+)\s*(?:wooden\s+)?(?:crates?|cartons?|packages?|pallets?|units?)\b",
+   r"total\s*[:\s|]*([0-9]+)\s*(?:wooden\s+)?(?:crates?|cartons?|units?)",
+ ],
+ "cbm": [
+   r"(?:total\s+)?(?:measurement|volume|cbm|m3)\s*(?:\([^)]*\))?\s*[:]\s*([0-9][0-9,]*\.?[0-9]*)",
+   r"([0-9][0-9,]*\.[0-9]{2})\s*(?:cbm|m3)",
+   r"total\s+measurement\s*[:]\s*([0-9.]+)",
+ ],
+ "port_of_loading": [
+   r"(?:port\s+of\s+loading|pol|loading\s+port|port\s+of\s+shipment)\s*[:]\s*([A-Za-z][A-Za-z ,.'\-]{2,40}?)(?=\s+(?:port|pod|vessel|country|final|\n)|$)",
+   r"pol\s*[:]\s*([A-Za-z][A-Za-z ,.'\-]{2,40})",
+ ],
+ "port_of_discharge": [
+   r"(?:port\s+of\s+discharge|pod|discharge\s+port|port\s+of\s+destination|final\s+destination)\s*[:]\s*([A-Za-z][A-Za-z ,.'\-]{2,40}?)(?=\s+(?:port|pol|vessel|country|place|\n)|$)",
+   r"pod\s*[:]\s*([A-Za-z][A-Za-z ,.'\-]{2,40})",
+ ],
+ "place_of_delivery": [ r"(?:place\s+of\s+delivery|delivery\s+place)\s*[:]\s*([A-Za-z][A-Za-z ,.'\-]{2,40})" ],
+ "vessel_name": [
+   r"(?:vessel|ship)\s*(?:/[^:\n]*)?[:]\s*(?:mv|ms|mt)?\s*([A-Z][A-Za-z0-9 '\-]{2,40}?)(?=\s+(?:v\.|voy|voyage|\n|port)|$)",
+   r"\b(mv|ms|mt)\s+([A-Z][A-Za-z0-9 '\-]{2,40})",
+ ],
+ "voyage_number": [ r"(?:voyage|voy)\s*(?:no|number|#)?[.:\s]*([A-Z0-9.\-]{2,12})", r"v\.([0-9]{3,6}[A-Z]?)" ],
+ "incoterms": [
+   r"incoterms?\s*(?:rule)?\s*[:]\s*(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\s*([A-Za-z ,.'\-]{0,30}?)(?=\s+incoterms|\s+20\d{2}|\n|$)",
+   r"\b(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\s+([A-Za-z][A-Za-z ,.'\-]{2,30})",
+ ],
+ "country_of_origin": [
+   r"(?:country\s+of\s+origin|origin|made\s+in)\s*[:]\s*([A-Za-z][A-Za-z ,.'\-]{2,30})",
+   r"made\s+in\s+([A-Z][A-Z ,.'\-]{2,30})",
+ ],
+ "container_number": [ r"\b([A-Z]{4}[0-9]{7})\b", r"container\s*(?:no|number|#)?[.:\s]*([A-Z]{4}[0-9]{7})" ],
+ "seal_number": [ r"seal\s*(?:no|number|#)?[.:\s]*([A-Z0-9\-]{4,15})", r"seal\s*[:]\s*([A-Z0-9\-]{4,15})" ],
+ "freight_terms": [ r"freight\s*(prepaid|collect|payable|to\s+pay)", r"\b(prepaid|collect)\b" ],
+ "hs_code": [
+   r"(?:hs\s*code|hs|tariff|commodity\s+code|hts)\s*[:]\s*([0-9]{4}\.[0-9]{2}(?:\.[0-9]{2,4})?)",
+   r"(?:hs\s*code|hs|tariff)\s*[:]\s*([0-9]{6,10})",
+   r"\b([0-9]{4}\.[0-9]{2})\b",
+ ],
+ "lc_number": [ r"(?:l/c|lc|credit)\s*(?:no|number|#)?[.:\s]*([A-Z0-9][A-Z0-9\-/_.]{4,})" ],
+ "bank_name": [
+   r"(?:issuing\s+bank|advising\s+bank|negotiating\s+bank|bank)\s*[:]\s*([A-Z][A-Za-z0-9 &.,'\-()]{3,50}?)(?=\s+(?:swift|address|branch|\n|transport|amsterdam\s+transport)|$)",
+   r"(?:to\s+the\s+order\s+of)\s+([A-Z][A-Za-z0-9 &.,'\-()]{3,50}?)(?=\s+\(|\n|$)",
+ ],
+ "vat_number": [ r"(?:vat|tax)\s*(?:no|number|id|#)?[.:\s]*([A-Z]{2}[A-Z0-9]{6,14})" ],
+ "eori": [ r"eori\s*(?:no|number|#)?[.:\s]*([A-Z]{2}[A-Z0-9]{6,16})" ],
+ "payment_terms": [ r"(?:payment\s+terms|terms\s+of\s+payment|payment)\s*[:]\s*([A-Za-z0-9 ,./\-]{3,60}?)(?=\n|$)" ],
+ "quantity": [ r"(?:quantity|qty)\s*[:]\s*([0-9,]+)", r"([0-9,]+)\s*(?:units?|pcs|pieces|sets?)\b" ],
+ "packaging_type": [ r"(wooden\s+crates?|cartons?|pallets?|boxes?|drums?|bags?)" ],
+ "insurance_amount": [ r"(?:insurance|insured)\s*(?:amount|value)?[.:\s]*([0-9][0-9,]*\.?[0-9]*)" ],
+ "mark_and_numbers": [],   # block-extracted below
+ "goods_description": [],  # block-extracted below
+ "arabic_description": [ r"([\u0600-\u06FF][\u0600-\u06FF\s،.]{4,80})" ],
 }
 
-def clean_number(val: Any) -> str:
-    if val is None: return ""
-    s = str(val).strip().replace(",", "").replace(" ", "")
-    s = re.sub(r"[^\d.-]", "", s)
-    return s
+_HEADERS = r"(?:marks?\s*&?\s*numbers?|shipping\s+marks?|description\s+of\s+goods|goods\s+description|packing\s+list|commercial\s+invoice|bill\s+of\s+lading|document\s+references|shipping\s+details|transport|total|signature|for\s+and\s+on\s+behalf)"
 
-def clean_value(field: str, val: Any) -> str:
-    if val is None: return ""
-    s = str(val).strip().strip(".,;:")
-    if field in NUMBER_FIELDS: return clean_number(s)
-    if field in DATE_FIELDS:
-        try: return date_parser.parse(s, fuzzy=False).strftime("%Y-%m-%d")
-        except Exception: return s
-    return s
+def _block(text, label_pat, stop_pat=_HEADERS):
+    m = re.search(label_pat, text, re.I)
+    if not m: return None, None
+    rest = text[m.end():]
+    stop = re.search(stop_pat, rest, re.I)
+    body = rest[:stop.start()] if stop else rest[:200]
+    body = re.sub(r"\s+", " ", body).strip(" :\n|-")
+    if not body or len(body) < 3: return None, None
+    return body[:200], _snippet(text, m)
 
-def extract_fields(text: str, use_llm: bool = True) -> Dict[str, Dict[str, Any]]:
-    out: Dict[str, Dict[str, Any]] = {}
-    if not text or not isinstance(text, str): return out
-    for field, patterns in PATTERNS.items():
-        for pat in patterns:
-            try:
-                m = re.search(pat, text, re.IGNORECASE | re.MULTILINE)
-                if not m: continue
-                raw_val = m.group(1) if m.lastindex else m.group(0)
-                val = clean_value(field, raw_val)
-                if not val: continue
-                # Seal ke andar container token (ISO 6346) skip karo
-                if field == "seal_number" and re.fullmatch(r"[A-Z]{4}\d{7}", val.upper().replace("-", "")):
-                    continue
-                # BL Invoice Ref ko invoice_number maan lein agar invoice number missing ho
-                if field == "bl_invoice_ref":
-                    out["bl_invoice_number"] = {"value": val, "source": "BL Reference", "confidence": 0.95}
-                    if "invoice_number" not in out or not out["invoice_number"].get("value"):
-                        out["invoice_number"] = {"value": val, "source": "BL Reference", "confidence": 0.95}
-                    continue
-                out[field] = {"value": val, "source": text[max(0, m.start()-30):m.end()+30].replace("\n", " "), "confidence": 0.95}
-                break
-            except Exception:
-                continue
-    for f in CRITICAL_FIELDS:
-        if f not in out: out[f] = {"value": "MISSING", "source": "", "confidence": 0.0}
+def extract_fields(text):
+    text = text or ""
+    flat = re.sub(r"[ \t]+", " ", text)
+    out = {}
+    for field, pats in PATTERNS.items():
+        if not pats:
+            continue
+        val, src = _first(pats, flat)
+        if val is None:
+            val, src = _first(pats, text)
+        if val is None:
+            out[field] = {"value": "MISSING", "source": "", "confidence": 0.0}
+            continue
+        if field in ("total_amount","gross_weight","net_weight","cbm","number_of_packages","quantity","insurance_amount"):
+            val = _clean_num(val)
+        if field == "incoterms":
+            m = re.match(r"(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\s*(.*)", val, re.I)
+            if m: val = (m.group(1) + " " + m.group(2)).strip()
+        if field == "vessel_name" and val.lower() in ("mv","ms","mt"):
+            val, src = _first([r"\b(?:mv|ms|mt)\s+([A-Z][A-Za-z0-9 '\-]{2,40})"], flat)
+        out[field] = {"value": val, "source": src or "", "confidence": 0.95}
+    # block fields
+    for field, lab in (("mark_and_numbers", r"(?:marks?\s*&?\s*numbers?|shipping\s+marks?)\s*[:\n]"),
+                       ("goods_description", r"(?:description\s+of\s+goods|goods\s+description)\s*[:\n]")):
+        val, src = _block(text, lab)
+        out[field] = {"value": val or "MISSING", "source": src or "", "confidence": 0.9 if val else 0.0}
     return out
+
+def clean_value(field, raw):
+    if field in ("total_amount","gross_weight","net_weight","cbm","number_of_packages","quantity","insurance_amount"):
+        return _clean_num(raw)
+    return (raw or "").strip()
