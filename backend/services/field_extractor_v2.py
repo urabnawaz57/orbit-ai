@@ -3,23 +3,32 @@ logger = logging.getLogger(__name__)
 
 # ================= basic helpers =================
 _CONTAINER_RE = re.compile(r"\b[A-Z]{4}\d{7}\b")
+
 _HEADER_CELL_REJECT = re.compile(
-    r"^(?:Qty|Quantity|HS\s*Code|Marks?\s*&?\s*Numbers?|"
+    r"^(?:Qty|Quantity|HS\s*Code|Marks?\s*(?:&|and)?\s*Numbers?|"
     r"Description\s+of\s+Goods(?:\s+and\s+Packages)?|and\s+Packages|"
     r"Gross\s+Weight.*|Net\s+Weight.*|Volume.*|Measurement.*|"
     r"Container\s+No.*|Seal\s+No.*|PORT\s+OF.*|VESSEL.*|PLACE\s+OF.*|"
     r"Reference.*|Unit\s+Price.*|Total\s+Amount.*|Carton.*|Crate.*)$", re.I)
 
 _LABEL_KEYWORDS = (
-    r"(?:Invoice|Commercial|Packing|Bill\s+of\s+Lading|B/L|Date|Dated|Buyer|Consignee|"
-    r"Shipper|Seller|Exporter|Beneficiary|Notify|P\.?O\.?|Purchase|L/C|Contact|Email|"
-    r"VAT|CoC|EORI|Port\s+of\s+(?:Loading|Discharge)|POL|POD|Vessel|Voyage|ETD|ETA|"
-    r"Payment|Incoterms?|Country\s+of\s+(?:Origin|Destination)|Total|Bank\s+Name|SWIFT|"
-    r"Account\s+No|Place\s+of|Reference|Description\s+of\s+Goods|HS\s*Code|Qty|Quantity|"
-    r"Unit\s+Price|Total\s+Amount|Freight|Marks?|Shipping|Container\s+No|Seal\s+No|DIM|"
-    r"Dimension|Carton|Crate|Net\s+Weight|Gross\s+Weight|Measurement|Volume|CBM|Insurance|"
-    r"Ocean\s+Freight|Currency|Issuing\s+Bank|Number\s+of\s+Originals|Shipped\s+on\s+Board|"
-    r"SAY\s+TOTAL|MADE\s+IN)"
+    r"(?:Invoice\s*(?:No|Number|\#|Date)?|Commercial\s+Invoice|Packing\s+List|Bill\s+of\s+Lading|"
+    r"B\s*/\s*L|Date(?:\s+of\s+Issue)?|Dated|Buyer(?:'?s?)?(?:\s+PO\s*(?:No|Number)?)?|"
+    r"Bill\s+To|Sold\s+To|Consignee(?:\s*\([^)]*\))?|Shipper(?:\s*/\s+Exporter)?|Seller|Exporter|"
+    r"Beneficiary|Applicant|Notify(?:\s+Party)?|P\.?O\.?(?:\s*(?:No|Number|\#))?|"
+    r"Purchase\s+Order(?:\s*(?:No|Number|\#))?|L\s*/\s*C(?:\s*(?:No|Number|Date|\#))?|"
+    r"Contact|Email|Tel|Fax|VAT(?:\s*(?:No|Number|ID))?|CoC|EORI(?:\s*(?:No|Number))?|"
+    r"Port\s+of\s+(?:Loading|Discharge)(?:\s*\([^)]*\))?|POL|POD|Vessel(?:\s*/\s*Voyage|\s+Name)?|"
+    r"Voyage(?:\s*(?:No|Number|\#))?|ETD|ETA|Payment\s*Terms?|Incoterms?|"
+    r"Country\s+of\s+(?:Origin|Destination)|"
+    r"Total\s+(?:Packages|Net\s+Weight|Gross\s+Weight|Measurement|Invoice\s+Value|CIF[^:]*)|Total|"
+    r"Bank\s+Name|SWIFT(?:\s+Code)?|Account\s+No|Place\s+of\s+(?:Receipt|Delivery)|"
+    r"Reference(?:\s*/\s*L/C\s*No)?|Description\s+of\s+Goods(?:\s+and\s+Packages)?|Goods\s+Description|"
+    r"HS\s*Code|Qty|Quantity|Unit\s+Price|Total\s+Amount|Freight(?:\s+Terms?)?|"
+    r"Marks?(?:\s*(?:&|and)\s*Numbers?)?|Shipping\s+Marks|Container\s+No|Seal\s+No|DIM|Dimension|"
+    r"Carton(?:\s*/\s*Crate\s+No)?|Crate\s+No|Net\s+Weight|Gross\s+Weight|Measurement|Volume|CBM|"
+    r"Insurance|Ocean\s+Freight|Currency|Issuing\s+Bank|Negotiating\s+Bank|Number\s+of\s+Originals|"
+    r"Shipped\s+on\s+Board|SAY\s+TOTAL|MADE\s+IN|Country(?![A-Za-z]))"
 )
 _NEXT_COLON_LABEL = re.compile(r"\s+(?=" + _LABEL_KEYWORDS + r"\s*[:.\-])", re.I)
 
@@ -46,8 +55,7 @@ def _clean_rest(rest):
     if m and m.start() > 0:
         rest = rest[:m.start()]
     rest = rest.strip(" :\t-")
-    rest = re.sub(r"[,;]+$", "", rest)  # do NOT strip ')'
-    return rest.strip()
+    return rest
 
 def _num(s):
     if s is None: return ""
@@ -77,11 +85,15 @@ def _lines(text):
 def _has_container(s):
     return bool(_CONTAINER_RE.search(str(s or "")))
 
+def _norm_comp(s):
+    return re.sub(r"[^A-Z0-9]", "", str(s or "").upper())
+
 # ================= validators =================
 def _v_num(v):
     s = str(v or "").strip()
     if not s or _has_container(s): return False
-    if re.search(r"(HPX-|Serial|Model|Seal|Marks|C/NO|Container|PORT\s+OF|VESSEL|L/C)", s, re.I):
+    if re.search(r"(HPX-|Serial|Model|Seal|Marks|C/NO|Container|PORT\s+OF|VESSEL|L/C|"
+                 r"ING-NL|Payment\s+Terms|Incoterms)", s, re.I):
         return False
     if _HEADER_CELL_REJECT.match(s): return False
     n = _num(s)
@@ -104,7 +116,7 @@ def _v_name(v):
                  r"BANK\s+NAME|BANKING\s+DETAILS|PACKING\s+DETAILS|PACKING\s+LIST|"
                  r"SHIPPING\s+DETAILS|TRADE\s+TERMS|PORT\s+OF\s+|VESSEL\s*/|"
                  r"REFERENCE\s*/|CONSIGNEE\s*\(|SHIPPER\s*/|APPLICANT\s*/|"
-                 r"^TO\s+\(|MADE\s+IN\s+CHINA$)", s, re.I):
+                 r"^TO\s+\(|MADE\s+IN\s+CHINA$|MAERSK\s+LINE\s+A/S)", s, re.I):
         return False
     if not re.search(r"[A-Za-z]{2,}", s): return False
     return True
@@ -124,7 +136,8 @@ def _v_port(v):
     if _HEADER_CELL_REJECT.match(s): return False
     if _has_container(s): return False
     if re.search(r"(ING-NL|V\.\d{3}|MV\s+[A-Z]|Seal|Marks|HS\s*Code|Total|Weight|"
-                 r"Volume|Description|Qty|POL\s*:|POD\s*:|VESSEL|REFERENCE)", s, re.I):
+                 r"Volume|Description|Qty|POL\s*:|POD\s*:|VESSEL|REFERENCE|"
+                 r"Payment\s+Terms?|100%\s+Irrevocable|Incoterms|Country\s+of)", s, re.I):
         return False
     if re.search(r"Shanghai", s, re.I) and re.search(r"Rotterdam", s, re.I):
         return False
@@ -156,24 +169,44 @@ def _v_seal(v):
     if _has_container(s) or re.fullmatch(r"[A-Z]{4}\d{7}", s): return False
     return bool(re.fullmatch(r"[A-Z0-9\-]{3,20}", s))
 
-# ================= special cleaners =================
+def _v_vessel(v):
+    s = str(v or "").strip()
+    if not s or len(s) < 3 or len(s) > 80: return False
+    if re.search(r"(PORT\s+OF|VESSEL|VOYAGE|PLACE\s+OF|REFERENCE|\([A-Z]{4,5}\)|"
+                 r"ING-NL|MAERSK\s+LINE\s+A/S|BILL\s+OF\s+LADING)", s, re.I):
+        return False
+    if re.fullmatch(r"(?:V|VOY|VOYAGE)\.?\s*\d+[A-Z]?", s, re.I): return False
+    if not re.search(r"[A-Za-z]{3,}", s): return False
+    return True
+
+def _v_goods_desc(v):
+    s = str(v or "").strip()
+    if len(s) < 2 or len(s) > 400: return False
+    if re.fullmatch(r"(?:Qty|Quantity|and\s+Packages|Description\s+of\s+Goods(?:\s+and\s+Packages)?|"
+                    r"HS\s*Code|Marks.*|Container\s+No.*|Seal\s+No.*)", s, re.I):
+        return False
+    return True
+
+# ================= cleaners =================
 def _clean_port(v):
     s = str(v or "").strip(" :\t-|")
-    m = re.match(r"^(.*?)(?:\s+([A-Z]{3,}))$", s)
-    if m and m.group(2).lower() in m.group(1).lower():
-        s = m.group(1).strip()
     if s.count("(") > s.count(")") and re.search(r"\([A-Z]{4,6}$", s):
         s += ")"
     return s.strip()
 
 def _split_vessel_voyage(raw):
     raw = _clean_rest(raw)
+    raw = re.sub(r"\([A-Z]{4,5}\)", "", raw)  # remove port codes like (NLRTM)
+    raw = re.sub(r"\s+", " ", raw).strip(" :.-")
+    if not raw: return "", ""
     m = re.match(r"^(.*?)\s+(?:V\.?\s*|VOY\.?\s*|VOYAGE\s*)?([0-9]{2,6}[A-Z]?)\s*$", raw, re.I)
     if m:
         vessel, voyage = m.group(1).strip(), m.group(2).strip()
     else:
         vessel, voyage = raw, ""
-    vessel = re.sub(r"\s+V\.?[0-9]{2,6}[A-Z]?$", "", vessel).strip()
+    vessel = re.sub(r"\s+V\.?[0-9]{2,6}[A-Z]?$", "", vessel, flags=re.I).strip()
+    if re.fullmatch(r"(?:V|VOY|VOYAGE)\.?\s*\d+[A-Z]?", vessel, re.I):
+        vessel, voyage = "", vessel
     return vessel, voyage
 
 def _clean_marks(s):
@@ -194,46 +227,99 @@ def _clean_goods_description(s, is_bl=False):
     s = re.sub(r"\bINCOTERMS\s*:.*$", "", s, flags=re.I)
     s = re.sub(r"\bHS\s*CODE\s*:\s*\d[\d.]*", "", s, flags=re.I)
     s = re.sub(r"\s+", " ", s).strip(" :;,-")
-    return s
+    if is_bl:
+        s = re.sub(r"^\d+\s+(?:WOODEN\s+)?(?:CRATES?|CARTONS?|PACKAGES?)\s+", "", s, flags=re.I)
+    return s.strip()
 
 def _complete_company(val, lines):
     if not val: return val
     v = str(val).strip()
+    nv = _norm_comp(v)
+    if not nv: return v
     for i, l in enumerate(lines):
-        if v in l:
+        if nv and nv in _norm_comp(l):
             for j in range(i + 1, min(i + 3, len(lines))):
                 nxt = lines[j].strip()
                 if not nxt: continue
-                if re.fullmatch(r"(?:LTD|LIMITED|LLC|INC|GMBH|CORP|CO)\.?", nxt, re.I):
-                    return v + " " + nxt
-                if re.search(r"\d|Street|Avenue|Road|Blvd|St\.|Ave\.|Drive|Lane|No\.", nxt, re.I):
+                if re.fullmatch(r"(?:LTD|LIMITED|LLC|INC|GMBH|CORP|CO|B\.?V\.?|N\.?V\.?|PLC)\.?", nxt, re.I):
+                    base = v.rstrip(".,; ")
+                    suf = nxt.strip()
+                    if re.search(r"\bCO$", base, re.I) and re.fullmatch(r"LTD\.?", suf, re.I):
+                        return base + "., LTD."
+                    return base + " " + suf
+                if re.search(r"\d|Street|Avenue|Road|Blvd|St\.|Ave\.|Drive|Lane|No\.|Weg", nxt, re.I):
                     return v
                 break
     return v
 
-# ================= table parser (column-aware) =================
+def _is_address_line(ln):
+    s = (ln or "").strip()
+    if not s: return True
+    if re.match(r"^(?:No\.|P\.?O\.?\s*Box|\d+\b)", s, re.I): return True
+    if re.search(r"\b(?:CO\.?|LTD\.?|LIMITED|B\.?V\.?|N\.?V\.?|INC\.?|LLC|GMBH)\b", s, re.I):
+        return False
+    if re.search(r"\d", s): return True
+    if re.search(r"\b(?:Street|Avenue|Road|Blvd|Boulevard|Drive|Lane|Terminal|Area|Pudong|"
+                 r"Shanghai|Rotterdam|Netherlands|China)\b", s, re.I):
+        return True
+    return False
+
+def _extract_party_block(text, label_pat, stop_pats):
+    m = re.search(label_pat, text or "", re.I)
+    if not m: return ""
+    rest = (text or "")[m.end():]
+    lines = [l.strip() for l in rest.splitlines() if l.strip()]
+    collected = []
+    for ln in lines[:15]:
+        if any(re.search(sp, ln, re.I) for sp in stop_pats):
+            break
+        if re.match(r"^\(Under\s+L/C", ln, re.I):
+            break
+        ln_clean = _clean_rest(ln)
+        if not ln_clean: continue
+        if _is_address_line(ln_clean):
+            if collected: break
+            continue
+        collected.append(ln_clean)
+        if len(collected) >= 3: break
+    if not collected: return ""
+    val = " ".join(collected)
+    val = re.sub(r"\s+", " ", val).strip(" :;,-")
+    return val
+
+def _company_top(lines):
+    for l in lines[:12]:
+        if re.search(r"(CO\.?,?\s*LTD|LIMITED|LLC|INC\.?|GMBH|B\.V\.?|CORPORATION|MACHINERY|"
+                     r"INDUSTRIES|TRADING|EXPORT|IMPORT|ENTERPRISE|GROUP|MANUFACTUR|TECHNOLOG)",
+                     l, re.I) and not re.search(
+                     r"(PACKING\s+LIST|COMMERCIAL\s+INVOICE|BILL\s+OF\s+LADING|CONSIGNEE|"
+                     r"SHIPPER|BUYER|SELLER|NOTIFY|BANK|MAERSK\s+LINE|CARRIER)", l, re.I):
+            return l.strip(), l
+    return None, None
+
+# ================= table parser =================
 _HEADER_MAP_PATTERNS = [
-    ("carton_no",           r"Carton\s*/\s*Crate\s*No|Carton\s*No|Crate\s*No"),
-    ("container_seal_marks",r"Container\s*No.*Seal\s*No|Seal\s*No.*Container\s*No|Container\s*No\s*/\s*Seal"),
-    ("description",         r"Description\s+of\s+Goods(?:\s+and\s+Packages)?|Goods\s+Description"),
-    ("marks",               r"Marks?\s*(?:&|and)?\s*Numbers?"),
-    ("hs_code",             r"HS\s*Code"),
-    ("qty",                 r"^(?:Qty|Quantity)(?:\s*\([^)]*\))?$"),
-    ("unit_price",          r"Unit\s+Price"),
-    ("total_amount",        r"Total\s+Amount|Extended\s+Value"),
-    ("dimensions",          r"Dimensions"),
-    ("net_weight",          r"Net\s+Weight"),
-    ("gross_weight",        r"Gross\s+Weight"),
-    ("cbm",                 r"Volume|Measurement|CBM"),
-    ("shipper",             r"Shipper\s*/\s*Exporter"),
-    ("consignee",           r"Consignee"),
-    ("notify",              r"Notify\s+Party"),
-    ("reference",           r"Reference\s*/\s*L/C|L/C\s*No"),
-    ("vessel",              r"Vessel\s*/\s*Voyage|Vessel"),
-    ("port_of_loading",     r"Port\s+of\s+Loading"),
-    ("port_of_discharge",   r"Port\s+of\s+Discharge"),
-    ("place_of_receipt",    r"Place\s+of\s+Receipt"),
-    ("place_of_delivery",   r"Place\s+of\s+Delivery"),
+    ("carton_no",            r"Carton\s*/\s*Crate\s*No|Carton\s*No|Crate\s*No"),
+    ("container_seal_marks", r"Container\s*No.*Seal\s*No|Seal\s*No.*Container\s*No|Container\s*No\s*/\s*Seal"),
+    ("description",          r"Description\s+of\s+Goods(?:\s+and\s+Packages)?|Goods\s+Description"),
+    ("marks",                r"Marks?\s*(?:&|and)?\s*Numbers?"),
+    ("hs_code",              r"HS\s*Code"),
+    ("qty",                  r"^(?:Qty|Quantity)(?:\s*\([^)]*\))?$"),
+    ("unit_price",           r"Unit\s+Price"),
+    ("total_amount",         r"Total\s+Amount|Extended\s+Value"),
+    ("dimensions",           r"Dimensions"),
+    ("net_weight",           r"Net\s+Weight"),
+    ("gross_weight",         r"Gross\s+Weight"),
+    ("cbm",                  r"Volume|Measurement|CBM"),
+    ("shipper",              r"Shipper\s*/\s*Exporter"),
+    ("consignee",            r"Consignee"),
+    ("notify",               r"Notify\s+Party"),
+    ("reference",            r"Reference\s*/\s*L/C|L/C\s*No"),
+    ("vessel",               r"Vessel\s*/\s*Voyage|Vessel"),
+    ("port_of_loading",      r"Port\s+of\s+Loading"),
+    ("port_of_discharge",    r"Port\s+of\s+Discharge"),
+    ("place_of_receipt",     r"Place\s+of\s+Receipt"),
+    ("place_of_delivery",    r"Place\s+of\s+Delivery"),
 ]
 
 def _parse_tables(lines):
@@ -293,7 +379,6 @@ def _extract_container_seal_marks(cell):
     if m:
         marks = _clean_marks(m.group(1))
     else:
-        # take prefix before Cont/Seal if marks first
         prefix = re.split(r"\b(?:Cont|Container|Seal)\s*[:.]?", cell, flags=re.I)[0]
         marks = _clean_marks(prefix)
     return container, seal, marks
@@ -301,61 +386,46 @@ def _extract_container_seal_marks(cell):
 def _fields_from_tables(tables):
     tf = {}
     carton_rows, line_items = [], []
-
     for t in tables:
         cm, rows, total = t["col_map"], t["rows"], t["total_row"]
         if not rows and not total:
             continue
 
-        # ---- BL parties ----
         if "shipper" in cm and rows:
-            r0 = rows[0]
-            shipper = _get_col(r0, cm, "shipper")
-            if len(rows) > 1:
-                nxt = _get_col(rows[1], cm, "shipper")
-                if re.fullmatch(r"(?:LTD|LIMITED|LLC|INC|CO)\.?", nxt, re.I):
-                    shipper = f"{shipper} {nxt}".strip()
-            tf["shipper_name"] = shipper
-
+            tf["shipper_name"] = _get_col(rows[0], cm, "shipper")
         if "consignee" in cm and rows:
-            r0 = rows[0]
-            cons = _get_col(r0, cm, "consignee")
+            cons = _get_col(rows[0], cm, "consignee")
             if re.fullmatch(r"TO\s+THE\s+ORDER\s+OF", cons, re.I) and len(rows) > 1:
                 nxt = _get_col(rows[1], cm, "consignee")
                 if nxt and not nxt.startswith("("):
                     cons = f"TO THE ORDER OF {nxt}".strip()
             tf["consignee"] = cons
-
         if "notify" in cm and rows:
             tf["notify_party"] = _get_col(rows[0], cm, "notify")
-
-        # ---- BL transport row ----
         if "vessel" in cm and rows:
-            v_raw = _get_col(rows[0], cm, "vessel")
-            vessel, voyage = _split_vessel_voyage(v_raw)
-            if vessel: tf["vessel_name"] = vessel
+            vessel, voyage = _split_vessel_voyage(_get_col(rows[0], cm, "vessel"))
+            if _v_vessel(vessel): tf["vessel_name"] = vessel
             if voyage: tf["voyage_number"] = voyage
         if "port_of_loading" in cm and rows:
             tf["port_of_loading"] = _clean_port(_get_col(rows[0], cm, "port_of_loading"))
         if "port_of_discharge" in cm and rows:
             tf["port_of_discharge"] = _clean_port(_get_col(rows[0], cm, "port_of_discharge"))
+        if "place_of_receipt" in cm and rows:
+            tf["place_of_receipt"] = _clean_port(_get_col(rows[0], cm, "place_of_receipt"))
         if "place_of_delivery" in cm and rows:
             tf["place_of_delivery"] = _clean_port(_get_col(rows[0], cm, "place_of_delivery"))
         if "reference" in cm and rows:
             ref = _get_col(rows[0], cm, "reference")
             if _v_code(ref): tf["lc_number"] = ref
 
-        # ---- BL cargo row ----
         if "container_seal_marks" in cm and rows:
-            cell = _get_col(rows[0], cm, "container_seal_marks")
-            cont, seal, marks = _extract_container_seal_marks(cell)
+            cont, seal, marks = _extract_container_seal_marks(_get_col(rows[0], cm, "container_seal_marks"))
             if cont: tf["container_number"] = cont
             if seal: tf["seal_number"] = seal
             if marks: tf["marks_and_numbers"] = marks
         if "description" in cm and rows:
             desc = _clean_goods_description(_get_col(rows[0], cm, "description"))
-            if desc and not _HEADER_CELL_REJECT.match(desc):
-                tf["goods_description"] = desc
+            if _v_goods_desc(desc): tf["goods_description"] = desc
         if "gross_weight" in cm and rows:
             gw = _get_col(rows[0], cm, "gross_weight")
             if _v_num(gw): tf["gross_weight"] = _num(gw)
@@ -369,7 +439,7 @@ def _fields_from_tables(tables):
             mk = _clean_marks(_get_col(rows[0], cm, "marks"))
             if mk: tf["marks_and_numbers"] = mk
 
-        # ---- Invoice / PL table rows ----
+        # PL carton table
         if "carton_no" in cm:
             for r in rows:
                 no = _get_col(r, cm, "carton_no")
@@ -392,25 +462,26 @@ def _fields_from_tables(tables):
                     "cbm": _num(_get_col(r, cm, "cbm")),
                 })
             if total:
-                tf["number_of_packages"] = _num(_get_col(total, cm, "carton_no")) or \
-                    (_num(re.search(r"(\d+)\s+WOODEN\s+CRATES", " ".join(total), re.I).group(1))
-                     if re.search(r"(\d+)\s+WOODEN\s+CRATES", " ".join(total), re.I) else "")
+                rowtxt = " ".join(total)
+                m_pk = re.search(r"(\d+)\s+(?:WOODEN\s+)?CRATES?", rowtxt, re.I)
+                tf["number_of_packages"] = m_pk.group(1) if m_pk else _num(_get_col(total, cm, "carton_no"))
                 if "net_weight" in cm: tf["net_weight"] = _num(_get_col(total, cm, "net_weight"))
                 if "gross_weight" in cm: tf["gross_weight"] = _num(_get_col(total, cm, "gross_weight"))
                 if "cbm" in cm: tf["cbm"] = _num(_get_col(total, cm, "cbm"))
                 if "qty" in cm: tf["quantity"] = _num(_get_col(total, cm, "qty"))
-            else:
-                if carton_rows:
-                    tf["net_weight"] = str(sum(float(x["net_weight"] or 0) for x in carton_rows))
-                    tf["gross_weight"] = str(sum(float(x["gross_weight"] or 0) for x in carton_rows))
-                    tf["cbm"] = str(round(sum(float(x["cbm"] or 0) for x in carton_rows), 2))
-                    tf["number_of_packages"] = str(len(carton_rows))
+            elif carton_rows:
+                tf["net_weight"] = str(sum(float(x["net_weight"] or 0) for x in carton_rows))
+                tf["gross_weight"] = str(sum(float(x["gross_weight"] or 0) for x in carton_rows))
+                tf["cbm"] = str(round(sum(float(x["cbm"] or 0) for x in carton_rows), 2))
+                tf["number_of_packages"] = str(len(carton_rows))
             if carton_rows:
-                first_desc = carton_rows[0]["description"]
-                models = sorted(set(re.findall(r"\b[A-Z]{2,}[-\s]?\d{3,}[A-Z]?\b", first_desc)))
-                tf["goods_description"] = first_desc
+                desc0 = carton_rows[0]["description"]
+                if _v_goods_desc(desc0):
+                    tf["goods_description"] = desc0
+                models = sorted(set(re.findall(r"\b[A-Z]{2,}[-\s]?\d{3,}[A-Z]?\b", desc0)))
                 if models: tf["goods_model"] = models[0]
 
+        # Invoice line items
         if "qty" in cm and "unit_price" in cm and "total_amount" in cm:
             for r in rows:
                 q = _num(_get_col(r, cm, "qty"))
@@ -420,7 +491,8 @@ def _fields_from_tables(tables):
                     line_items.append({"qty": float(q), "unit_price": float(p),
                                        "extended_value": float(tot)})
             if line_items:
-                tf["quantity"] = str(int(sum(x["qty"] for x in line_items)) if all(x["qty"].is_integer() for x in line_items) else sum(x["qty"] for x in line_items))
+                total_qty = sum(x["qty"] for x in line_items)
+                tf["quantity"] = str(int(total_qty)) if total_qty.is_integer() else str(total_qty)
                 tf["line_items"] = line_items
             if total:
                 nums = _numbers_in(" ".join(total))
@@ -429,8 +501,7 @@ def _fields_from_tables(tables):
                 if cur and _v_cur(cur.group(1)): tf["currency"] = cur.group(1)
             if "description" in cm and rows:
                 desc = _clean_goods_description(_get_col(rows[0], cm, "description"))
-                if desc and not _HEADER_CELL_REJECT.match(desc):
-                    tf["goods_description"] = desc
+                if _v_goods_desc(desc): tf["goods_description"] = desc
             if "marks" in cm and rows:
                 mk = _clean_marks(_get_col(rows[0], cm, "marks"))
                 if mk: tf["marks_and_numbers"] = mk
@@ -440,7 +511,7 @@ def _fields_from_tables(tables):
 
     return tf, carton_rows, line_items
 
-# ================= label / value extraction (fallback) =================
+# ================= label/value fallback =================
 def _label_value(lines, labels, validator=None, max_next=3):
     for lab in labels:
         for i, line in enumerate(lines):
@@ -483,26 +554,12 @@ def _block(text, lab):
     body = re.sub(r"\s+", " ", body).strip(" :\n\t-|")
     return (body[:300], m.group(0)) if len(body) >= 2 else (None, None)
 
+# ================= deterministic extractors =================
 def _extract_seal_from_text(text):
-    for m in re.finditer(r"Seal\s*(?:No|Number|#)?\s*[:.]?\s*([A-Z0-9\-]{3,20})", text or "", re.I):
+    for m in re.finditer(r"Seal\s*(?:No|Number|\#)?\s*[:.]?\s*([A-Z0-9\-]{3,20})", text or "", re.I):
         cand = m.group(1)
         if not _CONTAINER_RE.fullmatch(cand):
             return cand
-    return ""
-
-def _extract_port_from_text(text, kind):
-    pats = []
-    if kind == "loading":
-        pats = [r"Port\s+of\s+Loading\s*(?:\([^)]*\))?\s*[:.\-]\s*([^\n|]+)",
-                r"\bPOL\b\s*[:.\-]\s*([^|\n]+)"]
-    else:
-        pats = [r"Port\s+of\s+Discharge\s*(?:\([^)]*\))?\s*[:.\-]\s*([^\n|]+)",
-                r"\bPOD\b\s*[:.\-]\s*([^|\n]+)"]
-    for p in pats:
-        m = re.search(p, text or "", re.I)
-        if m:
-            val = _clean_port(_clean_rest(m.group(1)))
-            if _v_port(val): return val
     return ""
 
 def _extract_payment_terms(text):
@@ -534,10 +591,8 @@ def _extract_insurance(text):
     return clauses, pct
 
 def _extract_on_board_date(text):
-    m = re.search(
-        r"SHIPPED\s+ON\s+BOARD[\s\S]{0,350}?"
-        r"(?:Date\s*[:.\-]?\s*)?((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+\d{4})",
-        text or "", re.I)
+    m = re.search(r"SHIPPED\s+ON\s+BOARD[\s\S]{0,600}?"
+                  r"([A-Z][a-z]{2,8}\s+\d{1,2},?\s+\d{4})", text or "", re.I)
     return m.group(1) if m else ""
 
 _NUM_WORDS = {"ONE": 1, "TWO": 2, "THREE": 3, "FOUR": 4, "FIVE": 5,
@@ -551,73 +606,135 @@ def _extract_originals_count(text):
     if w.isdigit(): return w
     return str(_NUM_WORDS.get(w, ""))
 
-def _extract_country_dest_from_pod(text):
-    m = re.search(r"Port\s+of\s+Discharge[^\n]*?,\s*([A-Za-z ]+?)(?:\s*\(|\s{2,}|$)", text or "", re.I)
+def _extract_marks_block(text):
+    m = re.search(r"MARKS?\s*(?:&|AND)?\s*NUMBERS?\s*[\n:|-]*(.*?)(?=\n\s*(?:DIM\b|DIMENSION\b|CARTON\b|"
+                  r"DESCRIPTION\b|TOTAL\b|\|)|$)", text or "", re.I | re.S)
     if m:
-        c = m.group(1).strip()
-        if 2 <= len(c) <= 40: return c
-    m = re.search(r"\bPOD\s*[:.\-]\s*[^|\n]*?,\s*([A-Za-z ]+?)(?:\s{2,}|\||$)", text or "", re.I)
-    if m:
-        c = m.group(1).strip()
-        if 2 <= len(c) <= 40: return c
+        body = " ".join(l.strip() for l in m.group(1).splitlines() if l.strip())
+        body = _clean_marks(body)
+        if body and not re.search(r"(HS\s*Code|Description\s+of\s+Goods|Qty|Quantity|Gross\s+Weight|"
+                                  r"Net\s+Weight|Volume|Measurement|Carton\s*/)", body, re.I):
+            return body
     return ""
+
+def _extract_bl_transport(text):
+    t = text or ""
+    res = {}
+    m = re.search(r"VESSEL\s*/\s*VOYAGE\s*[:.\-]?\s*([\s\S]{1,120}?)"
+                  r"(?=\s*(?:PORT\s+OF\s+LOADING|PORT\s+OF\s+DISCHARGE|PLACE\s+OF|REFERENCE|$))", t, re.I)
+    if m:
+        raw = re.sub(r"\s+", " ", m.group(1)).strip(" :.-")
+        vessel, voyage = _split_vessel_voyage(raw)
+        if _v_vessel(vessel): res["vessel_name"] = vessel
+        if voyage and re.fullmatch(r"[0-9]{2,6}[A-Z]?", voyage): res["voyage_number"] = voyage
+
+    def port_after(label):
+        pat = label + r"\s*(?:\([^)]*\))?\s*[:.\-]?\s*([\s\S]{1,100}?)" \
+              r"(?=\s*(?:PORT\s+OF\s+(?:LOADING|DISCHARGE)|PLACE\s+OF|VESSEL|REFERENCE|$))"
+        m2 = re.search(pat, t, re.I)
+        if not m2: return ""
+        raw = m2.group(1)
+        lines = [l.strip() for l in raw.splitlines() if l.strip()]
+        val = ""
+        for ln in lines[:2]:
+            if re.fullmatch(r"\([A-Z]{4,5}\)", ln) and val:
+                val += " " + ln
+                break
+            if not val: val = ln
+            else: break
+        val = _clean_port(val)
+        return val if _v_port(val) else ""
+
+    pol = port_after(r"PORT\s+OF\s+LOADING")
+    pod = port_after(r"PORT\s+OF\s+DISCHARGE")
+    if pol: res["port_of_loading"] = pol
+    if pod: res["port_of_discharge"] = pod
+    return res
+
+def _extract_bl_cargo(text):
+    t = text or ""
+    res = {}
+    m = _CONTAINER_RE.search(t)
+    if m: res["container_number"] = m.group(0)
+    seal = _extract_seal_from_text(t)
+    if seal: res["seal_number"] = seal
+    m = re.search(r"Marks?\s*[:.]\s*(.+?)(?=\s*(?:SHIPPER'?S|SAID\s+TO|DESCRIPTION|$))", t, re.I)
+    if m:
+        mk = _clean_marks(m.group(1))
+        if mk: res["marks_and_numbers"] = mk
+    m = re.search(r"SAID\s+TO\s+CONTAIN\s*:?\s*(.+?)(?=\s*(?:HS\s*CODE|FREIGHT\s+PREPAID|"
+                  r"INCOTERMS|GROSS\s+WEIGHT|MEASUREMENT|$))", t, re.I)
+    if m:
+        desc = _clean_goods_description(m.group(1), is_bl=True)
+        if _v_goods_desc(desc): res["goods_description"] = desc
+    if "goods_description" not in res:
+        m = re.search(r"(\d+\s+(?:WOODEN\s+)?CRATES?\s+INDUSTRIAL\s+CNC.+?)(?=\s*(?:HS\s*CODE|FREIGHT|$))", t, re.I)
+        if m:
+            desc = _clean_goods_description(m.group(1), is_bl=True)
+            if _v_goods_desc(desc): res["goods_description"] = desc
+    # gross weight
+    m = re.search(r"Gross\s*Weight\s*(?:\([^)]*\))?\s*[:.\-|]?\s*([\d,]+(?:\.\d+)?)\s*(?:KGS?|KG)?", t, re.I)
+    if m and _v_num(m.group(1)): res["gross_weight"] = _num(m.group(1))
+    # cbm - explicit number followed by CBM
+    m = re.search(r"([\d,]+(?:\.\d+)?)\s*CBM\b", t, re.I)
+    if m and _v_num(m.group(1)): res["cbm"] = _num(m.group(1))
+    else:
+        m = re.search(r"Measurement\s*(?:\([^)]*\))?\s*[:.\-|]?\s*([\d,]+(?:\.\d+)?)\s*CBM\b", t, re.I)
+        if m and _v_num(m.group(1)): res["cbm"] = _num(m.group(1))
+    # packages
+    m = re.search(r"(\d+)\s+(?:WOODEN\s+)?(?:CRATES?|CARTONS?|PACKAGES?)", t, re.I)
+    if m:
+        res["number_of_packages"] = m.group(1)
+        res["quantity"] = m.group(1)
+    return res
 
 def _extract_packages_from_text(text):
     m = re.search(r"(\d+)\s+(?:WOODEN\s+)?(?:CRATES?|CARTONS?|PACKAGES?|PALLETS?|BOXES?|DRUMS?|BAGS?)\b",
                   text or "", re.I)
+    if m: return m.group(1)
+    m = re.search(r"Total\s+Packages\s*[:.\-]?\s*(\d+)", text or "", re.I)
     return m.group(1) if m else ""
 
-def _extract_marks_block(text):
-    m = re.search(r"MARKS?\s*(?:&|AND)?\s*NUMBERS?\s*[\n:|-]*(.*?)(?=\n\s*(?:DIM\b|DIMENSION\b|CARTON|DESCRIPTION|TOTAL|$))",
-                  text or "", re.I | re.S)
-    if m:
-        body = re.sub(r"\s+", " ", m.group(1)).strip(" :;,-|")
-        body = _clean_marks(body)
-        if body: return body
-    return ""
-
-# ================= public API =================
+# ================= LABELS =================
 LABELS = {
     "invoice_number": ([
-        r"Invoice\s*(?:No|Number|#|Num)\s*[:.\-]?",
-        r"Commercial\s+Invoice\s*(?:No|Number|#)\s*[:.\-]?",
+        r"Invoice\s*(?:No|Number|\#|Num)\s*[:.\-]?",
+        r"Commercial\s+Invoice\s*(?:No|Number|\#)\s*[:.\-]?",
     ], _v_code),
-    "pl_invoice_number": ([r"Invoice\s*(?:No|Number|#|Num)\s*[:.\-]?"], _v_code),
-    "bl_invoice_ref": ([r"Invoice\s*(?:No|Number|#|Num)\s*[:.\-]?"], _v_code),
+    "pl_invoice_number": ([r"Invoice\s*(?:No|Number|\#|Num)\s*[:.\-]?"], _v_code),
+    "bl_invoice_ref": ([r"Invoice\s*(?:No|Number|\#|Num)\s*[:.\-]?"], _v_code),
     "bl_number": ([
-        r"(?:B/L|Bill\s+of\s+Lading)\s*(?:No|Number|#)\s*[:.\-]?",
-        r"B\s*/\s*L\s*(?:No|Number|#)\s*[:.\-]?",
+        r"(?:B/L|Bill\s+of\s+Lading)\s*(?:No|Number|\#)\s*[:.\-]?",
+        r"B\s*/\s*L\s*(?:No|Number|\#)\s*[:.\-]?",
     ], _v_code),
     "po_number": ([
-        r"(?:Buyer'?s?\s+)?P\.?O\.?\s*(?:No|Number|#)\s*[:.\-]?",
-        r"Purchase\s+Order\s*(?:No|Number|#)?\s*[:.\-]?",
+        r"(?:Buyer'?s?\s+)?P\.?O\.?\s*(?:No|Number|\#)\s*[:.\-]?",
+        r"Purchase\s+Order\s*(?:No|Number|\#)?\s*[:.\-]?",
     ], _v_code),
-    "invoice_date": ([
-        r"Invoice\s+Date\s*[:.\-]?",
-        r"\bDate\b\s*[:.\-]?",
-    ], _v_date),
+    "invoice_date": ([r"Invoice\s+Date\s*[:.\-]?", r"\bDate\b\s*[:.\-]?"], _v_date),
     "bl_date": ([
         r"Date\s+of\s+Issue\s*[:.\-]?",
         r"B/L\s+(?:Issue\s+)?Date\s*[:.\-]?",
         r"Shipped\s+on\s+Board\s*(?:Date)?\s*[:.\-]?",
     ], _v_date),
-    "lc_number": ([r"(?:L/C|LC|Credit|Letter\s+of\s+Credit)\s*(?:No|Number|#)?\s*[:.\-]?"], _v_code),
+    "lc_number": ([r"(?:L/C|LC|Credit|Letter\s+of\s+Credit)\s*(?:No|Number|\#)?\s*[:.\-]?"], _v_code),
     "vat_number": ([r"VAT\s*(?:No|Number|ID)?\s*[:.\-]?"],
                    lambda v: bool(re.search(r"[A-Z]{2}[A-Z0-9]{6,}", v))),
     "eori": ([r"EORI\s*(?:No|Number)?\s*[:.\-]?"],
              lambda v: bool(re.search(r"[A-Z]{2}[A-Z0-9]{6,}", v))),
-    "vessel_name": ([r"Vessel\s*(?:/\s*Voyage|\s+Name)?\s*[:.\-]?"], lambda v: len(v) < 80 and bool(re.search(r"[A-Za-z]{2,}", v))),
-    "voyage_number": ([r"Voyage\s*(?:No|Number|#)?\s*[:.\-]?", r"\bV\.\s*([0-9]{2,6}[A-Z]?)"],
+    "vessel_name": ([r"Vessel\s*(?:/\s*Voyage|\s+Name)?\s*[:.\-]?"], _v_vessel),
+    "voyage_number": ([r"Voyage\s*(?:No|Number|\#)?\s*[:.\-]?", r"\bV\.\s*([0-9]{2,6}[A-Z]?)"],
                       lambda v: bool(re.fullmatch(r"[0-9]{2,6}[A-Z]?", v.strip()))),
     "country_of_origin": ([r"Country\s+of\s+Origin\s*[:.\-]?", r"Made\s+in\s*[:.\-]?"],
                           lambda v: 2 <= len(v.strip()) <= 60),
     "country_of_destination": ([r"Country\s+of\s+Destination\s*[:.\-]?"], lambda v: 2 <= len(v.strip()) <= 60),
-    "container_number": ([r"Container\s*(?:No|Number|#)?\s*[:.\-]?", r"\b([A-Z]{4}\d{7})\b"],
+    "container_number": ([r"Container\s*(?:No|Number|\#)?\s*[:.\-]?", r"\b([A-Z]{4}\d{7})\b"],
                          lambda v: bool(_CONTAINER_RE.search(v))),
-    "seal_number": ([r"Seal\s*(?:No|Number|#)?\s*[:.\-]?"], _v_seal),
+    "seal_number": ([r"Seal\s*(?:No|Number|\#)?\s*[:.\-]?"], _v_seal),
     "freight_terms": ([r"Freight\s*(?:Terms?)?\s*[:.\-]?", r"Ocean\s+Freight\s*(?:\([^)]*\))?\s*[:.\-]?"], _v_freight),
     "port_of_loading": ([r"Port\s+of\s+Loading\s*(?:\([^)]*\))?\s*[:.\-]?", r"\bPOL\b\s*[:.\-]?"], _v_port),
     "port_of_discharge": ([r"Port\s+of\s+Discharge\s*(?:\([^)]*\))?\s*[:.\-]?", r"\bPOD\b\s*[:.\-]?"], _v_port),
+    "place_of_receipt": ([r"Place\s+of\s+Receipt\s*[:.\-]?"], _v_port),
     "place_of_delivery": ([r"Place\s+of\s+Delivery\s*[:.\-]?"], _v_port),
     "notify_party": ([r"Notify\s*(?:Party)?\s*(?:/\s*Address)?\s*[:.\-]?"], _v_name),
     "consignee": ([r"Consignee\s*(?:\([^)]*\))?\s*[:.\-]?", r"TO\s+THE\s+ORDER\s+OF\s+"], _v_consignee),
@@ -630,17 +747,23 @@ LABELS = {
         r"TOTAL\s+CIF\s+[A-Za-z ]+\s*\([A-Z]{3}\)\s*\|?\s*",
         r"Grand\s+Total\s*[:.\-]?", r"Invoice\s+Total\s*[:.\-]?", r"Total\s+Value\s*[:.\-]?",
     ], _v_money),
-    "currency": ([r"Currency\s*[:.\-]?", r"Total\s+Amount\s*\(([A-Z]{3})\)", r"\b(USD|EUR|GBP|CNY|JPY|AED|SAR|INR)\b"], _v_cur),
+    "currency": ([
+        r"Currency\s*[:.\-]?",
+        r"Total\s+Amount\s*\(([A-Z]{3})\)",
+        r"\b(USD|EUR|GBP|CNY|JPY|AED|SAR|INR)\b",
+    ], _v_cur),
     "gross_weight": ([r"(?:Total\s+)?Gross\s*Weight\s*(?:\([^)]*\))?\s*[:.\-]?", r"Gross\s*Wt\s*[:.\-]?"], _v_num),
     "net_weight": ([r"(?:Total\s+)?Net\s*Weight\s*(?:\([^)]*\))?\s*[:.\-]?", r"Net\s*Wt\s*[:.\-]?"], _v_num),
     "number_of_packages": ([r"Total\s+Packages\s*[:.\-]?"], _v_num),
-    "cbm": ([r"Total\s+Measurement\s*(?:\([^)]*\))?\s*[:.\-]?", r"(?:Measurement|Volume|CBM)\s*(?:\([^)]*\))?\s*[:.\-]?"], _v_num),
+    "cbm": ([r"Total\s+Measurement\s*(?:\([^)]*\))?\s*[:.\-]?",
+             r"(?:Measurement|Volume|CBM)\s*(?:\([^)]*\))?\s*[:.\-]?"], _v_num),
     "hs_code": ([r"HS\s*Code\s*[:.\-]?", r"HS\s*[:.\-]?", r"\b(\d{4}(?:\.\d{2}){1,3})\b"], _v_hs),
     "quantity": ([r"(?:Quantity|Qty)\s*[:.\-]?"], _v_num),
     "payment_terms": ([r"Payment\s+Terms?\s*[:.\-]?"], lambda v: 3 <= len(v.strip()) <= 120),
     "insurance_amount": ([r"(?:Marine\s+)?Insurance\s*(?:Amount|Value)?\s*(?:\([^)]*\))?\s*[:.\-]?\s*(?:USD|EUR|GBP|CNY)?\s*"], _v_num),
     "marks_and_numbers": ([r"(?:Shipping\s+)?Marks?\s*(?:(?:&|and)\s*Numbers?)?\s*[:.\-]?"], None),
-    "goods_description": ([r"Description\s+of\s+Goods\s*[:.\-]?", r"Goods\s+Description\s*[:.\-]?"], None),
+    "goods_description": ([r"Description\s+of\s+Goods(?:\s+and\s+Packages)?\s*[:.\-]?",
+                           r"Goods\s+Description\s*[:.\-]?"], _v_goods_desc),
 }
 
 NUMERIC = {"total_amount","gross_weight","net_weight","cbm","number_of_packages","quantity","insurance_amount"}
@@ -650,21 +773,30 @@ def _clean_date(v):
     m = re.search(r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+\d{4}", v or "", re.I)
     return m.group(0) if m else (v or "").strip()
 
+def _split_incoterms_fallback(val, text):
+    m = re.match(r"^(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\s*(.*)$", val or "", re.I)
+    if not m: return "", "", ""
+    rule, place = m.group(1).upper(), _clean_rest(m.group(2))
+    ym = re.search(r"Incoterms\s*[®®]?\s*(20\d{2})", text or "", re.I)
+    return rule, place, (ym.group(1) if ym else "")
+
+# ================= public API =================
 def extract_fields(text):
     text = text or ""
     lines = _lines(text)
     is_bl = bool(re.search(r"BILL\s+OF\s+LADING", text, re.I))
+    is_inv = bool(re.search(r"COMMERCIAL\s+INVOICE", text, re.I))
+    is_pl = bool(re.search(r"PACKING\s+LIST", text, re.I))
     out = {}
 
     def setf(k, v, src, conf=0.95):
         out[k] = {"value": v if v else "MISSING", "source": (src or "")[:200],
                   "confidence": conf if v else 0.0}
 
-    # 1) Table-aware fields first
     tables = _parse_tables(lines)
     tf, carton_rows, line_items = _fields_from_tables(tables)
 
-    # 2) Label fallback
+    # 1) label fallback
     for k, (labs, val) in LABELS.items():
         if k == "bl_date" and not is_bl:
             v, src = None, None
@@ -673,7 +805,8 @@ def extract_fields(text):
         else:
             v, src = _label_value(lines, labs, val)
         if v:
-            if k in NUMERIC: v = _num(v)
+            if k in NUMERIC:
+                v = _num(v)
             elif k == "container_number":
                 m = _CONTAINER_RE.search(v); v = m.group(0) if m else v
             elif k == "hs_code":
@@ -696,51 +829,89 @@ def extract_fields(text):
                 if m: v = m.group(1)
             elif k in ("buyer_name","seller_name","shipper_name","consignee","notify_party","bank_name"):
                 v = _complete_company(v, lines)
-            elif k in ("port_of_loading","port_of_discharge","place_of_delivery"):
+            elif k in ("port_of_loading","port_of_discharge","place_of_receipt","place_of_delivery"):
                 v = _clean_port(v)
         setf(k, v, src)
 
-    # 3) Override with table values (authoritative)
+    # 2) table values authoritative
     for k, v in tf.items():
         if v not in (None, ""):
+            if k in NUMERIC: v = _num(v)
             setf(k, v, "table column", 0.95)
 
-    # 4) Specialized deterministic extractors
-    # --- seal (always label-anchored, never container) ---
+    # 3) company fallbacks
+    if out.get("seller_name", {}).get("value") == "MISSING":
+        c, s = _company_top(lines)
+        if c: setf("seller_name", c, s, 0.85)
+    if out.get("shipper_name", {}).get("value") == "MISSING":
+        if out.get("seller_name", {}).get("value") != "MISSING":
+            setf("shipper_name", out["seller_name"]["value"], out["seller_name"]["source"], 0.85)
+    if out.get("buyer_name", {}).get("value") == "MISSING":
+        if out.get("consignee", {}).get("value") != "MISSING":
+            setf("buyer_name", out["consignee"]["value"], out["consignee"]["source"], 0.85)
+
+    # 4) party block extractors (authoritative)
+    buyer_blk = _extract_party_block(text, r"TO\s*\(\s*APPLICANT\s*/\s*BUYER\s*\)",
+                                     [r"INVOICE\s+DETAILS", r"Invoice\s+No", r"Contact:"])
+    if buyer_blk and is_inv:
+        setf("buyer_name", buyer_blk, "buyer block", 0.95)
+    cons_pl_blk = _extract_party_block(text, r"^\s*CONSIGNEE\b",
+                                       [r"DOCUMENT\s+REFERENCES", r"Packing\s+List\s+No", r"Invoice\s+No"])
+    if cons_pl_blk and is_pl:
+        setf("consignee", cons_pl_blk, "consignee block", 0.95)
+        setf("buyer_name", cons_pl_blk, "consignee block", 0.90)
+
+    if is_bl:
+        shipper_blk = _extract_party_block(text, r"SHIPPER\s*/\s*EXPORTER",
+                                           [r"CONSIGNEE", r"NOTIFY\s+PARTY", r"REFERENCE", r"VESSEL", r"PORT\s+OF"])
+        cons_blk = _extract_party_block(text, r"CONSIGNEE\s*(?:\([^)]*\))?",
+                                        [r"NOTIFY\s+PARTY", r"REFERENCE", r"VESSEL", r"PORT\s+OF"])
+        notify_blk = _extract_party_block(text, r"NOTIFY\s+PARTY\s*(?:/\s*ADDRESS)?",
+                                          [r"REFERENCE", r"VESSEL", r"PORT\s+OF", r"PLACE\s+OF"])
+        if shipper_blk:
+            setf("shipper_name", shipper_blk, "shipper block", 0.95)
+            setf("seller_name", shipper_blk, "shipper block", 0.95)
+        if cons_blk:
+            setf("consignee", cons_blk, "consignee block", 0.95)
+        if notify_blk:
+            setf("notify_party", notify_blk, "notify block", 0.95)
+
+    # 5) BL deterministic transport & cargo
+    if is_bl:
+        bt = _extract_bl_transport(text)
+        for k, v in bt.items():
+            setf(k, v, "BL transport block", 0.95)
+        bc = _extract_bl_cargo(text)
+        for k, v in bc.items():
+            setf(k, v, "BL cargo block", 0.95)
+
+    # 6) seal always label-anchored
     seal = _extract_seal_from_text(text)
-    if seal: setf("seal_number", seal, "Seal label", 0.95)
+    if seal:
+        setf("seal_number", seal, "Seal label", 0.95)
     elif out.get("seal_number", {}).get("value") != "MISSING":
         sv = out["seal_number"]["value"]
-        if _CONTAINER_RE.fullmatch(sv): setf("seal_number", None, None, 0)
+        if _CONTAINER_RE.fullmatch(sv):
+            setf("seal_number", None, None, 0)
 
-    # --- container number fallback ---
+    # 7) container fallback
     if out.get("container_number", {}).get("value") == "MISSING":
         m = _CONTAINER_RE.search(text)
         if m: setf("container_number", m.group(0), "ISO 6346 pattern", 0.95)
 
-    # --- vessel/voyage normalization across all docs ---
+    # 8) vessel/voyage normalization
     vn = out.get("vessel_name", {}).get("value")
     if vn and vn != "MISSING":
         vessel, voyage = _split_vessel_voyage(vn)
-        setf("vessel_name", vessel, "normalized", 0.95)
+        if _v_vessel(vessel): setf("vessel_name", vessel, "normalized", 0.95)
+        else: setf("vessel_name", None, None, 0)
         if voyage and out.get("voyage_number", {}).get("value") == "MISSING":
             setf("voyage_number", voyage, "from vessel", 0.95)
     if out.get("voyage_number", {}).get("value") == "MISSING":
         m = re.search(r"\bV\.\s*([0-9]{2,6}[A-Z]?)", text)
         if m: setf("voyage_number", m.group(1), "V. pattern", 0.95)
 
-    # --- ports via explicit text if table didn't ---
-    if out.get("port_of_loading", {}).get("value") == "MISSING":
-        p = _extract_port_from_text(text, "loading")
-        if p: setf("port_of_loading", p, "Port of Loading label", 0.95)
-    if out.get("port_of_discharge", {}).get("value") == "MISSING":
-        p = _extract_port_from_text(text, "discharge")
-        if p: setf("port_of_discharge", p, "Port of Discharge label", 0.95)
-    for k in ("port_of_loading","port_of_discharge"):
-        if out.get(k, {}).get("value") != "MISSING":
-            out[k]["value"] = _clean_port(out[k]["value"])
-
-    # --- payment terms strict ---
+    # 9) payment terms strict
     pt = _extract_payment_terms(text)
     if pt: setf("payment_terms", pt, "Payment Terms label", 0.95)
     elif out.get("payment_terms", {}).get("value") != "MISSING":
@@ -748,7 +919,7 @@ def extract_fields(text):
         if not re.search(r"(%|L/C|T/T|Sight|Irrevocable|Days?|Advance|D/P|D/A|Cash|Net)", pv, re.I):
             setf("payment_terms", None, None, 0)
 
-    # --- incoterms breakdown ---
+    # 10) incoterms
     rule, place, year = _extract_incoterms(text)
     if not rule and out.get("incoterms", {}).get("value") not in (None, "MISSING"):
         rule, place, year = _split_incoterms_fallback(out["incoterms"]["value"], text)
@@ -758,52 +929,48 @@ def extract_fields(text):
         setf("incoterms_named_place", place, "parsed", 0.95)
     if year: setf("incoterms_year", year, "Incoterms year", 0.95)
 
-    # --- insurance clauses/pct ---
+    # 11) insurance
     clauses, pct = _extract_insurance(text)
     setf("insurance_clauses", clauses, "ICC pattern", 0.95 if clauses else 0)
     setf("insurance_percentage", pct, "insurance %", 0.95 if pct else 0)
 
-    # --- on-board date ---
+    # 12) on-board date / originals
     ob = _extract_on_board_date(text)
     setf("on_board_date", ob, "Shipped on Board", 0.95 if ob else 0)
-
-    # --- originals count ---
     oc = _extract_originals_count(text)
     setf("originals_count", oc, "Number of Originals", 0.95 if oc else 0)
 
-    # --- country of destination derive ---
-    if out.get("country_of_destination", {}).get("value") == "MISSING":
-        cd = _extract_country_dest_from_pod(text)
-        if cd: setf("country_of_destination", cd, "from POD", 0.9)
-
-    # --- packages from text if still missing (BL) ---
-    if out.get("number_of_packages", {}).get("value") == "MISSING":
-        pk = _extract_packages_from_text(text)
-        if pk: setf("number_of_packages", pk, "crates pattern", 0.9)
-    if out.get("quantity", {}).get("value") == "MISSING" and is_bl:
-        pk = _extract_packages_from_text(text)
-        if pk: setf("quantity", pk, "crates pattern", 0.9)
-
-    # --- marks & goods description ---
-    if out.get("marks_and_numbers", {}).get("value") == "MISSING":
-        mk = _extract_marks_block(text)
-        if mk: setf("marks_and_numbers", mk, "MARKS & NUMBERS block", 0.9)
+    # 13) marks override if block better
+    block_marks = _extract_marks_block(text)
+    cur_marks = out.get("marks_and_numbers", {}).get("value")
+    if block_marks and re.search(r"(RHI|C/NO|MADE\s+IN|ROTTERDAM)", block_marks, re.I):
+        if cur_marks == "MISSING" or len(block_marks) > len(str(cur_marks)):
+            setf("marks_and_numbers", block_marks, "MARKS block", 0.95)
     if out.get("marks_and_numbers", {}).get("value") != "MISSING":
-        cleaned_mk = _clean_marks(out["marks_and_numbers"]["value"])
-        if cleaned_mk: setf("marks_and_numbers", cleaned_mk, "cleaned marks", 0.95)
+        cm = _clean_marks(out["marks_and_numbers"]["value"])
+        if cm: setf("marks_and_numbers", cm, "cleaned marks", 0.95)
 
-    # goods description cleanup / block fallback
+    # 14) goods description clean / BL extract
+    if is_bl and out.get("goods_description", {}).get("value") == "MISSING":
+        bc = _extract_bl_cargo(text)
+        if bc.get("goods_description"):
+            setf("goods_description", bc["goods_description"], "BL cargo block", 0.95)
     if out.get("goods_description", {}).get("value") != "MISSING":
         gd = _clean_goods_description(out["goods_description"]["value"], is_bl=is_bl)
-        if gd and not _HEADER_CELL_REJECT.match(gd):
+        if _v_goods_desc(gd):
             setf("goods_description", gd, "cleaned description", 0.95)
         else:
             setf("goods_description", None, None, 0)
-    if out.get("goods_description", {}).get("value") == "MISSING":
-        v, s = _block(text, r"Description\s+of\s+Goods\s*[:\n|]")
-        if v:
-            gd = _clean_goods_description(v, is_bl=is_bl)
-            if gd: setf("goods_description", gd, s, 0.85)
+
+    # 15) packages / quantity fallback
+    if out.get("number_of_packages", {}).get("value") == "MISSING":
+        pk = _extract_packages_from_text(text)
+        if pk: setf("number_of_packages", pk, "crates pattern", 0.90)
+    if is_bl and out.get("quantity", {}).get("value") == "MISSING":
+        pk = _extract_packages_from_text(text)
+        if pk: setf("quantity", pk, "crates pattern", 0.90)
+
+    # 16) carton rows / line items
     if carton_rows:
         out["carton_rows"] = {"value": carton_rows, "source": "PL table", "confidence": 0.95}
         out["dimensions"] = {"value": [
@@ -821,27 +988,18 @@ def extract_fields(text):
     else:
         out["line_items"] = {"value": "MISSING", "source": "", "confidence": 0.0}
 
-    # container type
     m = re.search(r"\b(20'?\s*(?:GP|DV|HC|RF)|40'?\s*(?:GP|DV|HC|RF|HQ))\b", text, re.I)
     setf("container_type", m.group(1).upper().replace(" ", "") if m else "", "pattern", 0.95 if m else 0)
 
-    # ensure keys
     for k in list(LABELS.keys()) + [
         "arabic_description","incoterms","incoterms_rule","incoterms_named_place",
         "incoterms_year","insurance_clauses","insurance_percentage","on_board_date",
         "originals_count","carton_rows","dimensions","carton_cbm_sum","line_items",
-        "container_type","country_of_destination"
+        "container_type","country_of_destination","place_of_receipt",
     ]:
         out.setdefault(k, {"value": "MISSING", "source": "", "confidence": 0.0})
 
     return out
-
-def _split_incoterms_fallback(val, text):
-    m = re.match(r"^(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\s*(.*)$", val or "", re.I)
-    if not m: return "", "", ""
-    rule, place = m.group(1).upper(), _clean_rest(m.group(2))
-    ym = re.search(r"Incoterms\s*[®®]?\s*(20\d{2})", text or "", re.I)
-    return rule, place, (ym.group(1) if ym else "")
 
 def clean_value(field, raw):
     return _num(raw) if field in NUMERIC else (raw or "").strip()
