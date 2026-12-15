@@ -1,7 +1,8 @@
 # فائل: backend/services/document_parser_v2.py
-# مکمل v12 — bytes-first (purge سے محفوظ) + صحیح need_ai تھریشولڈ
+# مکمل v13 — ڈیجیٹل PDF پر کوڈ (0.1s) | اسکین/تصویر پر AI (4 providers)
 
 import os, re, glob, logging, subprocess, tempfile, shutil, io
+
 logger = logging.getLogger(__name__)
 
 _WORD_RE    = re.compile(r"[A-Za-z]+")
@@ -221,10 +222,11 @@ def extract_text_any(path):
         except Exception as e:
             logger.warning(f"parser engine {name} failed for {path}: {e}")
 
+    # درست تھریشولڈ: ڈیجیٹل PDF (e.g. 2947 chars/3 pages) پر AI نہ چلے
     need_ai = (
-        best_score < 800
-        or len(best) < 800 * max(1, page_count)
-        or _garbled_ratio(best) > 0.30
+        best_score < 300
+        or len(best) < 300 * max(1, page_count)
+        or _garbled_ratio(best) > 0.25
     )
 
     if need_ai:
