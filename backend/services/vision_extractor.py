@@ -1,5 +1,6 @@
 # فائل: backend/services/vision_extractor.py
-# 4 سستی AIs — ہر ایک صرف ایک بار — پہلی کامیاب AI پر رک جاتا ہے
+# 4 سستی/free AIs — ہر ایک صرف ایک بار — پہلی کامیاب AI پر رک جاتا ہے
+# Gemini AQ. keys (x-goog-api-key) + Groq qwen/qwen3.8-27b + Mistral + OpenRouter
 
 import os, re, json, base64, logging
 from typing import Any, Dict, List, Optional
@@ -7,16 +8,18 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+# ---------- ماحول کے متغیرات (Render پر الگ ماڈلز نہ ہوں تو ڈیفالٹ یہی چلیں گے) ----------
 GEMINI_API_KEY     = os.getenv("GEMINI_API_KEY", "")
 GROQ_API_KEY       = os.getenv("GROQ_API_KEY", "")
 MISTRAL_API_KEY    = os.getenv("MISTRAL_API_KEY", "")
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 
 GEMINI_MODEL     = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-GROQ_MODEL       = os.getenv("GROQ_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct")
+GROQ_MODEL       = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
 MISTRAL_MODEL    = os.getenv("MISTRAL_MODEL", "pixtral-12b-2409")
-OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "qwen/qwen2.5-vl-72b-instruct:free")
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "google/gemini-2.0-flash-exp:free")
 
+# ---------- 103 قوانین کے لیے مطلوبہ فیلڈز ----------
 _FIELD_KEYS = [
     "invoice_number","invoice_date",
     "bl_number","bl_date","on_board_date",
@@ -53,6 +56,7 @@ _CRITICAL_KEYS = [
     "consignee","shipper_name","vessel_name","voyage_number",
 ]
 
+# ---------- سخت ہدایات (STRICT PROMPT) ----------
 STRICT_PROMPT = (
     "You are a strict trade-document extraction engine.\n"
     "Read the attached document and return ONLY one JSON object. No markdown, no explanation.\n\n"
@@ -79,15 +83,41 @@ STRICT_PROMPT = (
     "14. Return valid JSON only.\n"
 )
 
+# ---------- مددگار فنکشنز ----------
+def _safe_json_parse(text: str) -> Optional[Dict[str, Any]]:
+    """کسی بھی AI کے جواب سے محفوظ طریقے سے JSON نکالتا ہے (markdown fences ہٹا کر)۔"""
+    if not text:
+        return None
+    s = str(text).strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```(?:json)?\s*", "", s, flags=re.I)
+        s = re.sub(r"\s*```$", "", s)
+    try:
+        obj = json.loads(s)
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        m = re.search(r"\{[\s\S]*\}", s)
+        if m:
+            try:
+                obj = json.loads(m.group(0))
+                return obj if isinstance(obj, dict) else None
+            except Exception:
+                return None
+        return None
+
 def _mime_for(path: Optional[str]) -> str:
     ext = os.path.splitext(path or "")[1].lower()
     return {".jpg":"image/jpeg",".jpeg":"image/jpeg",".png":"image/png",
             ".webp":"image/webp"}.get(ext, "application/pdf")
 
 def _input_to_png_b64_list(file_bytes: bytes, mime: str, max_pages: int = 3, dpi: int = 200) -> List[str]:
+    """تصویر یا PDF bytes سے PNG base64 لسٹ بناتا ہے۔"""
     if mime.startswith("image/"):
         return [base64.b64encode(file_bytes).decode("utf-8")]
-    import fitz
+    try:
+        import pymupdf as fitz
+    except ImportError:
+        import fitz
     images = []
     with fitz.open(stream=file_bytes, filetype="pdf") as doc:
         for i in range(min(len(doc), max_pages)):
@@ -95,16 +125,20 @@ def _input_to_png_b64_list(file_bytes: bytes, mime: str, max_pages: int = 3, dpi
             images.append(base64.b64encode(pix.tobytes("png")).decode("utf-8"))
     return images
 
+# ---------- 4 AIs — ہر ایک صرف ایک بار ----------
 def _call_gemini(file_bytes: bytes, mime: str) -> Optional[Dict[str, Any]]:
-    if not GEMINI_API_KEY: return None
-    if GEMINI_API_KEY.startswith("AQ."):
-        logger.warning("Gemini key looks like OAuth token (AQ...), expected AIza...; skipping")
+    if not GEMINI_API_KEY:
         return None
     b64 = base64.b64encode(file_bytes).decode("utf-8")
+    # AQ... والی نئی چابی کے لیے ?key= کی جگہ ہیڈر x-goog-api-key استعمال ہوتا ہے
     url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
-           f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}")
+           f"{GEMINI_MODEL}:generateContent")
+    headers = {
+        "x-goog-api-key": GEMINI_API_KEY,
+        "Content-Type": "application/json",
+    }
     payload = {
-        "contents": [{"role":"user","parts":[
+        "contents": [{"role": "user", "parts": [
             {"text": STRICT_PROMPT},
             {"inline_data": {"mime_type": mime, "data": b64}},
         ]}],
@@ -114,47 +148,52 @@ def _call_gemini(file_bytes: bytes, mime: str) -> Optional[Dict[str, Any]]:
             "maxOutputTokens": 4096,
         },
     }
-    r = httpx.post(url, json=payload, timeout=45)
+    r = httpx.post(url, headers=headers, json=payload, timeout=60)
     r.raise_for_status()
     data = r.json()
-    text = (data.get("candidates",[{}])[0]
-                .get("content",{}).get("parts",[{}])[0]
-                .get("text","{}"))
-    return json.loads(text)
+    text = (data.get("candidates", [{}])[0]
+                .get("content", {}).get("parts", [{}])[0]
+                .get("text", "{}"))
+    return _safe_json_parse(text)
 
 def _call_openai_compatible(url: str, headers: dict, model: str,
                             file_bytes: bytes, mime: str) -> Optional[Dict[str, Any]]:
     imgs = _input_to_png_b64_list(file_bytes, mime)
-    if not imgs: return None
-    content = [{"type":"text","text": STRICT_PROMPT}]
+    if not imgs:
+        return None
+    content = [{"type": "text", "text": STRICT_PROMPT}]
     for b64 in imgs:
-        content.append({"type":"image_url","image_url":{"url": f"data:image/png;base64,{b64}"}})
+        content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}})
     payload = {
         "model": model,
-        "messages": [{"role":"user","content":content}],
-        "response_format": {"type":"json_object"},
+        "messages": [{"role": "user", "content": content}],
         "temperature": 0.0,
     }
-    r = httpx.post(url, headers=headers, json=payload, timeout=45)
+    r = httpx.post(url, headers=headers, json=payload, timeout=60)
     r.raise_for_status()
-    return json.loads(r.json()["choices"][0]["message"]["content"])
+    data = r.json()
+    text = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+    return _safe_json_parse(text)
 
 def _call_groq(file_bytes: bytes, mime: str):
-    if not GROQ_API_KEY: return None
+    if not GROQ_API_KEY:
+        return None
     return _call_openai_compatible(
         "https://api.groq.com/openai/v1/chat/completions",
         {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
         GROQ_MODEL, file_bytes, mime)
 
 def _call_mistral(file_bytes: bytes, mime: str):
-    if not MISTRAL_API_KEY: return None
+    if not MISTRAL_API_KEY:
+        return None
     return _call_openai_compatible(
         "https://api.mistral.ai/v1/chat/completions",
         {"Authorization": f"Bearer {MISTRAL_API_KEY}", "Content-Type": "application/json"},
         MISTRAL_MODEL, file_bytes, mime)
 
 def _call_openrouter(file_bytes: bytes, mime: str):
-    if not OPENROUTER_API_KEY: return None
+    if not OPENROUTER_API_KEY:
+        return None
     return _call_openai_compatible(
         "https://openrouter.ai/api/v1/chat/completions",
         {"Authorization": f"Bearer {OPENROUTER_API_KEY}",
@@ -170,13 +209,16 @@ _PROVIDERS = [
     ("openrouter", _call_openrouter, "OPENROUTER_API_KEY"),
 ]
 
+# ---------- سخت جانچ (Guardrails) ----------
 def _validate_container_iso6346(cn: str) -> bool:
-    if not re.fullmatch(r"[A-Z]{4}\d{7}", cn or ""): return False
-    vals = [ord(c)-55 if c.isalpha() else int(c) for c in cn[:4]]
+    if not re.fullmatch(r"[A-Z]{4}\d{7}", cn or ""):
+        return False
+    vals = [ord(c) - 55 if c.isalpha() else int(c) for c in cn[:4]]
     vals += [int(x) for x in cn[4:10]]
-    w = [1,2,4,8,16,32,64,128,256,512]
-    chk = sum(v*x for v,x in zip(vals,w)) % 11
-    if chk == 10: chk = 0
+    w = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512]
+    chk = sum(v * x for v, x in zip(vals, w)) % 11
+    if chk == 10:
+        chk = 0
     return chk == int(cn[10])
 
 def _is_bank_like(s: str) -> bool:
@@ -186,10 +228,13 @@ def _clean_port_code(v: str) -> str:
     return re.sub(r"\s*\([A-Z]{4,5}\)\s*$", "", str(v or "")).strip()
 
 def _to_num(v) -> Optional[float]:
-    if v is None or str(v).upper() in ("","MISSING","NULL","N/A"): return None
+    if v is None or str(v).upper() in ("", "MISSING", "NULL", "N/A"):
+        return None
     n = re.sub(r"[^\d.]", "", str(v))
-    try: return float(n) if n else None
-    except: return None
+    try:
+        return float(n) if n else None
+    except Exception:
+        return None
 
 def _normalize_marks(s: str) -> str:
     s = str(s or "").replace("|", " ").replace("/", " ")
@@ -202,20 +247,27 @@ def _normalize_marks(s: str) -> str:
 
 def _normalize_weight(val: Any, unit: Any):
     num = _to_num(val)
-    if num is None: return "MISSING", str(unit or "").upper()
-    u = str(unit or "KG").upper().replace(".","")
-    if u in ("KG","KGS"): kg = num
-    elif u in ("MT","TON","TONS"): kg = num * 1000.0
-    elif u in ("LB","LBS"): kg = num * 0.45359237
-    else: kg = num
+    if num is None:
+        return "MISSING", str(unit or "").upper()
+    u = str(unit or "KG").upper().replace(".", "")
+    if u in ("KG", "KGS"):
+        kg = num
+    elif u in ("MT", "TON", "TONS"):
+        kg = num * 1000.0
+    elif u in ("LB", "LBS"):
+        kg = num * 0.45359237
+    else:
+        kg = num
     return f"{kg:.2f}".rstrip("0").rstrip("."), u or "KG"
 
 def _has_meaningful_data(raw: dict) -> bool:
-    if not isinstance(raw, dict): return False
+    if not isinstance(raw, dict):
+        return False
     f = raw.get("fields") or raw
     for k in _CRITICAL_KEYS:
         v = f.get(k)
-        if isinstance(v, dict): v = v.get("value")
+        if isinstance(v, dict):
+            v = v.get("value")
         if v not in (None, "", "MISSING", "NULL", "N/A"):
             return True
     return False
@@ -236,13 +288,18 @@ def _sanitize_vlm_json(raw: Dict[str, Any]) -> Dict[str, Any]:
             snip = item.get("source_snippet", "")
         else:
             val, conf, snip = item, None, ""
-        if val is None: val = "MISSING"
+        if val is None:
+            val = "MISSING"
         val = str(val).strip()
-        if val.upper() in ("","NULL","N/A","NONE","UNKNOWN","UNDEFINED"): val = "MISSING"
-        try: conf = float(conf) if conf is not None else (0.90 if val != "MISSING" else 0.0)
-        except: conf = 0.90 if val != "MISSING" else 0.0
+        if val.upper() in ("", "NULL", "N/A", "NONE", "UNKNOWN", "UNDEFINED"):
+            val = "MISSING"
+        try:
+            conf = float(conf) if conf is not None else (0.90 if val != "MISSING" else 0.0)
+        except Exception:
+            conf = 0.90 if val != "MISSING" else 0.0
         out[k] = {"value": val, "source": str(snip)[:200], "confidence": conf}
 
+    # 1) To-Order Consignee کی درستی
     co = out["consignee_to_order"]["value"]
     cons = out["consignee"]["value"]
     notify = out["notify_party"]["value"]
@@ -262,15 +319,18 @@ def _sanitize_vlm_json(raw: Dict[str, Any]) -> Dict[str, Any]:
             out["issuing_bank"] = {"value": cons, "source": "vision-ai recovered", "confidence": 0.85}
         out["consignee_to_order"] = {"value": cons, "source": "vision-ai bank", "confidence": 0.85}
 
+    # 2) Container ISO 6346
     cn = out["container_number"]["value"]
     if cn != "MISSING" and not _validate_container_iso6346(cn):
         out["container_number"]["confidence"] = min(out["container_number"]["confidence"], 0.55)
         out["container_number"]["iso6346_valid"] = False
 
+    # 3) Seal میں کنٹینر نہ ہو
     sn = out["seal_number"]["value"]
     if sn != "MISSING" and re.fullmatch(r"[A-Z]{4}\d{7}", sn):
         out["seal_number"] = {"value": "MISSING", "source": "rejected container-like", "confidence": 0.0}
 
+    # 4) وزن کی نارملائزیشن + sanity
     for base in ("gross_weight", "net_weight"):
         if base in out:
             unit_key = base + "_unit"
@@ -286,26 +346,33 @@ def _sanitize_vlm_json(raw: Dict[str, Any]) -> Dict[str, Any]:
         out["net_weight"]["confidence"] = min(out["net_weight"]["confidence"], 0.5)
         out["net_weight"]["sanity_warning"] = "net > gross"
 
+    # 5) HS فارمیٹ
     hs = out["hs_code"]["value"]
     if hs != "MISSING" and not re.fullmatch(r"\d{4}(?:\.\d{2}){0,3}", hs):
         out["hs_code"]["confidence"] = min(out["hs_code"]["confidence"], 0.55)
 
+    # 6) Currency
     cur = out["currency"]["value"]
     if cur != "MISSING" and not re.fullmatch(r"[A-Z]{3}", cur):
         m = re.search(r"\b(USD|EUR|GBP|CNY|JPY|AED|SAR|INR|CHF|CAD|AUD|SGD|HKD)\b", cur.upper())
-        if m: out["currency"]["value"] = m.group(1)
+        if m:
+            out["currency"]["value"] = m.group(1)
 
-    for k in ("port_of_loading","port_of_discharge","place_of_receipt","place_of_delivery",
-              "airport_of_departure","airport_of_destination"):
+    # 7) Ports
+    for k in ("port_of_loading", "port_of_discharge", "place_of_receipt", "place_of_delivery",
+              "airport_of_departure", "airport_of_destination"):
         if out[k]["value"] != "MISSING":
             out[k]["value"] = _clean_port_code(out[k]["value"])
 
+    # 8) Vessel header reject
     if re.search(r"PORT\s+OF|VESSEL\s*/\s*VOYAGE", out["vessel_name"]["value"], re.I):
         out["vessel_name"] = {"value": "MISSING", "source": "rejected header", "confidence": 0.0}
 
+    # 9) Marks normalization
     if out["marks_and_numbers"]["value"] != "MISSING":
         out["marks_and_numbers"]["value"] = _normalize_marks(out["marks_and_numbers"]["value"])
 
+    # 10) Goods description cleanup
     gd = out["goods_description"]["value"]
     if gd != "MISSING":
         gd = re.sub(r"\bHS\s*Code\s*:?\s*\d[\d.]*", "", gd, flags=re.I)
@@ -315,6 +382,7 @@ def _sanitize_vlm_json(raw: Dict[str, Any]) -> Dict[str, Any]:
         gd = re.sub(r"\s+", " ", gd).strip(" :;,-")
         out["goods_description"]["value"] = gd or "MISSING"
 
+    # 11) goods_model نکالنا
     if out["goods_model"]["value"] == "MISSING" and out["goods_description"]["value"] != "MISSING":
         m = re.search(r"\b([A-Z]{2,}[-\s]?[A-Z0-9]*\d{2,}[A-Z0-9]*)\b", out["goods_description"]["value"])
         if m:
@@ -322,6 +390,7 @@ def _sanitize_vlm_json(raw: Dict[str, Any]) -> Dict[str, Any]:
             if not re.fullmatch(r"[A-Z]{4}\d{7}", model) and not re.fullmatch(r"\d{4}\.\d{2}", model):
                 out["goods_model"] = {"value": model, "source": "from goods_description", "confidence": 0.85}
 
+    # 12) Aliases (Compliance Engine کے لیے)
     aliases = {
         "invoice_no":"invoice_number","bl_no":"bl_number","po":"po_number",
         "lc_no":"lc_number","shipper":"shipper_name","seller":"seller_name",
@@ -340,34 +409,49 @@ def _sanitize_vlm_json(raw: Dict[str, Any]) -> Dict[str, Any]:
     if tmode:
         out["_transport_mode"] = {"value": tmode, "source": "vision-ai", "confidence": 0.95}
 
+    # 13) Human-in-the-Loop REVIEW_REQUIRED فلیگ
     review = [k for k in _CRITICAL_KEYS if out.get(k, {}).get("confidence", 1.0) < 0.90]
     out["_review_required"] = {"value": bool(review), "source": "confidence gate", "confidence": 1.0}
     out["_review_fields"] = {"value": review, "source": "confidence gate", "confidence": 1.0}
     return out
 
+# ---------- مرکزی فنکشن: 4 AIs ترتیب سے، ہر ایک صرف ایک بار ----------
 def extract_fields_vision_once(path: Optional[str] = None,
                                file_bytes: Optional[bytes] = None,
                                mime_type: Optional[str] = None) -> Dict[str, Any]:
+    """
+    ہر AI صرف ایک بار کال ہوتی ہے۔
+    پہلی کامیاب AI (جس نے اصل ڈیٹا دیا) پر رک جاتا ہے۔
+    کوئی retry نہیں۔ سب ناکام ہوں تو {} لوٹاتا ہے۔
+    """
     if file_bytes is None:
-        if not path: return {}
-        with open(path, "rb") as f:
-            file_bytes = f.read()
+        if not path:
+            return {}
+        try:
+            with open(path, "rb") as f:
+                file_bytes = f.read()
+        except Exception as e:
+            logger.error(f"vision: cannot read file {path}: {e}")
+            return {}
+
     mime = mime_type or _mime_for(path)
 
     for name, fn, key_env in _PROVIDERS:
         if not os.getenv(key_env):
+            logger.info(f"vision: {name} skip (no API key)")
             continue
         try:
             logger.info(f"vision: calling {name} (single attempt)")
             raw = fn(file_bytes, mime)
-            if raw and _has_meaningful_data(raw):
-                logger.info(f"vision: {name} succeeded")
+            if raw and isinstance(raw, dict) and _has_meaningful_data(raw):
+                logger.info(f"vision: {name} succeeded — stop chain")
                 return _sanitize_vlm_json(raw)
-            logger.warning(f"vision: {name} returned no useful data")
+            logger.warning(f"vision: {name} returned no useful data — trying next")
         except Exception as e:
-            logger.warning(f"vision: {name} failed: {e}")
+            logger.warning(f"vision: {name} failed: {e} — trying next")
+
     logger.warning("vision: all 4 AIs failed")
     return {}
 
 def list_available_providers() -> List[str]:
-    return [name for name,_,env in _PROVIDERS if os.getenv(env)]
+    return [name for name, _, env in _PROVIDERS if os.getenv(env)]
