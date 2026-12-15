@@ -21,3 +21,9 @@ COPY . .
 # Render dynamically assigns a PORT, so we use the shell to expand it. 
 # If PORT is not set (local dev), it defaults to 8000.
 CMD uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8000}
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    poppler-utils \
+    tesseract-ocr \
+    tesseract-ocr-eng \
+    tesseract-ocr-ara \
+ && rm -rf /var/lib/apt/lists/*
