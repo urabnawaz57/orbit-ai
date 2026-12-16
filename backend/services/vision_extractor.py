@@ -447,3 +447,56 @@ def call_gemini_text(text: str):
             except Exception:
                 _t.sleep(2 ** attempt)
     return None
+
+def _harden_ai_output(out):
+    """AI ke raw JSON par deterministic rules. Sirf MISSING bharta hai."""
+    def getv(k): return (out.get(k) or {}).get("value")
+    def setv(k, v, src, conf=0.85):
+        out[k] = {"value": v, "source": src, "confidence": conf}
+    
+    # B/L date from on-board date (UCP 600 Art 20(a)(ii))
+    if getv("bl_date") in (None, "MISSING") and getv("on_board_date") not in (None, "MISSING"):
+        setv("bl_date", getv("on_board_date"), "hardened: on-board", 0.90)
+    
+    # Invoice number from B/L reference
+    if getv("invoice_number") in (None, "MISSING"):
+        # B/L par aksar "Invoice No:" ya "Reference:" hota hai
+        # Agar AI ne nahi nikala to hum bhi nahi kar sakte (no guess)
+        pass
+    
+    # Shipper = Seller fallback
+    if getv("shipper_name") in (None, "MISSING") and getv("seller_name") not in (None, "MISSING"):
+        setv("shipper_name", getv("seller_name"), "hardened: seller", 0.85)
+    
+    # Buyer = Consignee fallback
+    if getv("buyer_name") in (None, "MISSING") and getv("consignee") not in (None, "MISSING"):
+        setv("buyer_name", getv("consignee"), "hardened: consignee", 0.85)
+    
+    # Voyage from vessel name (if "V.2611W" pattern)
+    v = getv("voyage_number")
+    if v in (None, "MISSING"):
+        import re
+        m = re.search(r"\bV\.?\s*([0-9]{2,6}[A-Z]?)\s*$", str(getv("vessel_name") or ""))
+        if m:
+            setv("voyage_number", m.group(1), "hardened: from vessel", 0.85)
+    
+    # Incoterms parse (rule/place/year)
+    inc = getv("incoterms") or ""
+    if inc not in (None, "MISSING"):
+        import re
+        m = re.match(r"^(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\s*(.*)$", str(inc).strip(), re.I)
+        if m:
+            rule, rest = m.group(1).upper(), m.group(2).strip()
+            if getv("incoterms_rule") in (None, "MISSING"): setv("incoterms_rule", rule, "hardened", 0.90)
+            ym = re.search(r"(20\d{2})", rest)
+            if ym and getv("incoterms_year") in (None, "MISSING"):
+                setv("incoterms_year", ym.group(1), "hardened", 0.90)
+    
+    # Aliases (existing code se duplicate avoid)
+    aliases = {"invoice_no":"invoice_number","bl_no":"bl_number","shipper":"shipper_name",
+               "consignee_name":"consignee","voyage":"voyage_number"}
+    for a, s in aliases.items():
+        if s in out and a not in out:
+            out[a] = dict(out[s])
+    
+    return out
