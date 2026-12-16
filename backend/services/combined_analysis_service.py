@@ -75,7 +75,7 @@ def analyze_documents(invoice_path=None, packing_list_path=None, bill_of_lading_
             if isinstance(parsed, dict):
                 raw_text = parsed.get("text", "") or ""
             logger.info(f"[{slot}] Extracted Text Length: {len(raw_text)} chars")
-            if raw_text:
+            if True:  # scanned PDF bhi vision/AI tak pohnche
                 fields = xpipe.extract_document(path=abs_path, local_text=raw_text)
                 if isinstance(fields, dict) and fields:
                     extracted_data[slot] = fields
