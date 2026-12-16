@@ -1,4 +1,8 @@
 import os
+try:
+    from backend.services import field_extractor_v2 as _fe2
+except ImportError:
+    from services import field_extractor_v2 as _fe2
 import re
 import time
 import logging
@@ -68,7 +72,7 @@ def analyze_documents(invoice_path=None, packing_list_path=None, bill_of_lading_
                 raw_text = parsed.get("text", "") or ""
             logger.info(f"[{slot}] Extracted Text Length: {len(raw_text)} chars")
             if raw_text:
-                fields = extractor.extract_fields(raw_text)
+                fields = _fe2.extract_fields(raw_text)
                 if isinstance(fields, dict) and fields:
                     extracted_data[slot] = fields
                 parsed_count += 1
