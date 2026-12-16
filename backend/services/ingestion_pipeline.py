@@ -10,6 +10,7 @@ from .document_classifier import (
     classify_text, DOC_INVOICE, DOC_PACKING, DOC_TRANSPORT, DOC_LC, DOC_UNKNOWN
 )
 from .field_extractor_v2 import extract_fields
+from . import extraction_pipeline as xpipe
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,7 @@ def process_batch(file_paths: List[str]) -> Dict[str, Any]:
                 if not txt.strip(): continue
                 dtype, tmode = classify_text(txt)
                 if dtype == DOC_UNKNOWN: continue
-                fields = extract_fields(txt)
+                fields = xpipe.extract_document_text(txt)
                 fields["_document_type"] = {"value": dtype, "source": "classifier", "confidence": 0.95}
                 if tmode:
                     fields["_transport_mode"] = {"value": tmode, "source": "classifier", "confidence": 0.95}
@@ -68,7 +69,10 @@ def process_batch(file_paths: List[str]) -> Dict[str, Any]:
             else:
                 txt = res.get("text", "")
                 dtype, tmode = classify_text(txt)
-                fields = extract_fields(txt) if txt else {}
+                fields = xpipe.extract_document_text(txt) if txt and len(txt.strip()) > 150 else xpipe.extract_document(path=path)
+            if fields and dtype == DOC_UNKNOWN:
+                dtype = fields.get("_document_type", {}).get("value", DOC_UNKNOWN)
+                tmode = fields.get("_transport_mode", {}).get("value") or tmode
             if not fields or dtype == DOC_UNKNOWN:
                 continue
             fields["_document_type"] = {"value": dtype, "source": "vision/classifier", "confidence": 0.95}

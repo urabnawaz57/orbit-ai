@@ -3,6 +3,10 @@ try:
     from backend.services import field_extractor_v2 as _fe2
 except ImportError:
     from services import field_extractor_v2 as _fe2
+try:
+    from backend.services import extraction_pipeline as xpipe
+except ImportError:
+    from services import extraction_pipeline as xpipe
 import re
 import time
 import logging
@@ -72,7 +76,7 @@ def analyze_documents(invoice_path=None, packing_list_path=None, bill_of_lading_
                 raw_text = parsed.get("text", "") or ""
             logger.info(f"[{slot}] Extracted Text Length: {len(raw_text)} chars")
             if raw_text:
-                fields = _fe2.extract_fields(raw_text)
+                fields = xpipe.extract_document(path=abs_path, local_text=raw_text)
                 if isinstance(fields, dict) and fields:
                     extracted_data[slot] = fields
                 parsed_count += 1

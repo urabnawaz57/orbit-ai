@@ -424,3 +424,26 @@ def list_available_providers() -> List[str]:
     if GEMINI_API_KEY: out.append("gemini")
     if GROQ_API_KEY: out.append("groq-text")
     return out
+def call_gemini_text(text: str):
+    if not GEMINI_API_KEY:
+        return None
+    import time as _t
+    payload = {"contents": [{"role": "user", "parts": [{"text": STRICT_PROMPT + "\n\nDOCUMENT TEXT:\n" + text[:24000]}]}],
+               "generationConfig": {"response_mime_type": "application/json", "temperature": 0.0, "maxOutputTokens": 8192}}
+    for model in _GEMINI_MODELS:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        for attempt in range(3):
+            try:
+                r = httpx.post(url, headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"}, json=payload, timeout=45)
+                if r.status_code in (500, 502, 503, 504):
+                    _t.sleep(2 ** attempt); continue
+                if r.status_code != 200:
+                    break
+                parts = r.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                parsed = _safe_json_parse("".join(p.get("text", "") for p in parts))
+                if parsed:
+                    logger.info(f"gemini TEXT {model}: SUCCESS"); return parsed
+                break
+            except Exception:
+                _t.sleep(2 ** attempt)
+    return None

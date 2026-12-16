@@ -297,3 +297,81 @@ def extract_text_any(path):
     if not best:
         logger.error(f"ALL parser engines failed for {path}")
     return {"text": best, "engine": best_name or "none", "chars": len(best)}
+# ================= DOCUMENT CLASSIFIER =================
+import re as _re
+
+DOC_INVOICE   = "INVOICE"
+DOC_PACKING   = "PACKING_LIST"
+DOC_TRANSPORT = "TRANSPORT_DOC"
+DOC_LC        = "LETTER_OF_CREDIT"
+DOC_UNKNOWN   = "UNKNOWN"
+
+_CLF = {
+    DOC_INVOICE: [
+        (r"\bCOMMERCIAL\s+INVOICE\b", 10),
+        (r"\bINVOICE\s*(?:NO|NUMBER|#)\b", 6),
+        (r"\bUNIT\s+PRICE\b", 5),
+        (r"\bTOTAL\s+INVOICE\s+VALUE\b", 6),
+        (r"\bTOTAL\s+(?:AMOUNT|CIF|FOB)\b", 4),
+    ],
+    DOC_PACKING: [
+        (r"\bPACKING\s+LIST\b", 10),
+        (r"\bCARTON\s*/\s*CRATE\b", 5),
+        (r"\bC/NO\.?", 4),
+        (r"\bDIM(?:ENSIONS?)?\s*[:.]", 3),
+        (r"\bNET\s+WEIGHT\b", 2),
+        (r"\bGROSS\s+WEIGHT\b", 2),
+        (r"\bMEASUREMENT\b", 2),
+    ],
+    DOC_TRANSPORT: [
+        (r"\bBILL\s+OF\s+LADING\b", 10),
+        (r"\bAIR\s*WAYBILL\b", 10),
+        (r"\bB/L\s*(?:NO|NUMBER|#)\b", 6),
+        (r"\bAWB\s*(?:NO|NUMBER|#)\b", 6),
+        (r"\bSHIPPED\s+ON\s+BOARD\b", 5),
+        (r"\bPORT\s+OF\s+LOADING\b", 4),
+        (r"\bPORT\s+OF\s+DISCHARGE\b", 4),
+        (r"\bAIRPORT\s+OF\s+(?:DEPARTURE|DESTINATION)\b", 5),
+        (r"\bVESSEL\s*/\s*VOYAGE\b", 4),
+        (r"\bCONTAINER\s*(?:NO|NUMBER)\b", 3),
+        (r"\bSEAL\s*(?:NO|NUMBER)\b", 3),
+        (r"\bCONSIGNEE\s*\(?OR\s+ORDER\)?", 3),
+        (r"\bNOTIFY\s+PARTY\b", 2),
+        (r"\bFREIGHT\s+PREPAID\b", 2),
+    ],
+    DOC_LC: [
+        (r"\bDOCUMENTARY\s+CREDIT\b", 10),
+        (r"\bMT\s*700\b", 10),
+        (r":4[567]A:", 8),
+        (r"\bIRREVOCABLE\s+(?:DOCUMENTARY\s+)?CREDIT\b", 8),
+        (r"\bLETTER\s+OF\s+CREDIT\b", 5),
+        (r"\bADVISING\s+BANK\b", 4),
+        (r"\bAPPLICANT\s+BANK\b", 4),
+    ],
+}
+
+_AIR = r"\bAIR\s*WAYBILL\b|\bAWB\b|\bAIRPORT\s+OF\b|\bFLIGHT\s*(?:NO|NUMBER)\b"
+_SEA = r"\bBILL\s+OF\s+LADING\b|\bVESSEL\b|\bCONTAINER\b|\bPORT\s+OF\s+LOADING\b|\bSHIPPED\s+ON\s+BOARD\b"
+
+def classify_text(text):
+    """Score-based, margin-protected. Kabhi andaze se type nahi deta."""
+    t = text or ""
+    if len(t.strip()) < 30:
+        return DOC_UNKNOWN, None
+    scores = {}
+    for dtype, pats in _CLF.items():
+        s = 0
+        for pat, w in pats:
+            if _re.search(pat, t, _re.I):
+                s += w
+        scores[dtype] = s
+    ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+    top, second = ranked[0], ranked[1]
+    if top[1] < 10 or (top[1] - second[1]) < 5:
+        return DOC_UNKNOWN, None
+    mode = None
+    if _re.search(_AIR, t, _re.I):
+        mode = "AIR"
+    elif _re.search(_SEA, t, _re.I):
+        mode = "SEA"
+    return top[0], mode
