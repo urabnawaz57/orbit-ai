@@ -1,69 +1,62 @@
 import os, re, json, base64, time, logging, shutil, subprocess, tempfile, glob
 from typing import Any, Dict, List, Optional
 import httpx
-
 logger = logging.getLogger(__name__)
-
 GEMINI_API_KEY     = (os.getenv("GEMINI_API_KEY") or "").strip()
 GROQ_API_KEY       = (os.getenv("GROQ_API_KEY") or "").strip()
 OPENROUTER_API_KEY = (os.getenv("OPENROUTER_API_KEY") or "").strip()
-
-_GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash", "gemini-flash-latest""gemini-3.5-flash-lite", "gemini-flash-lite-latest"]
+_GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash", "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"]
 _GEMINI_VERSIONS = ["v1beta", "v1"]
 _GROQ_TEXT_MODELS = ["llama-3.3-70b-versatile", "llama-3.1-70b-versatile", "llama-3.1-8b-instant"]
-
 _FIELD_KEYS = [
-    "invoice_number","invoice_date","packing_list_number","packing_date",
-    "bl_number","bl_date","on_board_date","shipped_on_board_date","date_of_issue",
-    "awb_number","flight_number","lc_number","lc_date","po_number",
-    "shipper_name","seller_name","seller_address","seller_contact",
-    "buyer_name","buyer_address","buyer_contact",
-    "consignee","consignee_to_order","consignee_address",
-    "notify_party","notify_party_address","bank_name","issuing_bank",
-    "vessel_name","voyage_number","port_of_loading","port_of_discharge",
-    "airport_of_departure","airport_of_destination","place_of_receipt","place_of_delivery",
-    "container_number","seal_number","container_type","freight_terms",
-    "incoterms","incoterms_rule","incoterms_named_place","incoterms_year",
-    "country_of_origin","country_of_destination",
-    "total_amount","currency","fob_value","freight_amount","insurance_amount",
-    "payment_terms","insurance_clauses","insurance_percentage",
-    "gross_weight","gross_weight_unit","gross_weight_raw",
-    "net_weight","net_weight_unit","net_weight_raw",
-    "chargeable_weight","chargeable_weight_unit",
-    "number_of_packages","package_type","quantity","unit_of_measure",
-    "cbm","carton_cbm_sum","hs_code",
-    "marks_and_numbers","goods_description","goods_model","originals_count",
-    "vat_number","eori",
-    "line_items","carton_rows","carton_ranges","dimensions",
-    "pl_invoice_number","bl_invoice_ref","reference_number",
+    "invoice_number", "invoice_date", "packing_list_number", "packing_date",
+    "bl_number", "bl_date", "on_board_date", "shipped_on_board_date", "date_of_issue",
+    "awb_number", "flight_number", "lc_number", "lc_date", "po_number",
+    "shipper_name", "seller_name", "seller_address", "seller_contact",
+    "buyer_name", "buyer_address", "buyer_contact",
+    "consignee", "consignee_to_order", "consignee_address",
+    "notify_party", "notify_party_address", "bank_name", "issuing_bank",
+    "vessel_name", "voyage_number", "port_of_loading", "port_of_discharge",
+    "airport_of_departure", "airport_of_destination", "place_of_receipt", "place_of_delivery",
+    "container_number", "seal_number", "container_type", "freight_terms",
+    "incoterms", "incoterms_rule", "incoterms_named_place", "incoterms_year",
+    "country_of_origin", "country_of_destination",
+    "total_amount", "currency", "fob_value", "freight_amount", "insurance_amount",
+    "payment_terms", "insurance_clauses", "insurance_percentage",
+    "gross_weight", "gross_weight_unit", "gross_weight_raw",
+    "net_weight", "net_weight_unit", "net_weight_raw",
+    "chargeable_weight", "chargeable_weight_unit",
+    "number_of_packages", "package_type", "quantity", "unit_of_measure",
+    "cbm", "carton_cbm_sum", "hs_code",
+    "marks_and_numbers", "goods_description", "goods_model", "originals_count",
+    "vat_number", "eori",
+    "line_items", "carton_rows", "carton_ranges", "dimensions",
+    "pl_invoice_number", "bl_invoice_ref", "reference_number",
 ]
-
 _DOC_REQUIRED = {
-    "INVOICE": ["invoice_number","invoice_date","seller_name","buyer_name","total_amount","currency","hs_code","incoterms","country_of_origin","port_of_loading","port_of_discharge","gross_weight","net_weight","number_of_packages","goods_description"],
-    "PACKING_LIST": ["packing_list_number","invoice_number","consignee","number_of_packages","gross_weight","net_weight","cbm","marks_and_numbers","seller_name","port_of_loading"],
-    "BILL_OF_LADING": ["shipper_name","consignee","vessel_name","voyage_number","port_of_loading","port_of_discharge","gross_weight","freight_terms","on_board_date","originals_count","cbm","container_number","seal_number","notify_party"],
-    "TRANSPORT_DOC": ["shipper_name","consignee","vessel_name","voyage_number","port_of_loading","port_of_discharge","gross_weight","freight_terms","on_board_date","originals_count","cbm","container_number","seal_number","notify_party"],
+    "INVOICE": ["invoice_number", "invoice_date", "seller_name", "buyer_name", "total_amount", "currency", "hs_code", "incoterms", "country_of_origin", "port_of_loading", "port_of_discharge", "gross_weight", "net_weight", "number_of_packages", "goods_description"],
+    "PACKING_LIST": ["packing_list_number", "invoice_number", "consignee", "number_of_packages", "gross_weight", "net_weight", "cbm", "marks_and_numbers", "seller_name", "port_of_loading"],
+    "BILL_OF_LADING": ["shipper_name", "consignee", "vessel_name", "voyage_number", "port_of_loading", "port_of_discharge", "gross_weight", "freight_terms", "on_board_date", "originals_count", "cbm", "container_number", "seal_number", "notify_party"],
+    "TRANSPORT_DOC": ["shipper_name", "consignee", "vessel_name", "voyage_number", "port_of_loading", "port_of_discharge", "gross_weight", "freight_terms", "on_board_date", "originals_count", "cbm", "container_number", "seal_number", "notify_party"],
 }
-
 _CRITICAL_KEYS = [
-    "invoice_number","invoice_date","packing_list_number","bl_number","bl_date","on_board_date",
-    "awb_number","lc_number","total_amount","currency","gross_weight","net_weight",
-    "number_of_packages","cbm","hs_code","container_number","seal_number",
-    "port_of_loading","port_of_discharge","incoterms","goods_description",
-    "consignee","shipper_name","vessel_name","voyage_number","freight_terms",
+    "invoice_number", "invoice_date", "packing_list_number", "bl_number", "bl_date", "on_board_date",
+    "awb_number", "lc_number", "total_amount", "currency", "gross_weight", "net_weight",
+    "number_of_packages", "cbm", "hs_code", "container_number", "seal_number",
+    "port_of_loading", "port_of_discharge", "incoterms", "goods_description",
+    "consignee", "shipper_name", "vessel_name", "voyage_number", "freight_terms",
 ]
-
 _RULES = (
     "STRICT RULES:\n"
-    "1. Absent/unreadable: value=null, confidence=0.0, source_snippet=\"\".\n"
-    "2. Never guess. Copy numbers exactly (\"12,400.00\").\n"
-    "3. Dates as written: \"November 15, 2026\".\n"
+    "1. Absent/unreadable: value=null, confidence=0.0, source_snippet=''.\n"
+    "2. Never guess. Copy numbers exactly ('12,400.00').\n"
+    "3. Dates as written: 'November 15, 2026'.\n"
     "4. B/L consignee 'TO THE ORDER OF <BANK>': keep full string in consignee and bank in consignee_to_order. DO NOT overwrite consignee with Notify/Buyer; Notify goes to notify_party.\n"
     "5. Container = 11-char ISO 6346 (MSKU7894562). Seal is NEVER the container.\n"
     "6. goods_description excludes HS/Freight/Incoterms; goods_model = model code (e.g. HP-5000X).\n"
     "7. Weights: numeric string in value; unit in *_unit (KG/MT/LBS). Keep *_raw too.\n"
     "8. Currency: 3-letter ISO. Ports: city + country, no port code.\n"
-    "9. Incoterms: \"CIF Rotterdam\"; also fill rule/place/year.\n"
+    "9. Incoterms: 'CIF Rotterdam'; also fill rule/place/year.\n"
     "10. Marks: slashes to spaces. Ignore non-Latin noise.\n"
     "11. source_snippet: exact 10-40 chars near the value.\n"
     "12. line_items (Invoice): array of {description, hs_code, quantity, unit_price, amount}.\n"
@@ -71,7 +64,6 @@ _RULES = (
     "14. carton_ranges: array of {from, to}.\n"
     "15. Return valid JSON only.\n"
 )
-
 def _schema(expected: Optional[str] = None) -> str:
     exp = f"Expected document_type is {expected}. If content is clearly another type, still return detected document_type and set slot_mismatch=true.\n" if expected else ""
     return (
@@ -81,30 +73,26 @@ def _schema(expected: Optional[str] = None) -> str:
         "  fields: object with these keys, each {value, confidence, source_snippet}:\n"
         + json.dumps(_FIELD_KEYS) + "\n\n" + exp
     )
-
 def _build_prompt(expected: Optional[str] = None, text_mode: bool = False) -> str:
     base = ("You are a strict trade-document extraction engine.\n"
             + ("Below is raw text of ONE trade document (may be noisy OCR).\n" if text_mode else "Read the attached document.\n")
             + "Return ONLY one JSON object, no markdown.\n\n")
     return base + _schema(expected) + _RULES + ("\nOCR may break spacing; reconstruct labels but never invent values.\n" if text_mode else "")
-
 def STRICT_PROMPT(expected: Optional[str] = None) -> str:
     return _build_prompt(expected, text_mode=False)
-
 def TEXT_PROMPT(expected: Optional[str] = None) -> str:
     return _build_prompt(expected, text_mode=True)
-
 def _safe_json_parse(text: str) -> Optional[Dict[str, Any]]:
     if not text:
         return None
     s = str(text).strip()
-    s = re.sub(r"^```(?:json)?\s*", "", s, flags=re.I)
-    s = re.sub(r"\s*```$", "", s)
+    s = re.sub(r"^`(?:json)?\s*", "", s, flags=re.I)
+    s = re.sub(r"\s*`$", "", s)
     try:
         o = json.loads(s)
         return o if isinstance(o, dict) else None
     except Exception:
-        m = re.search(r"\{[\s\S]*\}", s)
+        m = re.search(r"{[\s\S]*}", s)
         if m:
             try:
                 o = json.loads(m.group(0))
@@ -112,11 +100,9 @@ def _safe_json_parse(text: str) -> Optional[Dict[str, Any]]:
             except Exception:
                 return None
     return None
-
 def _mime_for(path: Optional[str]) -> str:
     ext = os.path.splitext(path or "")[1].lower()
     return {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}.get(ext, "application/pdf")
-
 def _post_retry(url, headers, payload, timeout=90, tries=4):
     last = None
     for i in range(tries):
@@ -138,7 +124,6 @@ def _post_retry(url, headers, payload, timeout=90, tries=4):
             logger.warning(f"post failed: {e}")
             return None
     return last
-
 def _call_gemini(file_bytes: bytes, mime: str, expected: Optional[str] = None) -> Optional[Dict[str, Any]]:
     if not GEMINI_API_KEY:
         return None
@@ -168,14 +153,13 @@ def _call_gemini(file_bytes: bytes, mime: str, expected: Optional[str] = None) -
                 continue
             try:
                 parts = r.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
-                parsed = _safe_json_parse("".join(p.get("text", "") for p in parts))
+                parsed = _safe_json_parse(" ".join(p.get("text", "") for p in parts))
                 if parsed:
                     logger.info(f"gemini {ver}/{model}: SUCCESS")
                     return parsed
             except Exception as e:
                 logger.warning(f"gemini parse: {e}")
     return None
-
 def _call_gemini_text(doc_text: str, expected: Optional[str] = None) -> Optional[Dict[str, Any]]:
     if not GEMINI_API_KEY or not doc_text or len(doc_text.strip()) < 40:
         return None
@@ -199,13 +183,12 @@ def _call_gemini_text(doc_text: str, expected: Optional[str] = None) -> Optional
                 continue
             try:
                 parts = r.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
-                parsed = _safe_json_parse("".join(p.get("text", "") for p in parts))
+                parsed = _safe_json_parse(" ".join(p.get("text", "") for p in parts))
                 if parsed:
                     return parsed
             except Exception:
                 continue
     return None
-
 def _call_groq_text(doc_text: str, expected: Optional[str] = None) -> Optional[Dict[str, Any]]:
     if not GROQ_API_KEY or not doc_text or len(doc_text.strip()) < 40:
         return None
@@ -242,13 +225,11 @@ def _call_groq_text(doc_text: str, expected: Optional[str] = None) -> Optional[D
         except Exception:
             continue
     return None
-
 def call_gemini_text(doc_text: str, expected: Optional[str] = None) -> Optional[Dict[str, Any]]:
     res = _call_groq_text(doc_text, expected)
     if res:
         return res
     return _call_gemini_text(doc_text, expected)
-
 def _local_text(file_bytes: bytes) -> str:
     try:
         try:
@@ -259,11 +240,10 @@ def _local_text(file_bytes: bytes) -> str:
             return "\n".join(p.get_text("text") or "" for p in doc)
     except Exception:
         return ""
-
 def _ocr_text(file_bytes: bytes) -> str:
     if not (shutil.which("tesseract") and shutil.which("pdftoppm")):
         return ""
-    tmp = tempfile.mkdtemp(prefix="ocr_")
+    tmp = tempfile.mkdtemp(prefix="ocr")
     try:
         pdf = os.path.join(tmp, "in.pdf")
         with open(pdf, "wb") as f:
@@ -287,7 +267,6 @@ def _ocr_text(file_bytes: bytes) -> str:
         return ""
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-
 def _validate_container_iso6346(cn: str) -> bool:
     if not re.fullmatch(r"[A-Z]{4}\d{7}", cn or ""):
         return False
@@ -298,13 +277,10 @@ def _validate_container_iso6346(cn: str) -> bool:
     if chk == 10:
         chk = 0
     return chk == int(cn[10])
-
 def _is_bank_like(s) -> bool:
     return bool(re.search(r"\bBANK\b|TO\s+THE\s+ORDER\s+OF", str(s or ""), re.I))
-
 def _clean_port_code(v) -> str:
-    return re.sub(r"\s*\([A-Z]{4,5}\)\s*$", "", str(v or "")).strip()
-
+    return re.sub(r"\s*([A-Z]{4,5})\s*$", "", str(v or "")).strip()
 def _to_num(v):
     if v is None or str(v).upper() in ("", "MISSING", "NULL", "N/A"):
         return None
@@ -313,15 +289,13 @@ def _to_num(v):
         return float(n) if n else None
     except Exception:
         return None
-
 def _normalize_marks(s) -> str:
     s = str(s or "").replace("|", " ").replace("/", " ")
-    s = re.sub(r"\bC\s*/\s*NO\.?\s*", "C/NO. ", s, flags=re.I)
-    s = re.sub(r"\bDIM\s*:.*$", "", s, flags=re.I)
-    s = re.sub(r"\bSeal\s*:.*$", "", s, flags=re.I)
+    s = re.sub(r"\bC\s*/\s*NO.?\s*", "C/NO. ", s, flags=re.I)
+    s = re.sub(r"\bDIM\s*:.*$", " ", s, flags=re.I)
+    s = re.sub(r"\bSeal\s*:.*$", " ", s, flags=re.I)
     s = re.sub(r"[\u0600-\u06FF\u4e00-\u9fff]+", " ", s)
     return re.sub(r"\s+", " ", s).strip(" :;,-")
-
 def _normalize_weight(val, unit):
     num = _to_num(val)
     if num is None:
@@ -336,7 +310,6 @@ def _normalize_weight(val, unit):
     else:
         kg = num
     return f"{kg:.2f}".rstrip("0").rstrip("."), u or "KG"
-
 def _has_meaningful_data(raw) -> bool:
     if not isinstance(raw, dict):
         return False
@@ -348,7 +321,6 @@ def _has_meaningful_data(raw) -> bool:
         if v not in (None, "", "MISSING", "NULL", "N/A", [], {}):
             return True
     return False
-
 def _norm_doc_type(raw_type: str) -> str:
     t = str(raw_type or "UNKNOWN").upper().strip()
     if t in ("TRANSPORT_DOC", "BILL_OF_LADING", "BILL OF LADING", "B/L", "BL"):
@@ -362,7 +334,6 @@ def _norm_doc_type(raw_type: str) -> str:
     if t in ("AIR_WAYBILL", "AWB", "AIR WAYBILL"):
         return "AIR_WAYBILL"
     return t or "UNKNOWN"
-
 def _canonical_24_map(out: Dict[str, Any], doc_type: str):
     # Map 24-field names into canonical vision keys if present
     def put(dst, src, conf_default=0.95):
@@ -401,14 +372,13 @@ def _canonical_24_map(out: Dict[str, Any], doc_type: str):
             put("packing_date", "document_issue_date")
         else:
             put("bl_date", "document_issue_date")
-            put("on_board_date", "document_issue_date")
+        put("on_board_date", "document_issue_date")
     put("currency", "document_currency_code")
     put("total_amount", "total_invoice_amount")
     put("notify_party", "notify_party_name")
     put("consignee", "consignee_name")
     if out.get("transport_mode_code", {}).get("value") not in (None, "", "MISSING") and "_transport_mode" not in out:
         out["_transport_mode"] = {"value": str(out["transport_mode_code"]["value"]).upper(), "source": "24-field", "confidence": 0.9}
-
 def _sanitize_vlm_json(raw: Dict[str, Any], expected_doc_type: Optional[str] = None) -> Dict[str, Any]:
     raw = raw or {}
     detected_raw = raw.get("document_type") or raw.get("_document_type") or "UNKNOWN"
@@ -416,7 +386,6 @@ def _sanitize_vlm_json(raw: Dict[str, Any], expected_doc_type: Optional[str] = N
     tmode = raw.get("transport_mode")
     tmode = str(tmode).upper() if tmode else None
     fr = raw.get("fields") if isinstance(raw.get("fields"), dict) else raw
-
     out: Dict[str, Any] = {}
     for k in _FIELD_KEYS:
         item = fr.get(k)
@@ -450,9 +419,7 @@ def _sanitize_vlm_json(raw: Dict[str, Any], expected_doc_type: Optional[str] = N
         except Exception:
             conf = 0.90 if val != "MISSING" else 0.0
         out[k] = {"value": val, "source": str(snip)[:200], "confidence": conf}
-
     _canonical_24_map(out, doc_type)
-
     # --- CONSIGNEE / TO-ORDER FIX ---
     # NEVER overwrite real consignee with notify/buyer.
     co = out.get("consignee_to_order", {}).get("value", "MISSING")
@@ -464,10 +431,9 @@ def _sanitize_vlm_json(raw: Dict[str, Any], expected_doc_type: Optional[str] = N
         if cons == "MISSING":
             out["consignee"] = {"value": "TO THE ORDER OF " + co if not re.search(r"TO\s+THE\s+ORDER", co, re.I) else co,
                                 "source": "consignee_to_order", "confidence": 0.90}
-        # If consignee was mistakenly replaced by notify/buyer earlier, and raw text had TO THE ORDER, keep to-order
+    # If consignee was mistakenly replaced by notify/buyer earlier, and raw text had TO THE ORDER, keep to-order
     if cons != "MISSING" and _is_bank_like(cons) and co == "MISSING":
         out["consignee_to_order"] = {"value": cons, "source": "consignee-bank", "confidence": 0.85}
-
     # Container & seal validation
     cn = out["container_number"]["value"]
     if cn != "MISSING" and not _validate_container_iso6346(cn):
@@ -476,7 +442,6 @@ def _sanitize_vlm_json(raw: Dict[str, Any], expected_doc_type: Optional[str] = N
     sn = out["seal_number"]["value"]
     if sn != "MISSING" and re.fullmatch(r"[A-Z]{4}\d{7}", sn):
         out["seal_number"] = {"value": "MISSING", "source": "rejected container-like", "confidence": 0.0}
-
     # Weights normalization
     for base in ("gross_weight", "net_weight"):
         uk = base + "_unit"
@@ -484,36 +449,29 @@ def _sanitize_vlm_json(raw: Dict[str, Any], expected_doc_type: Optional[str] = N
         out[base + "_raw"] = dict(out[base])
         out[base] = {"value": kg, "source": out[base]["source"], "confidence": out[base]["confidence"]}
         out[uk] = {"value": unit, "source": "normalized", "confidence": 0.9}
-
     gw, nw = _to_num(out["gross_weight"]["value"]), _to_num(out["net_weight"]["value"])
     if gw is not None and nw is not None and nw > gw:
         out["net_weight"]["confidence"] = min(out["net_weight"]["confidence"], 0.5)
         out["net_weight"]["sanity_warning"] = "net > gross"
-
     # HS validation
     hs = out["hs_code"]["value"]
     if hs != "MISSING" and not re.fullmatch(r"\d{4}(?:\.\d{2}){0,3}", hs):
         out["hs_code"]["confidence"] = min(out["hs_code"]["confidence"], 0.55)
-
     # Currency
     cur = out["currency"]["value"]
     if cur != "MISSING" and not re.fullmatch(r"[A-Z]{3}", cur):
         m = re.search(r"\b(USD|EUR|GBP|CNY|JPY|AED|SAR|INR|CHF|CAD|AUD|SGD|HKD)\b", cur.upper())
         if m:
             out["currency"]["value"] = m.group(1)
-
     # Ports
     for k in ("port_of_loading", "port_of_discharge", "place_of_receipt", "place_of_delivery",
               "airport_of_departure", "airport_of_destination"):
         if out[k]["value"] != "MISSING":
             out[k]["value"] = _clean_port_code(out[k]["value"])
-
     if re.search(r"PORT\s+OF|VESSEL\s*/\s*VOYAGE", out["vessel_name"]["value"], re.I):
         out["vessel_name"] = {"value": "MISSING", "source": "rejected header", "confidence": 0.0}
-
     if out["marks_and_numbers"]["value"] != "MISSING":
         out["marks_and_numbers"]["value"] = _normalize_marks(out["marks_and_numbers"]["value"])
-
     gd = out["goods_description"]["value"]
     if gd != "MISSING":
         gd = re.sub(r"\bHS\s*Code\s*:?\s*\d[\d.]*", "", gd, flags=re.I)
@@ -521,14 +479,12 @@ def _sanitize_vlm_json(raw: Dict[str, Any], expected_doc_type: Optional[str] = N
         gd = re.sub(r"\bINCOTERMS\s*:.*$", "", gd, flags=re.I)
         gd = re.sub(r"[\u0600-\u06FF\u4e00-\u9fff]+", "", gd)
         out["goods_description"]["value"] = re.sub(r"\s+", " ", gd).strip(" :;,-") or "MISSING"
-
     if out["goods_model"]["value"] == "MISSING" and out["goods_description"]["value"] != "MISSING":
         m = re.search(r"\b([A-Z]{2,}[-\s]?[A-Z0-9]*\d{2,}[A-Z0-9]*)\b", out["goods_description"]["value"])
         if m:
             mdl = m.group(1).upper().replace(" ", "")
             if not re.fullmatch(r"[A-Z]{4}\d{7}", mdl) and not re.fullmatch(r"\d{4}\.\d{2}", mdl):
                 out["goods_model"] = {"value": mdl, "source": "from description", "confidence": 0.85}
-
     # Aliases (two-way compatibility for cross_matcher / rules / UI)
     aliases = {
         "invoice_no": "invoice_number", "bl_no": "bl_number", "po": "po_number",
@@ -545,13 +501,11 @@ def _sanitize_vlm_json(raw: Dict[str, Any], expected_doc_type: Optional[str] = N
             out[a] = dict(out[s])
         elif a in out and s not in out:
             out[s] = dict(out[a])
-
     # Document type & mismatch flag
     out["_document_type"] = {"value": doc_type, "source": "vision-ai",
                              "confidence": 0.95 if doc_type != "UNKNOWN" else 0.0}
     if tmode:
         out["_transport_mode"] = {"value": tmode, "source": "vision-ai", "confidence": 0.95}
-
     if expected_doc_type:
         exp = _norm_doc_type(expected_doc_type)
         # Allow TRANSPORT_DOC alias handled by _norm_doc_type
@@ -566,7 +520,6 @@ def _sanitize_vlm_json(raw: Dict[str, Any], expected_doc_type: Optional[str] = N
             }
         else:
             out["_slot_mismatch"] = {"value": False, "source": "slot-guard", "confidence": 1.0}
-
     # Review fields scoped to doc type (no false review for fields that don't belong to doc)
     req_keys = _DOC_REQUIRED.get(exp if expected_doc_type else doc_type, _CRITICAL_KEYS)
     review = [k for k in req_keys if out.get(k, {}).get("confidence", 1.0) < 0.90]
@@ -578,7 +531,6 @@ def _sanitize_vlm_json(raw: Dict[str, Any], expected_doc_type: Optional[str] = N
     out["_review_required"] = {"value": bool(review), "source": "confidence gate", "confidence": 1.0}
     out["_review_fields"] = {"value": review, "source": "confidence gate", "confidence": 1.0}
     return out
-
 def extract_fields_vision_once(path: Optional[str] = None,
                                file_bytes: Optional[bytes] = None,
                                mime_type: Optional[str] = None,
@@ -592,9 +544,7 @@ def extract_fields_vision_once(path: Optional[str] = None,
         except Exception as e:
             logger.error(f"vision: cannot read {path}: {e}")
             return {}
-
     mime = mime_type or _mime_for(path)
-
     try:
         raw = _call_gemini(file_bytes, mime, expected_doc_type)
         if raw and _has_meaningful_data(raw):
@@ -602,7 +552,6 @@ def extract_fields_vision_once(path: Optional[str] = None,
             return _sanitize_vlm_json(raw, expected_doc_type=expected_doc_type)
     except Exception as e:
         logger.warning(f"vision: Gemini {e}")
-
     txt = _local_text(file_bytes) if mime == "application/pdf" else ""
     if txt and len(txt.strip()) > 200:
         try:
@@ -612,7 +561,6 @@ def extract_fields_vision_once(path: Optional[str] = None,
                 return _sanitize_vlm_json(raw, expected_doc_type=expected_doc_type)
         except Exception as e:
             logger.warning(f"vision: Groq text {e}")
-
     if mime == "application/pdf":
         ocr = _ocr_text(file_bytes)
         if ocr and len(ocr.strip()) > 100:
@@ -623,10 +571,8 @@ def extract_fields_vision_once(path: Optional[str] = None,
                     return _sanitize_vlm_json(raw, expected_doc_type=expected_doc_type)
             except Exception as e:
                 logger.warning(f"vision: OCR+Groq {e}")
-
     logger.warning("vision: all paths exhausted")
     return {}
-
 def extract_fields_from_text(doc_text: str, expected_doc_type: Optional[str] = None) -> Dict[str, Any]:
     raw = call_gemini_text(doc_text, expected_doc_type)
     if raw:
