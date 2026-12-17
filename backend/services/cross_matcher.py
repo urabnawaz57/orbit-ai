@@ -22,13 +22,11 @@ _FALLBACK_DOCS = {
     "PRESENCE_BILL_OF_LADING": "BL", "PRESENCE_BILL_OF_LADING_SECONDARY": "BL",
 }
 
-
 def _docs_for(rid):
     for entry in _REG:
         if entry[0] == rid:
             return {DOC_ALIAS[t] for t in str(entry[2]).upper().split("+") if t in DOC_ALIAS}
     return {DOC_ALIAS[t] for t in _FALLBACK_DOCS.get(rid, "INV+PL+BL").split("+") if t in DOC_ALIAS}
-
 
 def gv(doc, key):
     if not doc:
@@ -37,14 +35,8 @@ def gv(doc, key):
     v = f.get("value") if isinstance(f, dict) else f
     return "" if v in (None, "MISSING") else str(v).strip()
 
-
-
-
 def norm(s):
     return re.sub(r"\s+", " ", re.sub(r"[^A-Z0-9 ]", "", str(s).upper())).strip()
-
-
-
 
 def vals(d, key, docs=ALL_DOCS):
     out = []
@@ -54,9 +46,6 @@ def vals(d, key, docs=ALL_DOCS):
             if v:
                 out.append((k, v))
     return out
-
-
-
 
 def _presence(doc_key, keys, sev, rid):
     def fn(d, txt, dest, add):
@@ -69,9 +58,6 @@ def _presence(doc_key, keys, sev, rid):
         else:
             add(rid, "PASS", f"{DOC_NAMES[doc_key]} mandatory fields present.")
     return fn
-
-
-
 
 def _presentation(d, txt, dest, add):
     bl = d.get("bill_of_lading")
@@ -90,7 +76,6 @@ def _presentation(d, txt, dest, add):
     else:
         add("X05_PRESENTATION_PERIOD", "PASS", f"B/L age {age} days within 21-day presentation window.")
 
-
 def _freight(d, txt, dest, add):
     inc = norm(gv(d.get("invoice"), "incoterms"))
     fr = norm(gv(d.get("bill_of_lading"), "freight_terms"))
@@ -106,7 +91,6 @@ def _freight(d, txt, dest, add):
         add("X18_INCOTERMS_FREIGHT", "PASS", f"Incoterm {term} correctly matches freight {fr}.")
     else:
         add("X18_INCOTERMS_FREIGHT", "CRITICAL_FAIL", f"Incoterm {term} requires {expect} but B/L shows {fr}.")
-
 
 def _line_math(d, txt, dest, add):
     inv = d.get("invoice")
@@ -132,7 +116,6 @@ def _line_math(d, txt, dest, add):
     else:
         add("X21_LINE_MATH", "PASS", "Invoice line math consistent (qty x price = value; sum = total).")
 
-
 def _cbm_internal(d, txt, dest, add):
     pl = d.get("packing_list")
     if not pl:
@@ -146,7 +129,6 @@ def _cbm_internal(d, txt, dest, add):
         add("X11_CBM_INTERNAL", "WARNING", f"Sum of per-carton CBM {s:.2f} != stated {stated:.2f}.")
     else:
         add("X11_CBM_INTERNAL", "PASS", f"Per-carton CBM sum {s:.2f} consistent with stated total.")
-
 
 def _carton_ranges(d, txt, dest, add):
     pl = d.get("packing_list")
@@ -164,7 +146,6 @@ def _carton_ranges(d, txt, dest, add):
         add("X22_CARTON_RANGES", "WARNING", f"Carton range sum {s} != stated packages {stated}.")
     else:
         add("X22_CARTON_RANGES", "PASS", f"Carton ranges sum {s} equals stated total.")
-
 
 def _dims_cbm(d, txt, dest, add):
     pl = d.get("packing_list")
@@ -186,7 +167,6 @@ def _dims_cbm(d, txt, dest, add):
     else:
         add("X23_DIMENSIONS_CBM", "PASS", f"Dimension-derived CBM={derived:.2f} consistent.")
 
-
 def _consignee(d, txt, dest, add):
     vs = vals(d, "buyer_name")
     blc = gv(d.get("bill_of_lading"), "consignee")
@@ -203,56 +183,23 @@ def _consignee(d, txt, dest, add):
         else:
             add("X02_CONSIGNEE", "CRITICAL_FAIL", f"Consignee conflict: {bv} vs {v}.")
 
-
-RULE_FNS = {
-    "PRESENCE_INVOICE": _presence("invoice", ["invoice_number", "invoice_date", "seller_name", "buyer_name", "total_amount", "currency", "hs_code"], "CRITICAL_FAIL", "PRESENCE_INVOICE"),
-    "PRESENCE_INVOICE_SECONDARY": _presence("invoice", ["incoterms", "country_of_origin", "port_of_loading", "port_of_discharge"], "WARNING", "PRESENCE_INVOICE_SECONDARY"),
-    "PRESENCE_PACKING_LIST": _presence("packing_list", ["number_of_packages", "gross_weight", "net_weight"], "CRITICAL_FAIL", "PRESENCE_PACKING_LIST"),
-    "PRESENCE_PACKING_LIST_SECONDARY": _presence("packing_list", ["mark_and_numbers", "cbm", "seller_name", "port_of_loading"], "WARNING", "PRESENCE_PACKING_LIST_SECONDARY"),
-    "PRESENCE_BILL_OF_LADING": _presence("bill_of_lading", ["bl_number", "bl_date", "shipper", "consignee", "vessel_name", "port_of_loading", "port_of_discharge", "gross_weight", "freight_terms"], "CRITICAL_FAIL", "PRESENCE_BILL_OF_LADING"),
-    "PRESENCE_BILL_OF_LADING_SECONDARY": _presence("bill_of_lading", ["notify_party", "voyage_number", "cbm", "container_number", "seal_number"], "WARNING", "PRESENCE_BILL_OF_LADING_SECONDARY"),
-    "X05_DATE_HIERARCHY": _date_hierarchy,
-    "X05_PRESENTATION_PERIOD": _presentation,
-    "X08_GROSS_WEIGHT": _cross("X08_GROSS_WEIGHT", "gross_weight", "CRITICAL_FAIL", numeric=True, tol=1),
-    "X09_NET_WEIGHT": _cross("X09_NET_WEIGHT", "net_weight", "CRITICAL_FAIL", numeric=True, tol=1),
-    "X04_INVOICE_REF": _cross("X04_INVOICE_REF", "invoice_number", "CRITICAL_FAIL"),
-    "X13_SEAL": _cross("X13_SEAL", "seal_number", "CRITICAL_FAIL"),
-    "X12_CONTAINER": _cross("X12_CONTAINER", "container_number", "CRITICAL_FAIL"),
-    "X16_HS_CODE": _cross("X16_HS_CODE", "hs_code", "CRITICAL_FAIL", first6=True),
-    "X18_INCOTERMS_FREIGHT": _freight,
-    "X21_LINE_MATH": _line_math,
-    "X01_SHIPPER": _cross("X01_SHIPPER", "seller_name", "CRITICAL_FAIL", fuzzy=True),
-    "X02_CONSIGNEE": _consignee,
-    "X03_NOTIFY": _cross("X03_NOTIFY", "notify_party", "WARNING", fuzzy=True),
-    "X06_POL": _cross("X06_POL", "port_of_loading", "CRITICAL_FAIL", fuzzy=True),
-    "X07_POD": _cross("X07_POD", "port_of_discharge", "CRITICAL_FAIL", fuzzy=True),
-    "X10_PACKAGE_COUNT": _cross("X10_PACKAGE_COUNT", "number_of_packages", "CRITICAL_FAIL", numeric=True),
-    "X11_CBM": _cross("X11_CBM", "cbm", "WARNING", numeric=True, tol=1),
-    "X11_CBM_INTERNAL": _cbm_internal,
-    "X14_VESSEL": _cross("X14_VESSEL", "vessel_name", "CRITICAL_FAIL", fuzzy=True),
-    "X14_VOYAGE": _cross("X14_VOYAGE", "voyage_number", "CRITICAL_FAIL"),
-    "X17_MARKS": _cross("X17_MARKS", "mark_and_numbers", "WARNING", fuzzy=True),
-    "X15_DESCRIPTION": _cross("X15_DESCRIPTION", "goods_description", "CRITICAL_FAIL", fuzzy=True),
-    "QUANTITY_CONSISTENCY": _cross("QUANTITY_CONSISTENCY", "quantity", "CRITICAL_FAIL", numeric=True),
-    "X19_SHIPPER_ADDRESS": _cross("X19_SHIPPER_ADDRESS", "seller_address", "WARNING", fuzzy=True),
-    "X19_CONSIGNEE_ADDRESS": _cross("X19_CONSIGNEE_ADDRESS", "buyer_address", "WARNING", fuzzy=True),
-    "X20_PARTY_CONTACT": _cross("X20_PARTY_CONTACT", "seller_contact", "WARNING", fuzzy=True),
-    "X22_CARTON_RANGES": _carton_ranges,
-    "X23_DIMENSIONS_CBM": _dims_cbm,
-}
-
-
 def _present_docs(extracted_data: dict) -> set:
     present = set()
+    ignore_keys = {"metadata", "file_name", "page_count", "source", "confidence", "raw_text", "ocr_confidence", "file_size", "upload_time", "doc_type"}
     for key in ALL_DOCS:
         d = extracted_data.get(key)
-        if isinstance(d, dict) and any(
-            (v.get("value") if isinstance(v, dict) else v) not in (None, "", [])
-            for v in d.values()
-        ):
-            present.add(key)
+        if isinstance(d, dict):
+            has_data = False
+            for k, v in d.items():
+                if k in ignore_keys:
+                    continue
+                val = v.get("value") if isinstance(v, dict) else v
+                if val not in (None, "", []):
+                    has_data = True
+                    break
+            if has_data:
+                present.add(key)
     return present
-
 
 TITLES = {
     "DOCUMENTS_PRESENT": "Documents Uploaded",
@@ -282,6 +229,7 @@ TITLES = {
     "X19_CONSIGNEE_ADDRESS": "Consignee Address", "X20_PARTY_CONTACT": "Party Contact",
     "X22_CARTON_RANGES": "Carton Ranges", "X23_DIMENSIONS_CBM": "Dimensions vs CBM",
 }
+
 FIELD_LABEL = {
     "invoice_number": "Invoice Number", "currency": "Currency", "hs_code": "HS Code", "incoterms": "Incoterms",
     "country_of_origin": "Country of Origin", "port_of_loading": "Port of Loading", "port_of_discharge": "Port of Discharge",
@@ -294,15 +242,11 @@ FIELD_LABEL = {
     "goods_description": "Goods Description", "quantity": "Quantity", "seller_address": "Shipper Address",
     "buyer_address": "Consignee Address", "seller_contact": "Shipper Contact", "consignee": "Consignee",
 }
+
 def _human(msg):
     return re.sub(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+", lambda m: FIELD_LABEL.get(m.group(0), m.group(0)), str(msg))
 
-
-
 # --- INJECTED BY AST PATCHER ---
-import re
-from datetime import datetime
-
 _UNIT_KG = {"KG": 1.0, "KGS": 1.0, "KILOGRAMS": 1.0, "MT": 1000.0, "T": 1000.0,
             "TONS": 1000.0, "TONNES": 1000.0, "LB": 0.453592, "LBS": 0.453592,
             "LBR": 0.453592, "G": 0.001, "GR": 0.001}
@@ -372,7 +316,7 @@ def fuzzy_grade(a, b, dest=""):
     if dest:
         dc = set(norm(dest).split())
         ta = [t for t in ta if t not in dc] or ta
-        tb = [t for t in tb if t not in dc] or tb
+        tb = [t for t in tb if t not in tb] or tb
     if not ta or not tb: return ("SKIP", 0.0)
     if ta == tb: return ("PASS", 100.0)
     sa, sb = set(ta), set(tb)
@@ -385,7 +329,7 @@ def fuzzy_grade(a, b, dest=""):
 
 def _voy(t):
     t = norm(t)
-    for p in ("VOYAGE ", "VOY ", "NO "):
+    for p in ("VOYAGE", "VOY", "NO"):
         if t.startswith(p): t = t[len(p):]; break
     if t.startswith("V") and len(t) > 1 and t[1] in "0123456789": t = t[1:]
     return t.lstrip(".")
@@ -435,6 +379,7 @@ def _cross(rid, key, sev, numeric=False, tol=0.0, fuzzy=False, first6=False, uni
     return fn
 
 _DATE_FMTS = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d %b %Y", "%b %d, %Y", "%d-%b-%Y", "%Y/%m/%d", "%d %B %Y", "%B %d, %Y")
+
 def _parse_date(s):
     s = str(s).strip()
     for cand in (s, s[:10]):
@@ -460,7 +405,7 @@ def _date_hierarchy(d, txt, dest, add):
             dt, a = _parse_date(s)
             if dt:
                 parsed[label] = dt
-                if a: amb.add(label)
+            if a: amb.add(label)
     if "B/L" in parsed and ("Invoice" in parsed or "Packing List" in parsed):
         earlier = [l for l in ("Invoice", "Packing List") if l in parsed and parsed["B/L"] < parsed[l]]
         if earlier:
@@ -476,28 +421,32 @@ def run_cross_match(extracted_data: dict, all_text: str = "", destination_countr
         title = TITLES.get(rid, rid.replace("_", " ").title())
         msg = _human(message)
         checks.append({"rule": title, "rule_id": rid, "field": title, "name": title, "code": rid, "status": status, "message": msg, "confidence": 1.0})
+    
     present = _present_docs(extracted_data)
     missing = [DOC_NAMES[k] for k in ALL_DOCS if k not in present]
     if missing: add("DOCUMENTS_PRESENT", "WARNING", "Not uploaded: " + ", ".join(missing) + ".")
     else: add("DOCUMENTS_PRESENT", "PASS", "All three documents present.")
+    
     try:
         from backend.services.rules_catalog import SUPERSEDED as _SUP
     except Exception:
         try:
             from services.rules_catalog import SUPERSEDED as _SUP
         except Exception: _SUP = set()
+        
     for rid, fn in RULE_FNS.items():
         if rid in _SUP: continue
         if rid in disabled and rid not in CORE_RULES: continue
         req = _docs_for(rid)
         avail = req & present
-        single_doc_rule = rid.startswith("PRESENCE_") or rid in ("X05_PRESENTATION_PERIOD", "X11_CBM_INTERNAL", "X22_CARTON_RANGES", "X23_DIMENSIONS_CBM", "LINE_VALUE_MATH", "X21_LINE_MATH")
+        single_doc_rule = rid.startswith("PRESENCE") or rid in ("X05_PRESENTATION_PERIOD", "X11_CBM_INTERNAL", "X22_CARTON_RANGES", "X23_DIMENSIONS_CBM", "LINE_VALUE_MATH", "X21_LINE_MATH")
         if single_doc_rule:
             if not (req & present): continue
         elif len(avail) < 2: continue
         scoped = {k: extracted_data.get(k) for k in avail}
         try: fn(scoped, all_text, destination_country, add)
         except Exception as e: logger.error(f"rule {rid} failed: {e}")
+        
     _ORD = {"CRITICAL_FAIL": 2, "WARNING": 1, "PASS": 0}
     _best, _order = {}, []
     for c in checks:
@@ -517,7 +466,7 @@ RULE_FNS = {
     "PRESENCE_INVOICE_SECONDARY": _presence("invoice", ["incoterms", "country_of_origin", "port_of_loading", "port_of_discharge"], "WARNING", "PRESENCE_INVOICE_SECONDARY"),
     "PRESENCE_PACKING_LIST": _presence("packing_list", ["number_of_packages", "gross_weight", "net_weight"], "CRITICAL_FAIL", "PRESENCE_PACKING_LIST"),
     "PRESENCE_PACKING_LIST_SECONDARY": _presence("packing_list", ["mark_and_numbers", "cbm", "seller_name", "port_of_loading"], "WARNING", "PRESENCE_PACKING_LIST_SECONDARY"),
-    "PRESENCE_BILL_OF_LADING": _presence("bill_of_lading", ["bl_number", "bl_date", "shipper", "consignee", "vessel_name", "port_of_loading", "port_of_discharge", "gross_weight", "freight_terms"], "CRITICAL_FAIL", "PRESENCE_BILL_OF_LADING"),
+    "PRESENCE_BILL_OF_LADING": _presence("bill_of_lading", ["shipper", "consignee", "vessel_name", "port_of_loading", "port_of_discharge", "gross_weight", "freight_terms"], "CRITICAL_FAIL", "PRESENCE_BILL_OF_LADING"),
     "PRESENCE_BILL_OF_LADING_SECONDARY": _presence("bill_of_lading", ["notify_party", "voyage_number", "cbm", "container_number", "seal_number"], "WARNING", "PRESENCE_BILL_OF_LADING_SECONDARY"),
     "X05_DATE_HIERARCHY": _date_hierarchy,
     "X05_PRESENTATION_PERIOD": _presentation,
@@ -548,3 +497,7 @@ RULE_FNS = {
     "X22_CARTON_RANGES": _carton_ranges,
     "X23_DIMENSIONS_CBM": _dims_cbm,
 }
+
+def similar(a, b):
+    # Fallback if rapidfuzz is not used directly here
+    return norm(a) == norm(b)

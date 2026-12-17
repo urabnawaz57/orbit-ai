@@ -1,18 +1,16 @@
-# فائل: backend/services/document_parser_v2.py
-# مکمل v13 — ڈیجیٹل PDF پر کوڈ (0.1s) | اسکین/تصویر پر AI (4 providers)
-
 import os, re, glob, logging, subprocess, tempfile, shutil, io
 
 logger = logging.getLogger(__name__)
 
-_WORD_RE    = re.compile(r"[A-Za-z]+")
-_DIGIT_RE   = re.compile(r"\d")
+_WORD_RE = re.compile(r"[A-Za-z]+")
+_DIGIT_RE = re.compile(r"\d")
 _GARBLED_RE = re.compile(r"[\ufffd\ue000-\uf8ff]|[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _CURRENCY_TOKEN_RE = re.compile(r"^\([A-Z]{3}\)$")
 
 def _score(text):
     t = text or ""
-    if not t.strip(): return 0
+    if not t.strip():
+        return 0
     words = _WORD_RE.findall(t)
     uniq = len(set(w.lower() for w in words))
     digits = len(_DIGIT_RE.findall(t))
@@ -21,11 +19,13 @@ def _score(text):
     return len(t) + uniq * 5 + digits * 2 + pipes * 3 - garbage * 20
 
 def _garbled_ratio(text):
-    if not text: return 1.0
+    if not text:
+        return 1.0
     return len(_GARBLED_RE.findall(text)) / max(len(text), 1)
 
 def _norm(text):
-    if not text: return ""
+    if not text:
+        return ""
     t = (text.replace("\u00a0", " ").replace("\ufeff", "")
              .replace("\u200b", "").replace("\u200e", "").replace("\u200f", ""))
     t = re.sub(r"\r\n?", "\n", t)
@@ -35,12 +35,14 @@ def _norm(text):
     return "\n".join(line.rstrip() for line in t.splitlines()).strip()
 
 def _words_to_lines(words, y_tol=3.5, gap_thresh=16.0):
-    if not words: return []
+    if not words:
+        return []
     norm = []
     for w in words:
         if isinstance(w, dict):
             txt = (w.get("text") or "").strip()
-            if not txt: continue
+            if not txt:
+                continue
             x0 = float(w.get("x0", w.get("x", 0)))
             x1 = float(w.get("x1", x0 + len(txt) * 5))
             top = float(w.get("top", w.get("y0", w.get("y", 0))))
@@ -48,19 +50,25 @@ def _words_to_lines(words, y_tol=3.5, gap_thresh=16.0):
             norm.append({"text": txt, "x0": x0, "x1": x1, "top": top, "bottom": bot})
         elif isinstance(w, (list, tuple)) and len(w) >= 5:
             txt = str(w[4]).strip()
-            if not txt: continue
+            if not txt:
+                continue
             norm.append({"text": txt, "x0": float(w[0]), "x1": float(w[2]),
                          "top": float(w[1]), "bottom": float(w[3])})
-    if not norm: return []
+    if not norm:
+        return []
     norm.sort(key=lambda x: (round(x["top"], 1), x["x0"]))
     rows, cur, cur_top = [], [], None
     for w in norm:
         if cur_top is None or abs(w["top"] - cur_top) <= y_tol:
             cur.append(w)
-            if cur_top is None: cur_top = w["top"]
+            if cur_top is None:
+                cur_top = w["top"]
         else:
-            rows.append(cur); cur = [w]; cur_top = w["top"]
-    if cur: rows.append(cur)
+            rows.append(cur)
+            cur = [w]
+            cur_top = w["top"]
+    if cur:
+        rows.append(cur)
     out = []
     for row in rows:
         row.sort(key=lambda x: x["x0"])
@@ -78,7 +86,8 @@ def _words_to_lines(words, y_tol=3.5, gap_thresh=16.0):
             prev_x1 = max(prev_x1, w["x1"])
         cells.append(" ".join(cell_words).strip())
         cells = [c for c in cells if c]
-        if not cells: continue
+        if not cells:
+            continue
         out.append(" | ".join(cells) if len(cells) > 1 else cells[0])
     return out
 
@@ -95,20 +104,27 @@ def _eng_pdfplumber_bytes(file_bytes: bytes):
                         if any(cells):
                             line = " | ".join(cells)
                             if line not in seen:
-                                seen.add(line); out.append(line); got_table = True
-            except Exception: pass
+                                seen.add(line)
+                                out.append(line)
+                                got_table = True
+            except Exception:
+                pass
             try:
                 words = page.extract_words(keep_blank_chars=False, use_text_flow=False,
                                            extra_attrs=["fontname", "size"])
                 for line in _words_to_lines(words):
                     if line not in seen:
-                        seen.add(line); out.append(line)
-            except Exception: pass
+                        seen.add(line)
+                        out.append(line)
+            except Exception:
+                pass
             if not got_table and not any(seen):
                 try:
                     t = page.extract_text() or ""
-                    if t.strip(): out.append(t)
-                except Exception: pass
+                    if t.strip():
+                        out.append(t)
+                except Exception:
+                    pass
     return "\n".join(out)
 
 def _eng_fitz_bytes(file_bytes: bytes):
@@ -120,8 +136,10 @@ def _eng_fitz_bytes(file_bytes: bytes):
                 words = page.get_text("words")
                 for line in _words_to_lines(words):
                     if line not in seen:
-                        seen.add(line); out.append(line)
-            except Exception: pass
+                        seen.add(line)
+                        out.append(line)
+            except Exception:
+                pass
     return "\n".join(out)
 
 def _eng_pypdf_bytes(file_bytes: bytes):
@@ -136,45 +154,53 @@ def _ocr_available():
     return bool(shutil.which("pdftoppm")) and bool(shutil.which("tesseract"))
 
 def _eng_ocr_bytes(file_bytes: bytes, is_image: bool = False, suffix: str = ".pdf"):
-    if not _ocr_available(): return ""
+    if not _ocr_available():
+        return ""
     tmp = tempfile.mkdtemp(prefix="ocr_")
     try:
         src = os.path.join(tmp, "src" + suffix)
-        with open(src, "wb") as f: f.write(file_bytes)
+        with open(src, "wb") as f:
+            f.write(file_bytes)
         if is_image:
-            for lang in ("eng+ara", "eng"):
+            for lang in ("eng", "eng+ara"):
                 try:
                     r = subprocess.run(["tesseract", src, "stdout", "-l", lang],
-                                       capture_output=True, text=True, timeout=600)
+                                       capture_output=True, text=True, timeout=180)
                     if r.returncode == 0 and r.stdout.strip():
                         return r.stdout
-                except Exception: continue
+                except Exception:
+                    continue
             return ""
-        subprocess.run(["pdftoppm", "-png", "-r", "300", src, os.path.join(tmp, "pg")],
-                       check=True, capture_output=True, timeout=900)
+        subprocess.run(["pdftoppm", "-png", "-r", "200", src, os.path.join(tmp, "pg")],
+                       check=True, capture_output=True, timeout=300)
         texts = []
         for f in sorted(glob.glob(os.path.join(tmp, "pg-*.png"))):
             got = ""
-            for lang in ("eng+ara", "eng"):
+            for lang in ("eng", "eng+ara"):
                 try:
                     r = subprocess.run(["tesseract", f, "stdout", "-l", lang],
-                                       capture_output=True, text=True, timeout=600)
+                                       capture_output=True, text=True, timeout=180)
                     if r.returncode == 0 and r.stdout.strip():
-                        got = r.stdout; break
-                except Exception: continue
+                        got = r.stdout
+                        break
+                except Exception:
+                    continue
             texts.append(got)
         return "\n".join(texts)
+    except Exception as e:
+        logger.warning(f"OCR failed: {e}")
+        return ""
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 _ENGINES = [
     ("pdfplumber", _eng_pdfplumber_bytes),
-    ("fitz",       _eng_fitz_bytes),
-    ("pypdf",      _eng_pypdf_bytes),
-    ("pdfminer",   _eng_pdfminer_bytes),
+    ("fitz", _eng_fitz_bytes),
+    ("pypdf", _eng_pypdf_bytes),
+    ("pdfminer", _eng_pdfminer_bytes),
 ]
 
-def extract_text_any(path):
+def extract_text_any(path, expected_doc_type: str = None):
     try:
         with open(path, "rb") as f:
             file_bytes = f.read()
@@ -183,17 +209,16 @@ def extract_text_any(path):
         return {"text": "", "engine": "none", "chars": 0}
 
     ext = os.path.splitext(path)[1].lower()
-    is_image = (ext in (".jpg",".jpeg",".png",".webp",".bmp",".tiff")
+    is_image = (ext in (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff")
                 or file_bytes[:3] == b"\xff\xd8\xff"
                 or file_bytes[:8] == b"\x89PNG\r\n\x1a\n")
 
     if is_image:
         try:
             from .vision_extractor import extract_fields_vision_once
-            vf = extract_fields_vision_once(path, file_bytes=file_bytes)
+            vf = extract_fields_vision_once(path, file_bytes=file_bytes, expected_doc_type=expected_doc_type)
             if vf:
-                return {"text": "", "engine": "vision-ai-image",
-                        "chars": 0, "vision_fields": vf}
+                return {"text": "", "engine": "vision-ai-image", "chars": 0, "vision_fields": vf}
         except Exception as e:
             logger.warning(f"vision AI image failed: {e}")
         if _ocr_available():
@@ -210,32 +235,32 @@ def extract_text_any(path):
         import fitz
         with fitz.open(stream=file_bytes, filetype="pdf") as d:
             page_count = d.page_count
-    except Exception: pass
+    except Exception:
+        pass
 
     for name, fn in _ENGINES:
         try:
             t = _norm(fn(file_bytes))
-            if not t: continue
+            if not t:
+                continue
             s = _score(t)
             if s > best_score:
                 best, best_name, best_score = t, name, s
         except Exception as e:
             logger.warning(f"parser engine {name} failed for {path}: {e}")
 
-    # درست تھریشولڈ: ڈیجیٹل PDF (e.g. 2947 chars/3 pages) پر AI نہ چلے
     need_ai = (
-        best_score < 300
-        or len(best) < 300 * max(1, page_count)
-        or _garbled_ratio(best) > 0.25
+        best_score < 200
+        or len(best) < 200 * max(1, page_count)
+        or _garbled_ratio(best) > 0.30
     )
 
     if need_ai:
         try:
             from .vision_extractor import extract_fields_vision_once
-            vf = extract_fields_vision_once(path, file_bytes=file_bytes)
+            vf = extract_fields_vision_once(path, file_bytes=file_bytes, expected_doc_type=expected_doc_type)
             if vf:
-                return {"text": best, "engine": "vision-ai",
-                        "chars": len(best), "vision_fields": vf}
+                return {"text": best, "engine": "vision-ai", "chars": len(best), "vision_fields": vf}
         except Exception as e:
             logger.warning(f"vision AI hook failed: {e}")
 
