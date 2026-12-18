@@ -1,3 +1,12 @@
+"""FalcTrust — cross_matcher.py (REWRITTEN, R1–R9 COMPLIANT).
+
+Cross-document comparison engine. Reads extracted[slot] (flat field map OR full
+pipeline result with nested "fields"). Emits checks/errors per R4, honours
+RULE_SCOPE isolation (R1/R2), disabled/CORE rules (R3), single RULE_FNS (R5),
+never-raise (R6), preserved legacy behaviour (R7), mandated logging (R8) and
+offline self-tests (R9). SKIP never pushes status to REVIEW and contributes 0
+to risk_score.
+"""
 import re
 import math
 import logging
@@ -8,12 +17,63 @@ logger = logging.getLogger(__name__)
 try:
     from backend.services.rules_registry import RULES as _REG, CORE_RULES
 except Exception:
-    _REG = []
-    CORE_RULES = set()
+    try:
+        from services.rules_registry import RULES as _REG, CORE_RULES
+    except Exception:
+        _REG = []
+        CORE_RULES = set()
+if not isinstance(CORE_RULES, set):
+    CORE_RULES = set(CORE_RULES or [])
+
+try:
+    from rapidfuzz import fuzz as _fuzz
+except Exception:
+    _fuzz = None
 
 DOC_ALIAS = {"INV": "invoice", "PL": "packing_list", "BL": "bill_of_lading"}
-DOC_NAMES = {"invoice": "Commercial Invoice", "packing_list": "Packing List", "bill_of_lading": "Bill of Lading"}
+DOC_NAMES = {"invoice": "Commercial Invoice", "packing_list": "Packing List",
+             "bill_of_lading": "Bill of Lading"}
 ALL_DOCS = ("invoice", "packing_list", "bill_of_lading")
+
+# R1/R2: explicit document scope per rule. Cross rules need >=2 of a 3-doc scope,
+# every doc of a 1/2-doc scope, and the single doc of a 1-doc scope.
+RULE_SCOPE = {
+    "DOCUMENTS_PRESENT": ALL_DOCS,
+    "PRESENCE_INVOICE": ("invoice",),
+    "PRESENCE_INVOICE_SECONDARY": ("invoice",),
+    "PRESENCE_PACKING_LIST": ("packing_list",),
+    "PRESENCE_PACKING_LIST_SECONDARY": ("packing_list",),
+    "PRESENCE_BILL_OF_LADING": ("bill_of_lading",),
+    "PRESENCE_BILL_OF_LADING_SECONDARY": ("bill_of_lading",),
+    "X05_DATE_HIERARCHY": ALL_DOCS,
+    "X05_PRESENTATION_PERIOD": ("bill_of_lading",),
+    "X08_GROSS_WEIGHT": ALL_DOCS,
+    "X09_NET_WEIGHT": ALL_DOCS,
+    "X04_INVOICE_REF": ALL_DOCS,
+    "X13_SEAL": ("bill_of_lading",),
+    "X12_CONTAINER": ("bill_of_lading",),
+    "X16_HS_CODE": ALL_DOCS,
+    "X18_INCOTERMS_FREIGHT": ("invoice", "bill_of_lading"),
+    "X21_LINE_MATH": ("invoice",),
+    "X01_SHIPPER": ALL_DOCS,
+    "X02_CONSIGNEE": ALL_DOCS,
+    "X03_NOTIFY": ALL_DOCS,
+    "X06_POL": ALL_DOCS,
+    "X07_POD": ALL_DOCS,
+    "X10_PACKAGE_COUNT": ALL_DOCS,
+    "X11_CBM": ALL_DOCS,
+    "X11_CBM_INTERNAL": ("packing_list",),
+    "X14_VESSEL": ALL_DOCS,
+    "X14_VOYAGE": ALL_DOCS,
+    "X17_MARKS": ALL_DOCS,
+    "X15_DESCRIPTION": ALL_DOCS,
+    "QUANTITY_CONSISTENCY": ("invoice", "packing_list"),
+    "X19_SHIPPER_ADDRESS": ALL_DOCS,
+    "X19_CONSIGNEE_ADDRESS": ALL_DOCS,
+    "X20_PARTY_CONTACT": ALL_DOCS,
+    "X22_CARTON_RANGES": ("packing_list",),
+    "X23_DIMENSIONS_CBM": ("packing_list",),
+}
 
 _FALLBACK_DOCS = {
     "DOCUMENTS_PRESENT": "INV+PL+BL",
@@ -21,185 +81,6 @@ _FALLBACK_DOCS = {
     "PRESENCE_PACKING_LIST": "PL", "PRESENCE_PACKING_LIST_SECONDARY": "PL",
     "PRESENCE_BILL_OF_LADING": "BL", "PRESENCE_BILL_OF_LADING_SECONDARY": "BL",
 }
-
-def _docs_for(rid):
-    for entry in _REG:
-        if entry[0] == rid:
-            return {DOC_ALIAS[t] for t in str(entry[2]).upper().split("+") if t in DOC_ALIAS}
-    return {DOC_ALIAS[t] for t in _FALLBACK_DOCS.get(rid, "INV+PL+BL").split("+") if t in DOC_ALIAS}
-
-def gv(doc, key):
-    if not doc:
-        return ""
-    f = doc.get(key)
-    v = f.get("value") if isinstance(f, dict) else f
-    return "" if v in (None, "MISSING") else str(v).strip()
-
-def norm(s):
-    return re.sub(r"\s+", " ", re.sub(r"[^A-Z0-9 ]", "", str(s).upper())).strip()
-
-def vals(d, key, docs=ALL_DOCS):
-    out = []
-    for k in docs:
-        if k in d:
-            v = gv(d[k], key)
-            if v:
-                out.append((k, v))
-    return out
-
-def _presence(doc_key, keys, sev, rid):
-    def fn(d, txt, dest, add):
-        doc = d.get(doc_key)
-        if not doc:
-            return
-        missing = [k for k in keys if not gv(doc, k)]
-        if missing:
-            add(rid, sev, f"{DOC_NAMES[doc_key]} missing: {', '.join(missing)}.")
-        else:
-            add(rid, "PASS", f"{DOC_NAMES[doc_key]} mandatory fields present.")
-    return fn
-
-def _presentation(d, txt, dest, add):
-    bl = d.get("bill_of_lading")
-    if not bl:
-        return
-    s = gv(bl, "bl_date") or gv(bl, "shipped_on_board_date")
-    if not s:
-        return
-    try:
-        dt = datetime.strptime(s[:10], "%Y-%m-%d")
-    except Exception:
-        return
-    age = (datetime.now(timezone.utc).replace(tzinfo=None) - dt).days
-    if age > 21:
-        add("X05_PRESENTATION_PERIOD", "WARNING", f"B/L is {age} days old (>21) - stale presentation risk (UCP 600 Art 14c).")
-    else:
-        add("X05_PRESENTATION_PERIOD", "PASS", f"B/L age {age} days within 21-day presentation window.")
-
-def _freight(d, txt, dest, add):
-    inc = norm(gv(d.get("invoice"), "incoterms"))
-    fr = norm(gv(d.get("bill_of_lading"), "freight_terms"))
-    if not inc or not fr:
-        return
-    prepaid = {"CIF", "CFR", "CPT", "CIP", "DAP", "DPU", "DDP"}
-    collect = {"FOB", "EXW", "FCA", "FAS"}
-    term = inc.split()[0] if inc else ""
-    expect = "PREPAID" if term in prepaid else ("COLLECT" if term in collect else "")
-    if not expect:
-        return
-    if expect in fr:
-        add("X18_INCOTERMS_FREIGHT", "PASS", f"Incoterm {term} correctly matches freight {fr}.")
-    else:
-        add("X18_INCOTERMS_FREIGHT", "CRITICAL_FAIL", f"Incoterm {term} requires {expect} but B/L shows {fr}.")
-
-def _line_math(d, txt, dest, add):
-    inv = d.get("invoice")
-    if not inv:
-        return
-    lines = inv.get("line_items") or []
-    if not isinstance(lines, list) or not lines:
-        return
-    total = 0.0
-    bad = []
-    for i, ln in enumerate(lines, 1):
-        q = num(ln.get("quantity", 0))
-        p = num(ln.get("unit_price", 0))
-        ext = num(ln.get("amount", ln.get("extended_value", 0)))
-        if q and p and ext and abs(q * p - ext) > 0.01 * max(ext, 1):
-            bad.append(i)
-        total += ext or q * p
-    stated = num(gv(inv, "total_amount"))
-    if bad:
-        add("X21_LINE_MATH", "CRITICAL_FAIL", f"Line(s) {bad}: qty x price != extended value.")
-    elif stated and abs(total - stated) > 0.01 * max(stated, 1):
-        add("X21_LINE_MATH", "CRITICAL_FAIL", f"Line sum {total:.2f} != invoice total {stated:.2f}.")
-    else:
-        add("X21_LINE_MATH", "PASS", "Invoice line math consistent (qty x price = value; sum = total).")
-
-def _cbm_internal(d, txt, dest, add):
-    pl = d.get("packing_list")
-    if not pl:
-        return
-    rows = pl.get("carton_rows") or []
-    stated = num(gv(pl, "cbm"))
-    if not rows or not stated:
-        return
-    s = sum(num(r.get("cbm", 0)) for r in rows if isinstance(r, dict))
-    if s and abs(s - stated) > 0.01 * max(stated, 1):
-        add("X11_CBM_INTERNAL", "WARNING", f"Sum of per-carton CBM {s:.2f} != stated {stated:.2f}.")
-    else:
-        add("X11_CBM_INTERNAL", "PASS", f"Per-carton CBM sum {s:.2f} consistent with stated total.")
-
-def _carton_ranges(d, txt, dest, add):
-    pl = d.get("packing_list")
-    if not pl:
-        return
-    ranges = pl.get("carton_ranges") or []
-    stated = num(gv(pl, "number_of_packages"))
-    if not ranges or not stated:
-        return
-    s = 0
-    for r in ranges:
-        if isinstance(r, dict):
-            s += max(0, num(r.get("to", 0)) - num(r.get("from", 0)) + 1)
-    if s and s != stated:
-        add("X22_CARTON_RANGES", "WARNING", f"Carton range sum {s} != stated packages {stated}.")
-    else:
-        add("X22_CARTON_RANGES", "PASS", f"Carton ranges sum {s} equals stated total.")
-
-def _dims_cbm(d, txt, dest, add):
-    pl = d.get("packing_list")
-    if not pl:
-        return
-    rows = pl.get("carton_rows") or []
-    stated = num(gv(pl, "cbm"))
-    if not rows or not stated:
-        return
-    derived = 0.0
-    for r in rows:
-        if isinstance(r, dict):
-            l, w, h = num(r.get("length", 0)), num(r.get("width", 0)), num(r.get("height", 0))
-            cnt = num(r.get("count", 1)) or 1
-            if l and w and h:
-                derived += (l * w * h / 1e6) * cnt
-    if derived and abs(derived - stated) > 0.05 * max(stated, 1):
-        add("X23_DIMENSIONS_CBM", "WARNING", f"Dimension-derived CBM={derived:.2f} differs from stated {stated:.2f}.")
-    else:
-        add("X23_DIMENSIONS_CBM", "PASS", f"Dimension-derived CBM={derived:.2f} consistent.")
-
-def _consignee(d, txt, dest, add):
-    vs = vals(d, "buyer_name")
-    blc = gv(d.get("bill_of_lading"), "consignee")
-    if blc:
-        vs.append(("bill_of_lading", blc))
-    if len(vs) < 2:
-        return
-    bk, bv = vs[0]
-    for k, v in vs[1:]:
-        if "TO ORDER" in norm(v) or "TO ORDER" in norm(bv):
-            add("X02_CONSIGNEE", "WARNING", "To-Order L/C consignee detected - verify endorsement chain.")
-        elif norm(bv) == norm(v) or similar(bv, v):
-            add("X02_CONSIGNEE", "PASS", f"Consignee consistent between {DOC_NAMES[bk]} and {DOC_NAMES[k]}.")
-        else:
-            add("X02_CONSIGNEE", "CRITICAL_FAIL", f"Consignee conflict: {bv} vs {v}.")
-
-def _present_docs(extracted_data: dict) -> set:
-    present = set()
-    ignore_keys = {"metadata", "file_name", "page_count", "source", "confidence", "raw_text", "ocr_confidence", "file_size", "upload_time", "doc_type"}
-    for key in ALL_DOCS:
-        d = extracted_data.get(key)
-        if isinstance(d, dict):
-            has_data = False
-            for k, v in d.items():
-                if k in ignore_keys:
-                    continue
-                val = v.get("value") if isinstance(v, dict) else v
-                if val not in (None, "", []):
-                    has_data = True
-                    break
-            if has_data:
-                present.add(key)
-    return present
 
 TITLES = {
     "DOCUMENTS_PRESENT": "Documents Uploaded",
@@ -243,10 +124,6 @@ FIELD_LABEL = {
     "buyer_address": "Consignee Address", "seller_contact": "Shipper Contact", "consignee": "Consignee",
 }
 
-def _human(msg):
-    return re.sub(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+", lambda m: FIELD_LABEL.get(m.group(0), m.group(0)), str(msg))
-
-# --- INJECTED BY AST PATCHER ---
 _UNIT_KG = {"KG": 1.0, "KGS": 1.0, "KILOGRAMS": 1.0, "MT": 1000.0, "T": 1000.0,
             "TONS": 1000.0, "TONNES": 1000.0, "LB": 0.453592, "LBS": 0.453592,
             "LBR": 0.453592, "G": 0.001, "GR": 0.001}
@@ -255,34 +132,70 @@ _PKG_SYNON = {"CARTON": "CARTON", "CARTONS": "CARTON", "CTN": "CARTON", "CTNS": 
               "PKGS": "CARTON", "PCS": "PCS", "PIECES": "PCS", "BAG": "BAG", "BAGS": "BAG",
               "DRUM": "DRUM", "DRUMS": "DRUM", "PALLET": "PALLET", "PALLETS": "PALLET",
               "ROLL": "ROLL", "ROLLS": "ROLL"}
+_SUFFIX_MAP = {"CO": "COMPANY", "COMP": "COMPANY", "LTD": "LIMITED", "LLC": "LIMITED",
+               "LLP": "LIMITED", "PLC": "LIMITED", "PVT": "PRIVATE"}
+_STOP = {"PORT", "OF", "THE", "AND"}
+_DATE_FMTS = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d %b %Y", "%b %d, %Y", "%d-%b-%Y",
+              "%Y/%m/%d", "%d %B %Y", "%B %d, %Y")
+_ORD = {"CRITICAL_FAIL": 2, "WARNING": 1, "PASS": 0, "SKIP": -1}
 
-def _words(s):
+
+def _human(msg: str) -> str:
+    """Replace snake_case field tokens with human labels (preserved)."""
+    return re.sub(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+",
+                  lambda m: FIELD_LABEL.get(m.group(0), m.group(0)), str(msg))
+
+
+def norm(s: object) -> str:
+    """Uppercase alnum-space normalisation (preserved)."""
+    return re.sub(r"\s+", " ", re.sub(r"[^A-Z0-9 ]", "", str(s).upper())).strip()
+
+
+def _non_latin(s: object) -> bool:
+    """True if value carries non-Latin script => rule must SKIP, not guess."""
+    return bool(re.search(r"[^\x00-\x7F]", str(s)))
+
+
+def _words(s: object) -> list:
     out, cur = [], ""
     for ch in str(s):
-        if ch.isalpha(): cur += ch
+        if ch.isalpha():
+            cur += ch
         else:
-            if cur: out.append(cur); cur = ""
-    if cur: out.append(cur)
+            if cur:
+                out.append(cur)
+                cur = ""
+    if cur:
+        out.append(cur)
     return out
 
-def _unit_of(s):
+
+def _unit_of(s: object) -> str:
     for w in reversed(_words(s)):
         u = w.upper()
-        if u in _UNIT_KG or u in _PKG_SYNON: return u
+        if u in _UNIT_KG or u in _PKG_SYNON:
+            return u
     return ""
 
-def num(s):
+
+def num(s: object) -> float:
+    """Locale-tolerant numeric parse (preserved)."""
     try:
         txt = str(s)
         start = -1
         for j, ch in enumerate(txt):
-            if ch in "0123456789": start = j; break
-        if start < 0: return 0.0
+            if ch in "0123456789":
+                start = j
+                break
+        if start < 0:
+            return 0.0
         neg = "-" in txt[:start]
         end = start
         for j in range(start, len(txt)):
-            if txt[j] in "0123456789.,": end = j + 1
-            else: break
+            if txt[j] in "0123456789.,":
+                end = j + 1
+            else:
+                break
         v_str = txt[start:end]
         if "," in v_str and "." in v_str:
             v_str = v_str.replace(".", "").replace(",", ".") if v_str.rfind(",") > v_str.rfind(".") else v_str.replace(",", "")
@@ -294,93 +207,92 @@ def num(s):
     except Exception:
         return 0.0
 
-try:
-    from rapidfuzz import fuzz as _fuzz
-except Exception:
-    _fuzz = None
 
-_SUFFIX_MAP = {"CO": "COMPANY", "COMP": "COMPANY", "LTD": "LIMITED", "LLC": "LIMITED",
-               "LLP": "LIMITED", "PLC": "LIMITED", "PVT": "PRIVATE"}
-_STOP = {"PORT", "OF", "THE", "AND"}
+def _get_raw(doc: dict, key: str):
+    """Read a field from flat map OR nested pipeline 'fields' (contract tolerant)."""
+    if not isinstance(doc, dict):
+        return None
+    if key in doc:
+        return doc[key]
+    nested = doc.get("fields")
+    if isinstance(nested, dict):
+        return nested.get(key)
+    return None
 
-def _norm_tokens(s):
+
+def gv(doc: dict, key: str) -> str:
+    """String value of a field, '' when absent/MISSING (never raises)."""
+    if not doc:
+        return ""
+    f = _get_raw(doc, key)
+    v = f.get("value") if isinstance(f, dict) else f
+    return "" if v in (None, "MISSING") else str(v).strip()
+
+
+def vals(d: dict, key: str, docs: tuple = ALL_DOCS) -> list:
+    out = []
+    for k in docs:
+        if k in d:
+            v = gv(d[k], key)
+            if v:
+                out.append((k, v))
+    return out
+
+
+def similar(a: object, b: object) -> bool:
+    """Fallback equality when rapidfuzz unavailable (preserved)."""
+    return norm(a) == norm(b)
+
+
+def _norm_tokens(s: object) -> list:
     out = []
     for t in norm(s).split():
         t = _SUFFIX_MAP.get(t, t)
-        if t in _STOP: continue
+        if t in _STOP:
+            continue
         out.append(t)
     return out
 
-def fuzzy_grade(a, b, dest=""):
+
+def fuzzy_grade(a: object, b: object, dest: str = "") -> tuple:
+    """rapidfuzz token_set_ratio grading: >=85 PASS, 60-84 WARN, <60 FAIL."""
     ta, tb = _norm_tokens(a), _norm_tokens(b)
     if dest:
         dc = set(norm(dest).split())
         ta = [t for t in ta if t not in dc] or ta
-        tb = [t for t in tb if t not in tb] or tb
-    if not ta or not tb: return ("SKIP", 0.0)
-    if ta == tb: return ("PASS", 100.0)
+        tb = [t for t in tb if t not in dc] or tb
+    if not ta or not tb:
+        return ("SKIP", 0.0)
+    if ta == tb:
+        return ("PASS", 100.0)
     sa, sb = set(ta), set(tb)
-    if sa <= sb or sb <= sa: return ("PASS", 100.0)
-    if _fuzz: r = float(_fuzz.token_set_ratio(" ".join(ta), " ".join(tb)))
-    else: r = 100.0 * len(sa & sb) / max(len(sa), len(sb), 1)
-    if r >= 85: return ("PASS", r)
-    if r >= 60: return ("WARN", r)
+    if sa <= sb or sb <= sa:
+        return ("PASS", 100.0)
+    if _fuzz:
+        r = float(_fuzz.token_set_ratio(" ".join(ta), " ".join(tb)))
+    else:
+        r = 100.0 * len(sa & sb) / max(len(sa), len(sb), 1)
+    if r >= 85:
+        return ("PASS", r)
+    if r >= 60:
+        return ("WARN", r)
     return ("FAIL", r)
 
-def _voy(t):
+
+def _voy(t: object) -> str:
+    """Strip VOYAGE/VOY/NO/V prefixes (preserved)."""
     t = norm(t)
     for p in ("VOYAGE", "VOY", "NO"):
-        if t.startswith(p): t = t[len(p):]; break
-    if t.startswith("V") and len(t) > 1 and t[1] in "0123456789": t = t[1:]
+        if t.startswith(p):
+            t = t[len(p):]
+            break
+    if t.startswith("V") and len(t) > 1 and t[1] in "0123456789":
+        t = t[1:]
     return t.lstrip(".")
 
-def _cross(rid, key, sev, numeric=False, tol=0.0, fuzzy=False, first6=False, unit=False, graded=False):
-    def fn(d, txt, dest, add):
-        vs = vals(d, key)
-        if len(vs) < 2: return
-        bk, bv = vs[0]
-        for k, v in vs[1:]:
-            if numeric:
-                a, b = num(bv), num(v)
-                ua, ub = (_unit_of(bv), _unit_of(v)) if unit else ("", "")
-                if ua in _UNIT_KG and ub in _UNIT_KG: a, b = a * _UNIT_KG[ua], b * _UNIT_KG[ub]
-                elif unit and ua and ub and _PKG_SYNON.get(ua) != _PKG_SYNON.get(ub):
-                    add(rid, "WARNING", f"{key} unit difference: {DOC_NAMES[bk]}={bv} vs {DOC_NAMES[k]}={v} - verify manually.")
-                    continue
-                base = max(abs(a), abs(b), 1)
-                pct = abs(a - b) / base * 100.0
-                if graded:
-                    if pct <= 1: add(rid, "PASS", f"{key} consistent between {DOC_NAMES[bk]} and {DOC_NAMES[k]}.")
-                    elif pct <= 10: add(rid, "WARNING", f"{key} differs {pct:.1f}%: {DOC_NAMES[bk]}={bv} vs {DOC_NAMES[k]}={v}.")
-                    else: add(rid, "CRITICAL_FAIL", f"{key} differs {pct:.1f}%: {DOC_NAMES[bk]}={bv} vs {DOC_NAMES[k]}={v}.")
-                    continue
-                ok = pct <= tol
-            elif first6:
-                da = "".join(ch for ch in bv if ch in "0123456789")
-                db = "".join(ch for ch in v if ch in "0123456789")
-                n = min(6, len(da), len(db))
-                if n < 4: continue
-                ok = da[:n] == db[:n]
-            elif fuzzy:
-                g, r = fuzzy_grade(bv, v, dest)
-                if g == "SKIP": continue
-                if g == "PASS": add(rid, "PASS", f"{key} consistent between {DOC_NAMES[bk]} and {DOC_NAMES[k]}."); continue
-                if g == "WARN": add(rid, "WARNING", f"{key} wording variance ({r:.0f}%): {DOC_NAMES[bk]}={bv} vs {DOC_NAMES[k]}={v}."); continue
-                add(rid, sev, f"{key} mismatch: {DOC_NAMES[bk]}={bv} vs {DOC_NAMES[k]}={v}.")
-                continue
-            else:
-                if key in ("container_number", "seal_number"):
-                    sa, sb = set(norm(bv).split()), set(norm(v).split())
-                    ok = bool(sa & sb) if (sa and sb) else norm(bv) == norm(v)
-                elif key == "voyage_number": ok = _voy(bv) == _voy(v)
-                else: ok = norm(bv) == norm(v)
-            if ok: add(rid, "PASS", f"{key} consistent between {DOC_NAMES[bk]} and {DOC_NAMES[k]}.")
-            else: add(rid, sev, f"{key} mismatch: {DOC_NAMES[bk]}={bv} vs {DOC_NAMES[k]}={v}.")
-    return fn
 
-_DATE_FMTS = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d %b %Y", "%b %d, %Y", "%d-%b-%Y", "%Y/%m/%d", "%d %B %Y", "%B %d, %Y")
-
-def _parse_date(s):
+def _parse_date(s: object) -> tuple:
+    """Multi-format date parse with day/month ambiguity flag (preserved)."""
     s = str(s).strip()
     for cand in (s, s[:10]):
         for fmt in _DATE_FMTS:
@@ -389,11 +301,301 @@ def _parse_date(s):
                 amb = False
                 if fmt in ("%d/%m/%Y", "%d-%m-%Y"):
                     alt = fmt.replace("%d/%m", "%m/%d").replace("%d-%m", "%m-%d")
-                    try: amb = datetime.strptime(cand, alt) != dt
-                    except Exception: amb = False
+                    try:
+                        amb = datetime.strptime(cand, alt) != dt
+                    except Exception:
+                        amb = False
                 return dt, amb
-            except Exception: continue
+            except Exception:
+                continue
     return None, False
+
+
+def _iso6346_ok(cn: str) -> bool:
+    """ISO 6346 shape + check-digit validation for container numbers."""
+    cn = re.sub(r"[^A-Z0-9]", "", str(cn).upper())
+    if not re.fullmatch(r"[A-Z]{4}\d{7}", cn):
+        return False
+    vals_ = []
+    for ch in cn[:10]:
+        if ch.isdigit():
+            vals_.append(int(ch))
+        else:
+            v = ord(ch) - ord("A") + 10
+            while v % 11 == 0 and v > 0:
+                v += 1
+            vals_.append(v)
+    return (sum(v * (2 ** i) for i, v in enumerate(vals_)) % 11 % 10) == int(cn[10])
+
+
+def _present_docs(extracted_data: dict) -> set:
+    """Docs with at least one real field (ignore_keys preserved)."""
+    present = set()
+    ignore_keys = {"metadata", "file_name", "page_count", "source", "confidence",
+                   "raw_text", "ocr_confidence", "file_size", "upload_time", "doc_type"}
+    for key in ALL_DOCS:
+        d = extracted_data.get(key)
+        if isinstance(d, dict):
+            has_data = False
+            for k, v in d.items():
+                if k in ignore_keys:
+                    continue
+                if k == "fields" and isinstance(v, dict) and v:
+                    has_data = True
+                    break
+                val = v.get("value") if isinstance(v, dict) else v
+                if val not in (None, "", []):
+                    has_data = True
+                    break
+            if has_data:
+                present.add(key)
+    return present
+
+
+def _presence(doc_key: str, keys: list, sev: str, rid: str):
+    def fn(d, txt, dest, add):
+        doc = d.get(doc_key)
+        if not doc:
+            return
+        missing = [k for k in keys if not gv(doc, k)]
+        if missing:
+            add(rid, sev, f"{DOC_NAMES[doc_key]} missing: {', '.join(missing)}.")
+        else:
+            add(rid, "PASS", f"{DOC_NAMES[doc_key]} mandatory fields present.")
+    return fn
+
+
+def _presentation(d, txt, dest, add):
+    bl = d.get("bill_of_lading")
+    if not bl:
+        return
+    s = gv(bl, "bl_date") or gv(bl, "shipped_on_board_date")
+    if not s:
+        return
+    dt, _ = _parse_date(s)
+    if not dt:
+        return
+    age = (datetime.now(timezone.utc).replace(tzinfo=None) - dt).days
+    if age > 21:
+        add("X05_PRESENTATION_PERIOD", "WARNING",
+            f"B/L is {age} days old (>21) - stale presentation risk (UCP 600 Art 14c).")
+    else:
+        add("X05_PRESENTATION_PERIOD", "PASS", f"B/L age {age} days within 21-day presentation window.")
+
+
+def _freight(d, txt, dest, add):
+    inc = norm(gv(d.get("invoice"), "incoterms"))
+    fr = norm(gv(d.get("bill_of_lading"), "freight_terms"))
+    if not inc or not fr:
+        return
+    prepaid = {"CIF", "CFR", "CPT", "CIP", "DAP", "DPU", "DDP"}
+    collect = {"FOB", "EXW", "FCA", "FAS"}
+    term = inc.split()[0] if inc else ""
+    expect = "PREPAID" if term in prepaid else ("COLLECT" if term in collect else "")
+    if not expect:
+        return
+    if expect in fr:
+        add("X18_INCOTERMS_FREIGHT", "PASS", f"Incoterm {term} correctly matches freight {fr}.")
+    else:
+        add("X18_INCOTERMS_FREIGHT", "CRITICAL_FAIL", f"Incoterm {term} requires {expect} but B/L shows {fr}.")
+
+
+def _line_math(d, txt, dest, add):
+    inv = d.get("invoice")
+    if not inv:
+        return
+    lines = _get_raw(inv, "line_items") or []
+    if not isinstance(lines, list) or not lines:
+        return
+    total = 0.0
+    bad = []
+    for i, ln in enumerate(lines, 1):
+        q = num(ln.get("quantity", 0))
+        p = num(ln.get("unit_price", 0))
+        ext = num(ln.get("amount", ln.get("extended_value", 0)))
+        if q and p and ext and abs(q * p - ext) > 0.01 * max(ext, 1):
+            bad.append(i)
+        total += ext or q * p
+    stated = num(gv(inv, "total_amount"))
+    if bad:
+        add("X21_LINE_MATH", "CRITICAL_FAIL", f"Line(s) {bad}: qty x price != extended value.")
+    elif stated and abs(total - stated) > 0.01 * max(stated, 1):
+        add("X21_LINE_MATH", "CRITICAL_FAIL", f"Line sum {total:.2f} != invoice total {stated:.2f}.")
+    else:
+        add("X21_LINE_MATH", "PASS", "Invoice line math consistent (qty x price = value; sum = total).")
+
+
+def _cbm_internal(d, txt, dest, add):
+    pl = d.get("packing_list")
+    if not pl:
+        return
+    rows = _get_raw(pl, "carton_rows") or []
+    stated = num(gv(pl, "cbm"))
+    if not rows or not stated:
+        return
+    s = sum(num(r.get("cbm", 0)) for r in rows if isinstance(r, dict))
+    if s and abs(s - stated) > 0.01 * max(stated, 1):
+        add("X11_CBM_INTERNAL", "WARNING", f"Sum of per-carton CBM {s:.2f} != stated {stated:.2f}.")
+    else:
+        add("X11_CBM_INTERNAL", "PASS", f"Per-carton CBM sum {s:.2f} consistent with stated total.")
+
+
+def _carton_ranges(d, txt, dest, add):
+    pl = d.get("packing_list")
+    if not pl:
+        return
+    ranges = _get_raw(pl, "carton_ranges") or []
+    stated = num(gv(pl, "number_of_packages"))
+    if not ranges or not stated:
+        return
+    s = 0
+    for r in ranges:
+        if isinstance(r, dict):
+            s += max(0, num(r.get("to", 0)) - num(r.get("from", 0)) + 1)
+    if s and s != stated:
+        add("X22_CARTON_RANGES", "WARNING", f"Carton range sum {s} != stated packages {stated}.")
+    else:
+        add("X22_CARTON_RANGES", "PASS", f"Carton ranges sum {s} equals stated total.")
+
+
+def _dims_cbm(d, txt, dest, add):
+    pl = d.get("packing_list")
+    if not pl:
+        return
+    rows = _get_raw(pl, "carton_rows") or []
+    stated = num(gv(pl, "cbm"))
+    if not rows or not stated:
+        return
+    derived = 0.0
+    for r in rows:
+        if isinstance(r, dict):
+            l, w, h = num(r.get("length", 0)), num(r.get("width", 0)), num(r.get("height", 0))
+            cnt = num(r.get("count", 1)) or 1
+            if l and w and h:
+                derived += (l * w * h / 1e6) * cnt
+    if derived and abs(derived - stated) > 0.05 * max(stated, 1):
+        add("X23_DIMENSIONS_CBM", "WARNING", f"Dimension-derived CBM={derived:.2f} differs from stated {stated:.2f}.")
+    else:
+        add("X23_DIMENSIONS_CBM", "PASS", f"Dimension-derived CBM={derived:.2f} consistent.")
+
+
+def _consignee(d, txt, dest, add):
+    vs = vals(d, "buyer_name")
+    blc = gv(d.get("bill_of_lading"), "consignee")
+    if blc:
+        vs.append(("bill_of_lading", blc))
+    if len(vs) < 2:
+        return
+    bk, bv = vs[0]
+    for k, v in vs[1:]:
+        if _non_latin(bv) or _non_latin(v):
+            add("X02_CONSIGNEE", "SKIP", "consignee non-Latin script; manual verify.")
+        elif "TO ORDER" in norm(v) or "TO ORDER" in norm(bv):
+            add("X02_CONSIGNEE", "WARNING", "To-Order L/C consignee detected - verify endorsement chain.")
+        elif norm(bv) == norm(v) or similar(bv, v):
+            add("X02_CONSIGNEE", "PASS", f"Consignee consistent between {DOC_NAMES[bk]} and {DOC_NAMES[k]}.")
+        else:
+            add("X02_CONSIGNEE", "CRITICAL_FAIL", f"Consignee conflict: {bv} vs {v}.")
+
+
+def _container_bl(d, txt, dest, add):
+    """R1/R2: B/L-only ISO 6346 validation; never cross-compares invoice value."""
+    bl = d.get("bill_of_lading")
+    if not bl:
+        return
+    cn = gv(bl, "container_number")
+    if not cn:
+        add("X12_CONTAINER", "SKIP", "B/L container_number absent.")
+        return
+    if _non_latin(cn):
+        add("X12_CONTAINER", "SKIP", "container non-Latin script; manual verify.")
+    elif _iso6346_ok(cn):
+        add("X12_CONTAINER", "PASS", f"B/L container {cn} valid ISO 6346.")
+    else:
+        add("X12_CONTAINER", "CRITICAL_FAIL", f"B/L container {cn} invalid ISO 6346 shape/checksum.")
+
+
+def _seal_bl(d, txt, dest, add):
+    """R1/R2: B/L-only seal presence; invoice seal-looking fields never satisfy it."""
+    bl = d.get("bill_of_lading")
+    if not bl:
+        return
+    seal = gv(bl, "seal_number")
+    if not seal:
+        add("X13_SEAL", "CRITICAL_FAIL", "B/L missing seal_number.")
+        return
+    if _non_latin(seal):
+        add("X13_SEAL", "SKIP", "seal non-Latin script; manual verify.")
+    elif re.fullmatch(r"[A-Z]{4}\d{7}", re.sub(r"[^A-Z0-9]", "", seal.upper())):
+        add("X13_SEAL", "CRITICAL_FAIL", f"Seal {seal} looks like a container number (seal != container).")
+    else:
+        add("X13_SEAL", "PASS", f"B/L seal {seal} present and distinct from container.")
+
+
+def _cross(rid, key, sev, numeric=False, tol=0.0, fuzzy=False, first6=False,
+           unit=False, graded=False):
+    def fn(d, txt, dest, add):
+        vs = vals(d, key)
+        if len(vs) < 2:
+            return
+        bk, bv = vs[0]
+        for k, v in vs[1:]:
+            if _non_latin(bv) or _non_latin(v):
+                add(rid, "SKIP", f"{key} non-Latin script; manual verify.")
+                continue
+            if numeric:
+                a, b = num(bv), num(v)
+                ua, ub = (_unit_of(bv), _unit_of(v)) if unit else ("", "")
+                if ua in _UNIT_KG and ub in _UNIT_KG:
+                    a, b = a * _UNIT_KG[ua], b * _UNIT_KG[ub]
+                elif unit and ua and ub and _PKG_SYNON.get(ua) != _PKG_SYNON.get(ub):
+                    add(rid, "WARNING", f"{key} unit difference: {DOC_NAMES[bk]}={bv} vs {DOC_NAMES[k]}={v} - verify manually.")
+                    continue
+                base = max(abs(a), abs(b), 1)
+                pct = abs(a - b) / base * 100.0
+                if graded:
+                    if pct <= 1:
+                        add(rid, "PASS", f"{key} consistent between {DOC_NAMES[bk]} and {DOC_NAMES[k]}.")
+                    elif pct <= 10:
+                        add(rid, "WARNING", f"{key} differs {pct:.1f}%: {DOC_NAMES[bk]}={bv} vs {DOC_NAMES[k]}={v}.")
+                    else:
+                        add(rid, "CRITICAL_FAIL", f"{key} differs {pct:.1f}%: {DOC_NAMES[bk]}={bv} vs {DOC_NAMES[k]}={v}.")
+                    continue
+                ok = pct <= tol
+            elif first6:
+                da = "".join(ch for ch in bv if ch in "0123456789")
+                db = "".join(ch for ch in v if ch in "0123456789")
+                n = min(6, len(da), len(db))
+                if n < 4:
+                    continue
+                ok = da[:n] == db[:n]
+            elif fuzzy:
+                g, r = fuzzy_grade(bv, v, dest)
+                if g == "SKIP":
+                    add(rid, "SKIP", f"{key} insufficient tokens; manual verify.")
+                    continue
+                if g == "PASS":
+                    add(rid, "PASS", f"{key} consistent between {DOC_NAMES[bk]} and {DOC_NAMES[k]}.")
+                    continue
+                if g == "WARN":
+                    add(rid, "WARNING", f"{key} wording variance ({r:.0f}%): {DOC_NAMES[bk]}={bv} vs {DOC_NAMES[k]}={v}.")
+                    continue
+                add(rid, sev, f"{key} mismatch: {DOC_NAMES[bk]}={bv} vs {DOC_NAMES[k]}={v}.")
+                continue
+            else:
+                if key in ("container_number", "seal_number"):
+                    sa, sb = set(norm(bv).split()), set(norm(v).split())
+                    ok = bool(sa & sb) if (sa and sb) else norm(bv) == norm(v)
+                elif key == "voyage_number":
+                    ok = _voy(bv) == _voy(v)
+                else:
+                    ok = norm(bv) == norm(v)
+            if ok:
+                add(rid, "PASS", f"{key} consistent between {DOC_NAMES[bk]} and {DOC_NAMES[k]}.")
+            else:
+                add(rid, sev, f"{key} mismatch: {DOC_NAMES[bk]}={bv} vs {DOC_NAMES[k]}={v}.")
+    return fn
+
 
 def _date_hierarchy(d, txt, dest, add):
     inv_d = gv(d.get("invoice"), "invoice_date")
@@ -405,62 +607,117 @@ def _date_hierarchy(d, txt, dest, add):
             dt, a = _parse_date(s)
             if dt:
                 parsed[label] = dt
-            if a: amb.add(label)
+                if a:
+                    amb.add(label)
     if "B/L" in parsed and ("Invoice" in parsed or "Packing List" in parsed):
         earlier = [l for l in ("Invoice", "Packing List") if l in parsed and parsed["B/L"] < parsed[l]]
         if earlier:
-            if amb & (set(earlier) | {"B/L"}): add("X05_DATE_HIERARCHY", "WARNING", f"B/L date precedes {', '.join(earlier)} date but format is ambiguous - verify manually.")
-            else: add("X05_DATE_HIERARCHY", "CRITICAL_FAIL", f"B/L date precedes {', '.join(earlier)} date (non-sequential timeline).")
-        else: add("X05_DATE_HIERARCHY", "PASS", "Date hierarchy sequential.")
+            if amb & (set(earlier) | {"B/L"}):
+                add("X05_DATE_HIERARCHY", "WARNING", f"B/L date precedes {', '.join(earlier)} date but format is ambiguous - verify manually.")
+            else:
+                add("X05_DATE_HIERARCHY", "CRITICAL_FAIL", f"B/L date precedes {', '.join(earlier)} date (non-sequential timeline).")
+        else:
+            add("X05_DATE_HIERARCHY", "PASS", "Date hierarchy sequential.")
 
-def run_cross_match(extracted_data: dict, all_text: str = "", destination_country: str = "", disabled_rules=None) -> dict:
-    checks = []
-    errors = []
-    disabled = set(disabled_rules or [])
-    def add(rid, status, message):
-        title = TITLES.get(rid, rid.replace("_", " ").title())
-        msg = _human(message)
-        checks.append({"rule": title, "rule_id": rid, "field": title, "name": title, "code": rid, "status": status, "message": msg, "confidence": 1.0})
-    
-    present = _present_docs(extracted_data)
-    missing = [DOC_NAMES[k] for k in ALL_DOCS if k not in present]
-    if missing: add("DOCUMENTS_PRESENT", "WARNING", "Not uploaded: " + ", ".join(missing) + ".")
-    else: add("DOCUMENTS_PRESENT", "PASS", "All three documents present.")
-    
-    try:
-        from backend.services.rules_catalog import SUPERSEDED as _SUP
-    except Exception:
-        try:
-            from services.rules_catalog import SUPERSEDED as _SUP
-        except Exception: _SUP = set()
-        
-    for rid, fn in RULE_FNS.items():
-        if rid in _SUP: continue
-        if rid in disabled and rid not in CORE_RULES: continue
-        req = _docs_for(rid)
-        avail = req & present
-        single_doc_rule = rid.startswith("PRESENCE") or rid in ("X05_PRESENTATION_PERIOD", "X11_CBM_INTERNAL", "X22_CARTON_RANGES", "X23_DIMENSIONS_CBM", "LINE_VALUE_MATH", "X21_LINE_MATH")
-        if single_doc_rule:
-            if not (req & present): continue
-        elif len(avail) < 2: continue
-        scoped = {k: extracted_data.get(k) for k in avail}
-        try: fn(scoped, all_text, destination_country, add)
-        except Exception as e: logger.error(f"rule {rid} failed: {e}")
-        
-    _ORD = {"CRITICAL_FAIL": 2, "WARNING": 1, "PASS": 0}
-    _best, _order = {}, []
-    for c in checks:
-        r = c["code"]
-        if r not in _best: _order.append(r); _best[r] = c
-        elif _ORD[c["status"]] > _ORD[_best[r]["status"]]: _best[r] = c
-    checks = [_best[r] for r in _order]
-    errors = [{"rule": c["rule"], "code": c["code"], "field": c["field"], "type": c["status"], "message": c["message"], "confidence": c.get("confidence", 1.0)} for c in checks if c["status"] != "PASS"]
+
+def _risk_score(failures: int, warnings: int) -> int:
+    """R4: risk = min(100, failures*30 + warnings*10); SKIP contributes 0."""
+    return min(100, failures * 30 + warnings * 10)
+
+
+def _derive(checks: list) -> tuple:
+    """R4: status/risk/summary from deduped checks; SKIP never forces REVIEW."""
     failures = sum(1 for c in checks if c["status"] == "CRITICAL_FAIL")
     warnings = sum(1 for c in checks if c["status"] == "WARNING")
     passed = sum(1 for c in checks if c["status"] == "PASS")
-    status = "PASS" if failures == 0 and warnings == 0 else ("FAILED" if failures > 0 else "REVIEW")
-    return {"status": status, "risk_score": min(100, failures * 30 + warnings * 10), "executive_summary": {"passed": passed, "warnings": warnings, "failures": failures}, "checks": checks, "errors": errors}
+    skipped = sum(1 for c in checks if c["status"] == "SKIP")
+    status = "FAILED" if failures > 0 else ("REVIEW" if warnings > 0 else "PASS")
+    return status, _risk_score(failures, warnings), \
+        {"passed": passed, "warnings": warnings, "failures": failures, "skipped": skipped}
 
+
+def _docs_for(rid: str) -> set:
+    for entry in _REG:
+        if entry[0] == rid:
+            return {DOC_ALIAS[t] for t in str(entry[2]).upper().split("+") if t in DOC_ALIAS}
+    return {DOC_ALIAS[t] for t in _FALLBACK_DOCS.get(rid, "INV+PL+BL").split("+") if t in DOC_ALIAS}
+
+
+def run_cross_match(extracted_data: dict, all_text: str = "",
+                    destination_country: str = "", disabled_rules=None) -> dict:
+    """R6 never-raise cross-match runner with scope isolation and SKIP semantics."""
+    try:
+        checks = []
+        disabled = set(disabled_rules or [])
+
+        def add(rid, status, message):
+            title = TITLES.get(rid, rid.replace("_", " ").title())
+            msg = _human(message)
+            checks.append({"rule": title, "rule_id": rid, "field": title, "name": title,
+                           "code": rid, "status": status, "message": msg, "confidence": 1.0})
+            logger.info("[cross] Rule %s: %s (%s)", rid, status, msg[:90])
+
+        data = extracted_data if isinstance(extracted_data, dict) else {}
+        present = _present_docs(data)
+        missing = [DOC_NAMES[k] for k in ALL_DOCS if k not in present]
+        if missing:
+            add("DOCUMENTS_PRESENT", "WARNING", "Not uploaded: " + ", ".join(missing) + ".")
+        else:
+            add("DOCUMENTS_PRESENT", "PASS", "All three documents present.")
+
+        try:
+            from backend.services.rules_catalog import SUPERSEDED as _SUP
+        except Exception:
+            try:
+                from services.rules_catalog import SUPERSEDED as _SUP
+            except Exception:
+                _SUP = set()
+
+        for rid, fn in RULE_FNS.items():
+            if rid in _SUP:
+                continue
+            if rid in disabled and rid not in CORE_RULES:
+                logger.info("[cross] Rule %s disabled by user — skipped", rid)
+                continue
+            scope = RULE_SCOPE.get(rid, ALL_DOCS)
+            avail = tuple(k for k in scope if k in present)
+            need = 1 if len(scope) == 1 else (2 if len(scope) >= 3 else len(scope))
+            if len(avail) < need:
+                add(rid, "SKIP", f"required scope docs missing: {', '.join(k for k in scope if k not in present)}.")
+                continue
+            scoped = {k: data.get(k) for k in avail}
+            try:
+                fn(scoped, all_text, destination_country, add)
+            except Exception as e:
+                logger.error("[cross] rule %s failed: %s", rid, e)
+                continue
+
+        best, order = {}, []
+        for c in checks:
+            r = c["code"]
+            if r not in best:
+                order.append(r)
+                best[r] = c
+            elif _ORD[c["status"]] > _ORD[best[r]["status"]]:
+                best[r] = c
+        checks = [best[r] for r in order]
+        errors = [{"rule": c["rule"], "code": c["code"], "field": c["field"], "type": c["status"],
+                   "message": c["message"], "confidence": c.get("confidence", 1.0)}
+                  for c in checks if c["status"] not in ("PASS", "SKIP")]
+        status, risk, summary = _derive(checks)
+        logger.info("[cross] Total: %d PASS, %d WARNING, %d FAIL, %d SKIP",
+                    summary["passed"], summary["warnings"], summary["failures"], summary["skipped"])
+        return {"status": status, "risk_score": risk, "executive_summary": summary,
+                "checks": checks, "errors": errors}
+    except Exception as e:
+        logger.exception("[cross] catastrophic failure")
+        return {"status": "FAILED", "risk_score": 100,
+                "executive_summary": {"passed": 0, "warnings": 0, "failures": 1, "skipped": 0},
+                "checks": [], "errors": [{"rule": "System", "code": "SYSTEM", "field": "System",
+                                          "type": "CRITICAL_FAIL", "message": str(e), "confidence": 1.0}]}
+
+
+# R5: SINGLE definition of RULE_FNS, at end of file.
 RULE_FNS = {
     "PRESENCE_INVOICE": _presence("invoice", ["invoice_number", "invoice_date", "seller_name", "buyer_name", "total_amount", "currency", "hs_code"], "CRITICAL_FAIL", "PRESENCE_INVOICE"),
     "PRESENCE_INVOICE_SECONDARY": _presence("invoice", ["incoterms", "country_of_origin", "port_of_loading", "port_of_discharge"], "WARNING", "PRESENCE_INVOICE_SECONDARY"),
@@ -473,8 +730,8 @@ RULE_FNS = {
     "X08_GROSS_WEIGHT": _cross("X08_GROSS_WEIGHT", "gross_weight", "CRITICAL_FAIL", numeric=True, tol=1, unit=True),
     "X09_NET_WEIGHT": _cross("X09_NET_WEIGHT", "net_weight", "CRITICAL_FAIL", numeric=True, tol=1, unit=True),
     "X04_INVOICE_REF": _cross("X04_INVOICE_REF", "invoice_number", "CRITICAL_FAIL"),
-    "X13_SEAL": _cross("X13_SEAL", "seal_number", "CRITICAL_FAIL"),
-    "X12_CONTAINER": _cross("X12_CONTAINER", "container_number", "CRITICAL_FAIL"),
+    "X13_SEAL": _seal_bl,
+    "X12_CONTAINER": _container_bl,
     "X16_HS_CODE": _cross("X16_HS_CODE", "hs_code", "CRITICAL_FAIL", first6=True),
     "X18_INCOTERMS_FREIGHT": _freight,
     "X21_LINE_MATH": _line_math,
@@ -498,6 +755,75 @@ RULE_FNS = {
     "X23_DIMENSIONS_CBM": _dims_cbm,
 }
 
-def similar(a, b):
-    # Fallback if rapidfuzz is not used directly here
-    return norm(a) == norm(b)
+
+def _self_test() -> None:
+    """R9: ten offline cases; no network, no files."""
+    def codes(res, rid):
+        return [c for c in res["checks"] if c["code"] == rid]
+
+    # 1 scope isolation: container reads B/L only, no invoice cross-mismatch.
+    d1 = {"invoice": {"container_number": {"value": "ABCD1234567"}},
+          "bill_of_lading": {"container_number": {"value": "EFGH7654321"}}}
+    r1 = run_cross_match(d1)
+    c1 = codes(r1, "X12_CONTAINER")
+    assert c1 and all("ABCD1234567" not in c["message"] for c in r1["checks"]), "invoice container leaked"
+    assert all(c["status"] in ("PASS", "CRITICAL_FAIL", "SKIP") for c in c1)
+
+    # 2 QUANTITY scope=(invoice,PL); PL missing => skip, never a real verdict.
+    d2 = {"invoice": {"quantity": {"value": "100"}}, "bill_of_lading": {"quantity": {"value": "100"}}}
+    r2 = run_cross_match(d2)
+    q2 = codes(r2, "QUANTITY_CONSISTENCY")
+    assert all(c["status"] == "SKIP" for c in q2), "QUANTITY must skip when PL missing"
+
+    # 3 non-English shipper => SKIP.
+    d3 = {"invoice": {"seller_name": {"value": "شرکت تجارت"}},
+          "bill_of_lading": {"seller_name": {"value": "APEX TRADING LTD"}}}
+    r3 = run_cross_match(d3)
+    assert any(c["status"] == "SKIP" for c in codes(r3, "X01_SHIPPER"))
+
+    # 4 non-English numeric => SKIP.
+    d4 = {"invoice": {"gross_weight": {"value": "بارہ ٹن"}},
+          "packing_list": {"gross_weight": {"value": "12000 KG"}}}
+    r4 = run_cross_match(d4)
+    assert any(c["status"] == "SKIP" for c in codes(r4, "X08_GROSS_WEIGHT"))
+
+    # 5 disabled rule absent from checks.
+    r5 = run_cross_match(d3, disabled_rules=["X01_SHIPPER"])
+    assert not codes(r5, "X01_SHIPPER")
+
+    # 6 CORE rule cannot be disabled.
+    CORE_RULES.add("PRESENCE_INVOICE")
+    d6 = {"invoice": {"invoice_number": {"value": "I1"}, "invoice_date": {"value": "2026-01-01"},
+                      "seller_name": {"value": "A"}, "buyer_name": {"value": "B"},
+                      "total_amount": {"value": "1"}, "currency": {"value": "USD"}, "hs_code": {"value": "847130"}}}
+    r6 = run_cross_match(d6, disabled_rules=["PRESENCE_INVOICE"])
+    assert codes(r6, "PRESENCE_INVOICE"), "CORE rule must still run"
+    CORE_RULES.discard("PRESENCE_INVOICE")
+
+    # 7 risk math capped.
+    assert _risk_score(4, 0) == 100 and _risk_score(1, 2) == 50
+
+    # 8 SKIP does not force REVIEW.
+    st8, rk8, _ = _derive([{"status": "PASS"}, {"status": "PASS"}, {"status": "SKIP"}])
+    assert st8 == "PASS" and rk8 == 0
+
+    # 9 B/L-only seal presence; invoice seal never satisfies it.
+    d9 = {"invoice": {"seal_number": {"value": "SEAL123"}}, "bill_of_lading": {"vessel_name": {"value": "MV X"}}}
+    r9 = run_cross_match(d9)
+    assert any(c["status"] == "CRITICAL_FAIL" for c in codes(r9, "X13_SEAL"))
+
+    # 10 voyage prefix strip => PASS.
+    d10 = {"invoice": {"voyage_number": {"value": "V.245E"}},
+           "bill_of_lading": {"voyage_number": {"value": "245E"}}}
+    r10 = run_cross_match(d10)
+    assert any(c["status"] == "PASS" for c in codes(r10, "X14_VOYAGE"))
+
+    # never-raise on garbage.
+    rg = run_cross_match({"invoice": "not-a-dict", "packing_list": None})
+    assert isinstance(rg, dict) and "status" in rg
+    print("cross_matcher self-test OK")
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    _self_test()
