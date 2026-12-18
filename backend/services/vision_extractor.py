@@ -1,4 +1,4 @@
-"""FalcTrust — vision_extractor.py (v3: AUTH + FALLBACK + GUARD FIXES).
+"""FalcTrust — vision_extractor.py (v4: CHOKE-POINT HARDENED, NEVER-STARVE).
 
 Scanned / blurry / image documents -> structured fields via Vision AI.
 NO local OCR. NO deterministic extraction here. NO compliance rules here.
@@ -7,22 +7,24 @@ Chain (EXACT names, no trailing spaces):
     primary  gemini-flash-latest  (Gemini; v1beta, ONE 429/503 retry on v1)
     fallback qwen/qwen3.8-27b     (Groq, vision-capable)
 
-Fixes in this version:
-  * MALFORMED-JSON / NETWORK FAILOVER: provider calls return RAW TEXT only;
-    JSON parsing happens outside via _try_parse (never raises). Gemini 200 +
-    bad JSON, or a network/HTTP exception, now yields raw=None and ALWAYS
-    falls through to Groq inside the budget (previously returned None direct).
-  * LAZY ENV KEYS: _gemini_key()/_groq_key() read os.environ at CALL time, so
-    load_dotenv() ordering can no longer leave keys empty.
-  * PER-MODEL TIMEOUT USED: _MODELS[i]["timeout"] now caps each call (no dead config).
-  * CONF GUARD: conf<0.30 checked BEFORE consignee_to_order / issuing_bank are
-    emitted (low-confidence to-order values can no longer leak).
-  * Key presence checked ONCE per provider (not per attempt).
+Why this version cannot die at the timeout "choke line" again:
+  1. FALLBACK RESERVE: the primary call is capped so the Groq fallback ALWAYS
+     keeps >= _FALLBACK_RESERVE seconds of the hook budget. A slow Gemini can
+     no longer starve Groq (the old 5s+3s split that timed out both).
+  2. CIRCUIT BREAKER / COOLDOWN: per-provider health state. Timeouts / 5xx /
+     4xx put a provider in cooldown; subsequent scans SKIP the dead provider
+     and spend the whole budget on the healthy one instead of re-burning 8s.
+  3. PAYLOAD GUARD: oversized images return None immediately (fast queue)
+     instead of burning the whole budget on an upload that will time out.
+  4. FAILOVER-SAFE PARSING: providers return RAW TEXT; JSON parsed outside via
+     _try_parse (never raises). Malformed JSON / network error / 4xx all fall
+     through to Groq inside the budget.
+  5. LAZY ENV KEYS, per-model timeout, conf<0.30 guard before to-order/bank,
+     BoundedSemaphore(5), never-raise, exact model names, clean syntax.
 
-Policy unchanged: 400/401/403/404 never retry -> immediate failover; 429/503 one
-retry; 8s max/call, 8s hook budget; BoundedSemaphore(5); zero-hallucination
-prompt + _sanitize_vlm_json on every value; two surfaces (extract_vision nested,
-extract_fields_vision_once FLAT for parser/pipeline).
+Policy: 400/401/403/404 never retry -> immediate failover; 429/503 ONE retry;
+8s max/call, 8s hook budget. Two surfaces: extract_vision (nested spec) and
+extract_fields_vision_once (FLAT map for parser/pipeline; signature unchanged).
 ROLLBACK: restore .bak; on failure returns None so parser queues (202).
 """
 from __future__ import annotations
@@ -47,11 +49,16 @@ _MODELS: List[Dict[str, Any]] = [
 _VERSIONS: List[str] = ["v1beta", "v1"]
 _HOOK_BUDGET = 8.0
 _CALL_CAP = 8.0
-_PRIMARY_CALL = 5.0
+_PRIMARY_CALL = 4.0
+_FALLBACK_RESERVE = 4.0
+_CONNECT = 2.0
+_MAX_BYTES = 8 * 1024 * 1024
 _SEM = threading.BoundedSemaphore(5)
-_CLIENT = httpx.Client(timeout=httpx.Timeout(_CALL_CAP, connect=3.0),
+_CLIENT = httpx.Client(timeout=httpx.Timeout(_CALL_CAP, connect=_CONNECT),
                        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10))
 _NO_RETRY = (400, 401, 403, 404)
+_HEALTH: Dict[str, Dict[str, Any]] = {}
+_HEALTH_LOCK = threading.Lock()
 
 _SYSTEM = ("You are a strict trade-document extractor. Never guess or invent. "
            "If a field is not visible return value=null confidence=0.0. Copy numbers "
@@ -83,6 +90,40 @@ def _gemini_key() -> str:
 def _groq_key() -> str:
     """Lazy read so load_dotenv() after import still works."""
     return os.getenv("GROQ_API_KEY", "")
+
+
+def _provider_ok(name: str) -> bool:
+    """Circuit breaker: False while the provider is in cooldown."""
+    with _HEALTH_LOCK:
+        h = _HEALTH.get(name)
+        return not h or time.monotonic() >= h.get("until", 0.0)
+
+
+def _record(name: str, ok: bool, status: int = 0, timed_out: bool = False) -> None:
+    """Update provider health; cooldown grows with consecutive failures."""
+    with _HEALTH_LOCK:
+        h = _HEALTH.setdefault(name, {"fails": 0, "until": 0.0})
+        if ok:
+            h["fails"] = 0
+            h["until"] = 0.0
+            return
+        h["fails"] += 1
+        if timed_out or status >= 500:
+            cd = min(60.0, 10.0 * h["fails"])
+        elif status in (401, 403):
+            cd = 120.0
+        elif status in (400, 404):
+            cd = 300.0
+        else:
+            cd = 10.0
+        h["until"] = time.monotonic() + cd
+    _emit(logging.WARNING, name, 0.0, f"cooldown {cd:.0f}s (fails={h['fails']}, status={status}, timeout={timed_out})",
+          "provider health")
+
+
+def _primary_window(left: float) -> float:
+    """Reserve _FALLBACK_RESERVE for Groq; primary gets at most the remainder."""
+    return max(0.0, min(_CALL_CAP, _MODELS[0]["timeout"], _PRIMARY_CALL, left - _FALLBACK_RESERVE))
 
 
 def _mime_of(path: str, b: bytes, mime: Optional[str]) -> str:
@@ -191,7 +232,6 @@ def _sanitize_vlm_json(raw: Dict[str, Any], expected: str
                 fields["model_code"] = {"value": model, "confidence": 0.85, "source_snippet": snippet}
         if f == "marks_and_numbers":
             sv = _clean_marks(sv)
-        # FIX: conf guard BEFORE any to-order / bank emission.
         if conf < 0.30:
             continue
         if f == "consignee":
@@ -247,19 +287,26 @@ def _try_parse(text: Optional[str]) -> Optional[Dict[str, Any]]:
         return None
 
 
+def _timeout(to: float) -> httpx.Timeout:
+    return httpx.Timeout(connect=min(_CONNECT, to), read=to, write=to, pool=2.0)
+
+
 def _gemini_call(b64: str, mime: str, prompt: str, version: str, to: float) -> Tuple[int, Optional[str]]:
     """Returns (status, RAW TEXT). No JSON parsing here (failover-safe)."""
+    name = _MODELS[0]["name"]
     if not _gemini_key():
         _emit(logging.WARNING, "gemini", 0.0, "GEMINI_API_KEY missing; immediate failover", version)
         return 401, None
     r = _CLIENT.post(f"https://generativelanguage.googleapis.com/{version}/models/"
-                     + _MODELS[0]["name"] + ":generateContent",
+                     + name + ":generateContent",
                      json={"contents": [{"parts": [{"text": prompt},
                                                    {"inline_data": {"mime_type": mime, "data": b64}}]}]},
                      headers={"x-goog-api-key": _gemini_key()},
-                     timeout=httpx.Timeout(to, connect=min(3.0, to)))
+                     timeout=_timeout(to))
     if r.status_code != 200:
+        _record(name, False, r.status_code)
         return r.status_code, None
+    _record(name, True)
     try:
         return 200, r.json()["candidates"][0]["content"]["parts"][0]["text"]
     except (KeyError, IndexError, ValueError):
@@ -268,39 +315,51 @@ def _gemini_call(b64: str, mime: str, prompt: str, version: str, to: float) -> T
 
 def _groq_call(b64: str, mime: str, prompt: str, to: float) -> Tuple[int, Optional[str]]:
     """Returns (status, RAW TEXT). No JSON parsing here (failover-safe)."""
+    name = _MODELS[1]["name"]
     if not _groq_key():
         _emit(logging.WARNING, "groq", 0.0, "GROQ_API_KEY missing; no fallback available", "groq")
         return 401, None
     r = _CLIENT.post("https://api.groq.com/openai/v1/chat/completions",
-                     json={"model": _MODELS[1]["name"], "messages": [{"role": "user", "content": [
+                     json={"model": name, "messages": [{"role": "user", "content": [
                          {"type": "text", "text": prompt},
                          {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}]}]},
                      headers={"Authorization": f"Bearer {_groq_key()}"},
-                     timeout=httpx.Timeout(to, connect=min(3.0, to)))
+                     timeout=_timeout(to))
     if r.status_code != 200:
+        _record(name, False, r.status_code)
         return r.status_code, None
+    _record(name, True)
     try:
         return 200, r.json()["choices"][0]["message"]["content"]
     except (KeyError, IndexError, ValueError):
         return 200, None
 
 
-def _guarded(fn, *args: Any) -> Tuple[int, Optional[str]]:
-    """Network/HTTP exceptions => (0, None) so the caller still failovers."""
+def _guarded(name: str, fn, *args: Any) -> Tuple[int, Optional[str]]:
+    """Network/timeout exceptions => (0, None) + health record, so caller failovers."""
     try:
         return fn(*args)
+    except httpx.TimeoutException as e:
+        _record(name, False, 0, timed_out=True)
+        _emit(logging.WARNING, name, 0.0, f"read/connect timeout: {e}", "provider")
+        return 0, None
     except (httpx.HTTPError, KeyError, ValueError, IndexError) as e:
-        _emit(logging.WARNING, "vision", 0.0, f"call failed: {e}", "provider")
+        _record(name, False, 0)
+        _emit(logging.WARNING, name, 0.0, f"call failed: {e}", "provider")
         return 0, None
 
 
 def extract_vision(file_bytes: bytes, mime_type: str, expected_doc_type: str,
                    missing_fields: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
-    """Spec-shape Vision extraction. Malformed JSON / network error / 4xx all
-    failover to Groq inside the 8s hook budget. Returns None on exhaustion."""
+    """Choke-point-hardened Vision extraction. Reserve + circuit breaker + payload
+    guard guarantee the fallback always gets a real window; returns None on
+    exhaustion so the parser queues instead of crashing."""
     t0 = time.monotonic()
     left = lambda: _HOOK_BUDGET - (time.monotonic() - t0)
     expected = (expected_doc_type or "UNKNOWN").upper()
+    if len(file_bytes) > _MAX_BYTES:
+        _emit(logging.WARNING, "vision", 0.0, f"payload {len(file_bytes)}B > {_MAX_BYTES}B; fast queue", expected)
+        return None
     mime = _mime_of("", file_bytes, mime_type)
     b64 = base64.b64encode(file_bytes).decode()
     prompt = _prompt(expected, missing_fields)
@@ -310,27 +369,31 @@ def extract_vision(file_bytes: bytes, mime_type: str, expected_doc_type: str,
     raw: Optional[Dict[str, Any]] = None
     model_used = ""
     status = 0
+    gname, qname = _MODELS[0]["name"], _MODELS[1]["name"]
     try:
-        if _gemini_key():
-            model_used = _MODELS[0]["name"]
-            to = min(_CALL_CAP, _MODELS[0]["timeout"], _PRIMARY_CALL, left())
-            status, text = _guarded(_gemini_call, b64, mime, prompt, _VERSIONS[0], to)
-            raw = _try_parse(text)
-            if raw is None and status in (429, 503) and left() > 1.5:
-                time.sleep(min(1.0, max(0.0, left() - 1.0)))
-                status, text = _guarded(_gemini_call, b64, mime, prompt, _VERSIONS[1],
-                                        min(_CALL_CAP, _MODELS[0]["timeout"], left()))
+        if _provider_ok(gname) and _gemini_key():
+            pw = _primary_window(left())
+            if pw >= 1.0:
+                model_used = gname
+                status, text = _guarded(gname, _gemini_call, b64, mime, prompt, _VERSIONS[0], pw)
                 raw = _try_parse(text)
+                if raw is None and status in (429, 503) and left() > _FALLBACK_RESERVE + 1.0:
+                    time.sleep(min(1.0, max(0.0, left() - _FALLBACK_RESERVE - 1.0)))
+                    status, text = _guarded(gname, _gemini_call, b64, mime, prompt, _VERSIONS[1],
+                                            min(_CALL_CAP, left() - _FALLBACK_RESERVE))
+                    raw = _try_parse(text)
+            else:
+                _emit(logging.INFO, gname, 0.0, "primary window too small; preserving fallback reserve", expected)
         else:
-            _emit(logging.WARNING, "gemini", 0.0, "GEMINI_API_KEY missing; immediate failover", expected)
-        if raw is None and left() > 1.0:
-            if _groq_key():
-                model_used = _MODELS[1]["name"]
-                status, text = _guarded(_groq_call, b64, mime, prompt,
+            _emit(logging.INFO, gname, 0.0, "primary skipped (cooldown or missing key)", expected)
+        if raw is None and left() > 0.8:
+            if _provider_ok(qname) and _groq_key():
+                model_used = qname
+                status, text = _guarded(qname, _groq_call, b64, mime, prompt,
                                         min(_CALL_CAP, _MODELS[1]["timeout"], left()))
                 raw = _try_parse(text)
             else:
-                _emit(logging.WARNING, "groq", 0.0, "GROQ_API_KEY missing; no fallback", expected)
+                _emit(logging.WARNING, qname, 0.0, "fallback skipped (cooldown or missing key)", expected)
         _emit(logging.INFO, model_used or "vision", 0.85 if raw else 0.0,
               f"status={status}", f"Model: {model_used or 'none'} | Status: {status} | Time: {time.monotonic()-t0:.1f}s")
     finally:
@@ -365,10 +428,21 @@ def extract_fields_vision_once(path: str, file_bytes: bytes,
 
 
 def _self_test() -> None:
-    """Offline sanitization + parse + contract tests; no network."""
+    """Offline hardening + sanitization + contract tests; no network."""
     for m in _MODELS:
         assert m["name"] == m["name"].strip(), "no trailing spaces"
     assert _MODELS[0]["name"] == "gemini-flash-latest" and _MODELS[1]["name"] == "qwen/qwen3.8-27b"
+    # reserve math: primary never starves the fallback.
+    assert _primary_window(8.0) <= 8.0 - _FALLBACK_RESERVE
+    assert _primary_window(8.0) <= _PRIMARY_CALL
+    assert _primary_window(3.0) == 0.0, "tiny budget must skip primary, keep fallback"
+    # circuit breaker: timeout -> cooldown -> skip; success -> reset.
+    _record("t-prov", False, 0, timed_out=True)
+    assert _provider_ok("t-prov") is False
+    _record("t-prov", True)
+    assert _provider_ok("t-prov") is True
+    # payload guard: oversized returns None fast, no network.
+    assert extract_vision(b"x" * (_MAX_BYTES + 1), "image/png", "INVOICE") is None
     # malformed / wrapped JSON handling (failover-safe parsing).
     assert _try_parse('```json\n{"document_type":"INVOICE"}\n```') == {"document_type": "INVOICE"}
     assert _try_parse('here you go {"a":1} thanks') == {"a": 1}
@@ -396,7 +470,6 @@ def _self_test() -> None:
     assert f["currency"]["confidence"] == 0.5 and f["container_number"]["confidence"] == 0.5
     assert "/" not in f["marks_and_numbers"]["value"] and "|" not in f["marks_and_numbers"]["value"]
     assert det == "INVOICE" and mis is False
-    # FIX: low-confidence to-order must NOT emit consignee_to_order / issuing_bank.
     low = {"document_type": "INVOICE", "fields": {
         "consignee": {"value": "TO THE ORDER OF BANK OF CHINA", "confidence": 0.2}}}
     lf, _, _, _ = _sanitize_vlm_json(low, "INVOICE")
