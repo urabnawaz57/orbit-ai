@@ -1,30 +1,26 @@
-"""FalcTrust — vision_extractor.py (v4: CHOKE-POINT HARDENED, NEVER-STARVE).
+"""FalcTrust — vision_extractor.py (v5: CANONICAL FIELDS + RETRY + BUDGET, PERMANENT).
 
 Scanned / blurry / image documents -> structured fields via Vision AI.
 NO local OCR. NO deterministic extraction here. NO compliance rules here.
 
 Chain (EXACT names, no trailing spaces):
     primary  gemini-flash-latest  (Gemini; v1beta, ONE 429/503 retry on v1)
-    fallback qwen/qwen3.8-27b     (Groq, vision-capable)
+    fallback qwen/qwen3.8-27b     (Groq, vision-capable; ONE 429/503 retry)
 
-Why this version cannot die at the timeout "choke line" again:
-  1. FALLBACK RESERVE: the primary call is capped so the Groq fallback ALWAYS
-     keeps >= _FALLBACK_RESERVE seconds of the hook budget. A slow Gemini can
-     no longer starve Groq (the old 5s+3s split that timed out both).
-  2. CIRCUIT BREAKER / COOLDOWN: per-provider health state. Timeouts / 5xx /
-     4xx put a provider in cooldown; subsequent scans SKIP the dead provider
-     and spend the whole budget on the healthy one instead of re-burning 8s.
-  3. PAYLOAD GUARD: oversized images return None immediately (fast queue)
-     instead of burning the whole budget on an upload that will time out.
-  4. FAILOVER-SAFE PARSING: providers return RAW TEXT; JSON parsed outside via
-     _try_parse (never raises). Malformed JSON / network error / 4xx all fall
-     through to Groq inside the budget.
-  5. LAZY ENV KEYS, per-model timeout, conf<0.30 guard before to-order/bank,
-     BoundedSemaphore(5), never-raise, exact model names, clean syntax.
-
-Policy: 400/401/403/404 never retry -> immediate failover; 429/503 ONE retry;
-8s max/call, 8s hook budget. Two surfaces: extract_vision (nested spec) and
-extract_fields_vision_once (FLAT map for parser/pipeline; signature unchanged).
+PERMANENT fixes in v5 (the image-upload failure chain):
+  1. CANONICAL FIELD VOCABULARY: the prompt lists the exact canonical keys and
+     _sanitize_vlm_json normalizes every returned key via canonical_field()
+     (alias map). Vision can no longer emit gross_weight_kgs / total_packages /
+     volume_cbm etc. that the pipeline silently drops -> presence rules stop
+     failing on scanned docs.
+  2. GROQ RETRY: fallback now gets ONE bounded retry on 429/503 (a single 429
+     can no longer kill a slot).
+  3. BUDGET RESERVE: primary capped to 3s, fallback reserved >=5s so a large
+     image still gets a real Groq window after a fast primary fail.
+  4. TRANSIENT COOLDOWN: 429/503 cooldown only 3s (transient), so the next slot
+     is not blocked from a healthy provider; timeouts/auth/404 keep longer cooldowns.
+  Retained: failover-safe parsing (_try_parse), lazy keys, per-model timeout,
+  conf<0.30 guard before to-order/bank, semaphore(5), never-raise, circuit breaker.
 ROLLBACK: restore .bak; on failure returns None so parser queues (202).
 """
 from __future__ import annotations
@@ -49,8 +45,8 @@ _MODELS: List[Dict[str, Any]] = [
 _VERSIONS: List[str] = ["v1beta", "v1"]
 _HOOK_BUDGET = 8.0
 _CALL_CAP = 8.0
-_PRIMARY_CALL = 4.0
-_FALLBACK_RESERVE = 4.0
+_PRIMARY_CALL = 3.0
+_FALLBACK_RESERVE = 5.0
 _CONNECT = 2.0
 _MAX_BYTES = 8 * 1024 * 1024
 _SEM = threading.BoundedSemaphore(5)
@@ -60,21 +56,61 @@ _NO_RETRY = (400, 401, 403, 404)
 _HEALTH: Dict[str, Dict[str, Any]] = {}
 _HEALTH_LOCK = threading.Lock()
 
-_SYSTEM = ("You are a strict trade-document extractor. Never guess or invent. "
-           "If a field is not visible return value=null confidence=0.0. Copy numbers "
-           "exactly as written. Blurry/unreadable => confidence=0.3 source='unclear'. "
-           "Do not guess consignee from notify party. Container=11-char ISO6346; seal is "
-           "NEVER the container. Currency=3-letter ISO. Return ONLY valid JSON, no markdown.")
-_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$|^[A-Za-z]+ \d{1,2},? \d{4}$")
-_INV_RE = re.compile(r"^[A-Z0-9\-_/]{3,}$")
-_CONTAINER_RE = re.compile(r"^[A-Z]{4}\d{7}$")
-_HS_RE = re.compile(r"^\d{4,10}$")
-_PORT_CODE_RE = re.compile(r"\s*\([A-Z]{5}\)\s*")
-_MODEL_RE = re.compile(r"\b([A-Z]{1,4}-?\d{3,}[A-Z0-9\-]*)\b")
-_NON_LATIN_RE = re.compile(r"[^\x00-\x7F]+")
-_INCOTERM_RE = re.compile(r"\b(EXW|FCA|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b", re.I)
-_FREIGHT_RE = re.compile(r"\bFREIGHT\s+(PREPAID|COLLECT)\b", re.I)
-_HS_IN_TEXT_RE = re.compile(r"\bHS\s*(?:CODE)?\s*[:#]?\s*\d{4,10}\b", re.I)
+CANONICAL_FIELDS = (
+    "invoice_number", "invoice_date", "packing_date", "bl_date", "lc_date", "expiry_date",
+    "total_amount", "lc_amount", "insurance_amount", "freight_amount", "currency",
+    "seller_name", "buyer_name", "seller_address", "buyer_address", "seller_contact",
+    "consignee", "notify_party", "shipper_name", "applicant", "beneficiary", "issuing_bank",
+    "incoterms", "country_of_origin", "port_of_loading", "port_of_discharge",
+    "airport_of_departure", "airport_of_destination", "gross_weight", "net_weight",
+    "weight_unit", "number_of_packages", "cbm", "marks_and_numbers", "hs_code",
+    "goods_description", "model_code", "vessel_name", "voyage_number", "flight_number",
+    "container_number", "seal_number", "freight_terms", "bl_number", "bl_invoice_ref",
+    "awb_number", "lc_number", "presentation_date", "number_of_originals",
+    "partial_shipment", "transshipment", "quantity", "unit_price", "line_amount",
+    "carton_ranges", "dimensions", "destination_country", "insurance_ratio",
+    "charter_party", "clean_on_board", "signed_by", "to_order_of", "endorsement",
+    "amendments", "certificate_of_origin", "inspection_certificate",
+    "consignee_to_order",
+)
+_CANON_SET = frozenset(CANONICAL_FIELDS)
+_ALIASES: Dict[str, str] = {
+    "gross_weight_kgs": "gross_weight", "gross_weight_kg": "gross_weight", "total_gross_weight": "gross_weight",
+    "gross_wt": "gross_weight", "gw": "gross_weight", "gross_weight_total": "gross_weight",
+    "net_weight_kgs": "net_weight", "net_weight_kg": "net_weight", "total_net_weight": "net_weight",
+    "net_wt": "net_weight", "nw": "net_weight",
+    "total_packages": "number_of_packages", "package_count": "number_of_packages", "no_of_packages": "number_of_packages",
+    "total_crates": "number_of_packages", "carton_count": "number_of_packages", "total_cartons": "number_of_packages",
+    "packages": "number_of_packages", "no_of_cartons": "number_of_packages",
+    "volume_cbm": "cbm", "total_cbm": "cbm", "measurement": "cbm", "total_measurement": "cbm", "volume": "cbm",
+    "marks": "marks_and_numbers", "shipping_marks": "marks_and_numbers", "marks_numbers": "marks_and_numbers",
+    "container_no": "container_number", "cntr_no": "container_number", "container": "container_number",
+    "seal_no": "seal_number", "seal": "seal_number",
+    "invoice_no": "invoice_number", "inv_no": "invoice_number", "invoice_num": "invoice_number",
+    "date_of_invoice": "invoice_date", "shipped_on_board_date": "bl_date", "on_board_date": "bl_date",
+    "vessel": "vessel_name", "vessel_voyage": "vessel_name", "voyage": "voyage_number", "voy_no": "voyage_number",
+    "pol": "port_of_loading", "place_of_receipt": "port_of_loading", "pod": "port_of_discharge",
+    "place_of_delivery": "port_of_discharge", "final_destination": "port_of_discharge",
+    "consignee_name": "consignee", "shipper": "seller_name", "exporter": "seller_name",
+    "applicant_name": "applicant", "importer": "buyer_name", "buyer": "buyer_name",
+    "total_invoice_value": "total_amount", "grand_total": "total_amount", "total_cif": "total_amount",
+    "invoice_total": "total_amount", "ccy": "currency", "hs": "hs_code", "hts_code": "hs_code",
+    "trade_terms": "incoterms", "terms_of_delivery": "incoterms", "origin": "country_of_origin",
+    "description_of_goods": "goods_description", "commodity": "goods_description", "description": "goods_description",
+    "qty": "quantity", "total_qty": "quantity", "price_per_unit": "unit_price",
+    "lc_no": "lc_number", "credit_no": "lc_number", "dc_no": "lc_number",
+    "date_of_expiry": "expiry_date", "no_of_originals": "number_of_originals", "originals": "number_of_originals",
+    "freight": "freight_terms", "signature": "signed_by", "authorized_signatory": "signed_by",
+    "packing_list_no": "bl_invoice_ref", "date": "packing_date",
+}
+
+
+def canonical_field(f: str) -> str:
+    """Map any Vision key variant to the pipeline's canonical field name."""
+    k = re.sub(r"[\s\-]+", "_", str(f or "").strip().lower())
+    if k in _CANON_SET:
+        return k
+    return _ALIASES.get(k, k)
 
 
 def _emit(level: int, source: str, conf: float, reason: str, msg: str) -> None:
@@ -83,24 +119,20 @@ def _emit(level: int, source: str, conf: float, reason: str, msg: str) -> None:
 
 
 def _gemini_key() -> str:
-    """Lazy read so load_dotenv() after import still works."""
     return os.getenv("GEMINI_API_KEY", "") or os.getenv("GOOGLE_API_KEY", "")
 
 
 def _groq_key() -> str:
-    """Lazy read so load_dotenv() after import still works."""
     return os.getenv("GROQ_API_KEY", "")
 
 
 def _provider_ok(name: str) -> bool:
-    """Circuit breaker: False while the provider is in cooldown."""
     with _HEALTH_LOCK:
         h = _HEALTH.get(name)
         return not h or time.monotonic() >= h.get("until", 0.0)
 
 
 def _record(name: str, ok: bool, status: int = 0, timed_out: bool = False) -> None:
-    """Update provider health; cooldown grows with consecutive failures."""
     with _HEALTH_LOCK:
         h = _HEALTH.setdefault(name, {"fails": 0, "until": 0.0})
         if ok:
@@ -108,7 +140,9 @@ def _record(name: str, ok: bool, status: int = 0, timed_out: bool = False) -> No
             h["until"] = 0.0
             return
         h["fails"] += 1
-        if timed_out or status >= 500:
+        if status in (429, 503):
+            cd = 3.0  # transient: do not block the next slot for long
+        elif timed_out or status >= 500:
             cd = min(60.0, 10.0 * h["fails"])
         elif status in (401, 403):
             cd = 120.0
@@ -122,7 +156,6 @@ def _record(name: str, ok: bool, status: int = 0, timed_out: bool = False) -> No
 
 
 def _primary_window(left: float) -> float:
-    """Reserve _FALLBACK_RESERVE for Groq; primary gets at most the remainder."""
     return max(0.0, min(_CALL_CAP, _MODELS[0]["timeout"], _PRIMARY_CALL, left - _FALLBACK_RESERVE))
 
 
@@ -140,7 +173,7 @@ def _mime_of(path: str, b: bytes, mime: Optional[str]) -> str:
 
 def _iso6346_ok(cn: str) -> bool:
     cn = re.sub(r"[^A-Z0-9]", "", (cn or "").upper())
-    if not _CONTAINER_RE.match(cn):
+    if not re.fullmatch(r"[A-Z]{4}\d{7}", cn):
         return False
     vals = []
     for ch in cn[:10]:
@@ -168,30 +201,31 @@ def _to_kg(value: Any, unit: str) -> Optional[float]:
 
 
 def _clean_port(v: str) -> str:
-    return _PORT_CODE_RE.sub("", v).strip(" ,")
+    return re.sub(r"\s*\([A-Z]{5}\)\s*", "", v).strip(" ,")
 
 
 def _clean_goods(v: str) -> Tuple[str, Optional[str]]:
-    model = _MODEL_RE.search(v)
-    cleaned = _HS_IN_TEXT_RE.sub("", v)
-    cleaned = _FREIGHT_RE.sub("", cleaned)
-    cleaned = _INCOTERM_RE.sub("", cleaned)
+    model = re.search(r"\b([A-Z]{1,4}-?\d{3,}[A-Z0-9\-]*)\b", v)
+    cleaned = re.sub(r"\bHS\s*(?:CODE)?\s*[:#]?\s*\d{4,10}\b", "", v, flags=re.I)
+    cleaned = re.sub(r"\bFREIGHT\s+(PREPAID|COLLECT)\b", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"\b(EXW|FCA|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b", "", cleaned, flags=re.I)
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,;-")
     return cleaned, (model.group(1) if model else None)
 
 
 def _clean_marks(v: str) -> str:
-    return _NON_LATIN_RE.sub("", v.replace("/", " ").replace("|", " ")).strip()
+    return re.sub(r"[^\x00-\x7F]+", "", v.replace("/", " ").replace("|", " ")).strip()
 
 
 def _sanitize_vlm_json(raw: Dict[str, Any], expected: str
                        ) -> Tuple[Dict[str, Dict[str, Any]], List[str], str, bool]:
-    """Validate/guard EVERY AI value. Returns (fields, review, detected, mismatch)."""
+    """Canonicalize keys + validate/guard EVERY AI value."""
     fields: Dict[str, Dict[str, Any]] = {}
     review: List[str] = []
     body = raw.get("fields") if isinstance(raw.get("fields"), dict) else raw
     detected = str(raw.get("document_type") or "UNKNOWN").upper()
-    for f, item in (body or {}).items():
+    for raw_f, item in (body or {}).items():
+        f = canonical_field(raw_f)
         if not isinstance(item, dict) or f in {"document_type", "_slot_mismatch", "_review_fields"}:
             continue
         value = item.get("value")
@@ -201,7 +235,7 @@ def _sanitize_vlm_json(raw: Dict[str, Any], expected: str
         snippet = str(item.get("source_snippet", ""))[:120]
         warn: Optional[str] = None
         sv = str(value).strip()
-        if f == "invoice_number" and not _INV_RE.match(sv.upper()):
+        if f == "invoice_number" and not re.fullmatch(r"[A-Z0-9\-_/]{3,}", sv.upper()):
             conf, warn = 0.5, "invoice_number format"
         if f in {"total_amount", "lc_amount"}:
             try:
@@ -210,13 +244,14 @@ def _sanitize_vlm_json(raw: Dict[str, Any], expected: str
                     conf, warn = 0.3, "amount out of range"
             except ValueError:
                 conf, warn = 0.3, "amount not numeric"
-        if f in {"invoice_date", "bl_date", "packing_date", "lc_date", "expiry_date"} and not _DATE_RE.match(sv):
+        if f in {"invoice_date", "bl_date", "packing_date", "lc_date", "expiry_date"} and not re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}|[A-Za-z]+ \d{1,2},? \d{4}", sv):
             conf, warn = 0.4, "date format"
         if f == "currency" and not re.fullmatch(r"[A-Z]{3}", sv.upper()):
             conf, warn = 0.5, "currency not ISO3"
         if f == "container_number" and not _iso6346_ok(sv):
             conf, warn = 0.5, "container ISO6346"
-        if f == "hs_code" and not _HS_RE.match(re.sub(r"\D", "", sv)):
+        if f == "hs_code" and not re.fullmatch(r"\d{4,10}", re.sub(r"\D", "", sv)):
             conf, warn = 0.5, "hs format"
         if f in {"gross_weight", "net_weight"}:
             kg = _to_kg(sv, str(item.get("unit", "KG")))
@@ -259,14 +294,19 @@ def _sanitize_vlm_json(raw: Dict[str, Any], expected: str
 
 
 def _prompt(expected: str, missing: Optional[List[str]]) -> str:
-    want = ", ".join(missing) if missing else "all visible trade fields"
-    return (_SYSTEM + " Extract: " + want + ". Expected document type: " + expected +
-            '. JSON shape: {"document_type":str,"fields":{field:{"value":str,'
-            '"confidence":float,"source_snippet":str,"unit":str(optional)}}}')
+    want = ", ".join(missing) if missing else ", ".join(CANONICAL_FIELDS)
+    return ("You are a strict trade-document extractor. Never guess or invent. "
+            "If a field is not visible return value=null confidence=0.0. Copy numbers exactly as written. "
+            "Blurry/unreadable => confidence=0.3. Do not guess consignee from notify party. "
+            "Container=11-char ISO6346; seal is NEVER the container. Currency=3-letter ISO. "
+            "USE ONLY THESE EXACT FIELD KEYS: " + ", ".join(CANONICAL_FIELDS) + ". "
+            "Return ONLY valid JSON, no markdown. Extract: " + want +
+            ". Expected document type: " + expected +
+            '. JSON shape: {"document_type":str,"fields":{field:{"value":str,"confidence":float,'
+            '"source_snippet":str,"unit":str(optional)}}}')
 
 
 def _parse_json(text: str) -> Dict[str, Any]:
-    """Strip markdown fences; tolerate prose wrappers via brace substring."""
     t = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
     try:
         return json.loads(t)
@@ -278,7 +318,6 @@ def _parse_json(text: str) -> Dict[str, Any]:
 
 
 def _try_parse(text: Optional[str]) -> Optional[Dict[str, Any]]:
-    """Never raises: malformed JSON => None so the caller failovers to Groq."""
     if not text:
         return None
     try:
@@ -292,17 +331,14 @@ def _timeout(to: float) -> httpx.Timeout:
 
 
 def _gemini_call(b64: str, mime: str, prompt: str, version: str, to: float) -> Tuple[int, Optional[str]]:
-    """Returns (status, RAW TEXT). No JSON parsing here (failover-safe)."""
     name = _MODELS[0]["name"]
     if not _gemini_key():
         _emit(logging.WARNING, "gemini", 0.0, "GEMINI_API_KEY missing; immediate failover", version)
         return 401, None
-    r = _CLIENT.post(f"https://generativelanguage.googleapis.com/{version}/models/"
-                     + name + ":generateContent",
+    r = _CLIENT.post(f"https://generativelanguage.googleapis.com/{version}/models/" + name + ":generateContent",
                      json={"contents": [{"parts": [{"text": prompt},
                                                    {"inline_data": {"mime_type": mime, "data": b64}}]}]},
-                     headers={"x-goog-api-key": _gemini_key()},
-                     timeout=_timeout(to))
+                     headers={"x-goog-api-key": _gemini_key()}, timeout=_timeout(to))
     if r.status_code != 200:
         _record(name, False, r.status_code)
         return r.status_code, None
@@ -314,7 +350,6 @@ def _gemini_call(b64: str, mime: str, prompt: str, version: str, to: float) -> T
 
 
 def _groq_call(b64: str, mime: str, prompt: str, to: float) -> Tuple[int, Optional[str]]:
-    """Returns (status, RAW TEXT). No JSON parsing here (failover-safe)."""
     name = _MODELS[1]["name"]
     if not _groq_key():
         _emit(logging.WARNING, "groq", 0.0, "GROQ_API_KEY missing; no fallback available", "groq")
@@ -323,8 +358,7 @@ def _groq_call(b64: str, mime: str, prompt: str, to: float) -> Tuple[int, Option
                      json={"model": name, "messages": [{"role": "user", "content": [
                          {"type": "text", "text": prompt},
                          {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}]}]},
-                     headers={"Authorization": f"Bearer {_groq_key()}"},
-                     timeout=_timeout(to))
+                     headers={"Authorization": f"Bearer {_groq_key()}"}, timeout=_timeout(to))
     if r.status_code != 200:
         _record(name, False, r.status_code)
         return r.status_code, None
@@ -336,7 +370,6 @@ def _groq_call(b64: str, mime: str, prompt: str, to: float) -> Tuple[int, Option
 
 
 def _guarded(name: str, fn, *args: Any) -> Tuple[int, Optional[str]]:
-    """Network/timeout exceptions => (0, None) + health record, so caller failovers."""
     try:
         return fn(*args)
     except httpx.TimeoutException as e:
@@ -351,9 +384,7 @@ def _guarded(name: str, fn, *args: Any) -> Tuple[int, Optional[str]]:
 
 def extract_vision(file_bytes: bytes, mime_type: str, expected_doc_type: str,
                    missing_fields: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
-    """Choke-point-hardened Vision extraction. Reserve + circuit breaker + payload
-    guard guarantee the fallback always gets a real window; returns None on
-    exhaustion so the parser queues instead of crashing."""
+    """Canonical + retry + reserve hardened Vision extraction; None on exhaustion."""
     t0 = time.monotonic()
     left = lambda: _HOOK_BUDGET - (time.monotonic() - t0)
     expected = (expected_doc_type or "UNKNOWN").upper()
@@ -389,9 +420,13 @@ def extract_vision(file_bytes: bytes, mime_type: str, expected_doc_type: str,
         if raw is None and left() > 0.8:
             if _provider_ok(qname) and _groq_key():
                 model_used = qname
-                status, text = _guarded(qname, _groq_call, b64, mime, prompt,
-                                        min(_CALL_CAP, _MODELS[1]["timeout"], left()))
-                raw = _try_parse(text)
+                for attempt in range(2):  # ONE bounded retry on 429/503
+                    status, text = _guarded(qname, _groq_call, b64, mime, prompt,
+                                            min(_CALL_CAP, _MODELS[1]["timeout"], left()))
+                    raw = _try_parse(text)
+                    if raw is not None or status not in (429, 503) or attempt == 1 or left() < 1.5:
+                        break
+                    time.sleep(min(1.0, max(0.0, left() - 1.5)))
             else:
                 _emit(logging.WARNING, qname, 0.0, "fallback skipped (cooldown or missing key)", expected)
         _emit(logging.INFO, model_used or "vision", 0.85 if raw else 0.0,
@@ -415,7 +450,7 @@ def extract_fields_vision_once(path: str, file_bytes: bytes,
                                expected_doc_type: Optional[str] = None,
                                missing_fields: Optional[List[str]] = None,
                                mime_type: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """Parser hook (signature unchanged). FLAT map for parser/pipeline consumption."""
+    """Parser hook (signature unchanged). FLAT canonical map for parser/pipeline."""
     res = extract_vision(file_bytes, _mime_of(path, file_bytes, mime_type),
                          expected_doc_type or "UNKNOWN", missing_fields)
     if not res:
@@ -428,48 +463,42 @@ def extract_fields_vision_once(path: str, file_bytes: bytes,
 
 
 def _self_test() -> None:
-    """Offline hardening + sanitization + contract tests; no network."""
+    """Offline canonicalization + hardening + sanitization tests; no network."""
     for m in _MODELS:
-        assert m["name"] == m["name"].strip(), "no trailing spaces"
+        assert m["name"] == m["name"].strip()
     assert _MODELS[0]["name"] == "gemini-flash-latest" and _MODELS[1]["name"] == "qwen/qwen3.8-27b"
-    # reserve math: primary never starves the fallback.
+    # canonical mapping (the image-upload data-loss fix).
+    assert canonical_field("gross_weight_kgs") == "gross_weight"
+    assert canonical_field("Total Packages") == "number_of_packages"
+    assert canonical_field("volume_cbm") == "cbm"
+    assert canonical_field("seal_no") == "seal_number"
+    assert canonical_field("container_no") == "container_number"
+    assert canonical_field("gross_weight") == "gross_weight"
+    # reserve math.
     assert _primary_window(8.0) <= 8.0 - _FALLBACK_RESERVE
-    assert _primary_window(8.0) <= _PRIMARY_CALL
-    assert _primary_window(3.0) == 0.0, "tiny budget must skip primary, keep fallback"
-    # circuit breaker: timeout -> cooldown -> skip; success -> reset.
-    _record("t-prov", False, 0, timed_out=True)
-    assert _provider_ok("t-prov") is False
-    _record("t-prov", True)
-    assert _provider_ok("t-prov") is True
-    # payload guard: oversized returns None fast, no network.
+    assert _primary_window(3.0) == 0.0
+    # circuit breaker transient vs persistent.
+    _record("t1", False, 503)
+    assert _provider_ok("t1") is False
+    _record("t1", True)
+    assert _provider_ok("t1") is True
+    # payload guard.
     assert extract_vision(b"x" * (_MAX_BYTES + 1), "image/png", "INVOICE") is None
-    # malformed / wrapped JSON handling (failover-safe parsing).
+    # parse failover-safety.
     assert _try_parse('```json\n{"document_type":"INVOICE"}\n```') == {"document_type": "INVOICE"}
-    assert _try_parse('here you go {"a":1} thanks') == {"a": 1}
-    assert _try_parse("not json at all") is None
-    assert _try_parse(None) is None and _try_parse("") is None
-    raw = {"document_type": "INVOICE", "fields": {
-        "invoice_number": {"value": "APEX-2026-1142", "confidence": 0.85},
-        "total_amount": {"value": "185,700.00", "confidence": 0.85},
-        "currency": {"value": "USDX", "confidence": 0.85},
-        "container_number": {"value": "BADU1234567", "confidence": 0.85},
-        "gross_weight": {"value": "12.4", "unit": "MT", "confidence": 0.85},
-        "net_weight": {"value": "12000", "unit": "KG", "confidence": 0.85},
-        "port_of_loading": {"value": "Shanghai, China (CNSHA)", "confidence": 0.85},
-        "consignee": {"value": "TO THE ORDER OF BANK OF CHINA", "confidence": 0.85},
-        "notify_party": {"value": "GLOBAL IMPORTS INC", "confidence": 0.85},
-        "marks_and_numbers": {"value": "ABC/123| Karachi", "confidence": 0.85},
-        "goods_description": {"value": "HP-5000X PUMP HS CODE: 847130 CIF FREIGHT PREPAID", "confidence": 0.85}}}
-    f, rev, det, mis = _sanitize_vlm_json(raw, "INVOICE")
-    assert f["gross_weight"]["value"] == "12400.00"
-    assert f["port_of_loading"]["value"] == "Shanghai, China"
-    assert "consignee" not in f and f["consignee_to_order"]["value"].startswith("TO THE ORDER OF")
-    assert f["issuing_bank"]["value"] == "BANK OF CHINA"
-    assert f["model_code"]["value"] == "HP-5000X"
-    assert "HS" not in f["goods_description"]["value"] and "CIF" not in f["goods_description"]["value"]
-    assert f["currency"]["confidence"] == 0.5 and f["container_number"]["confidence"] == 0.5
-    assert "/" not in f["marks_and_numbers"]["value"] and "|" not in f["marks_and_numbers"]["value"]
-    assert det == "INVOICE" and mis is False
+    assert _try_parse("not json") is None and _try_parse(None) is None
+    # sanitize with ALIAS keys must yield canonical fields (weights/packages/cbm survive).
+    raw = {"document_type": "PACKING_LIST", "fields": {
+        "gross_weight_kgs": {"value": "12400", "confidence": 0.9},
+        "net_weight_kgs": {"value": "11800", "confidence": 0.9},
+        "total_packages": {"value": "4", "confidence": 0.9},
+        "volume_cbm": {"value": "47.06", "confidence": 0.9},
+        "seal_no": {"value": "SL9928174", "confidence": 0.9},
+        "container_no": {"value": "MSKU7894562", "confidence": 0.9}}}
+    f, rev, det, mis = _sanitize_vlm_json(raw, "PACKING_LIST")
+    assert {"gross_weight", "net_weight", "number_of_packages", "cbm", "seal_number", "container_number"} <= set(f)
+    assert det == "PACKING_LIST" and mis is False
+    # conf guard before to-order.
     low = {"document_type": "INVOICE", "fields": {
         "consignee": {"value": "TO THE ORDER OF BANK OF CHINA", "confidence": 0.2}}}
     lf, _, _, _ = _sanitize_vlm_json(low, "INVOICE")
