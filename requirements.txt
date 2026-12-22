@@ -28,4 +28,4 @@ pdf2image
 pymupdf
 httpx
 pypdf
-pdfminer.six
+pdfminer.sixboto3
