@@ -1,30 +1,86 @@
-from fastapi import APIRouter, UploadFile, File, Form, BackgroundTasks, HTTPException, Request, Depends, Header, Response
-from fastapi.responses import StreamingResponse
+"""FalcTrust — ai_trade_integration.py (v2: TEXTRACT MIGRATION ROUTER).
+
+FastAPI entry point for the compliance pipeline. Changes for the AWS Textract
+migration (everything else preserved):
+  * 4th slot: optional letter_of_credit upload (LC-count rule needs the LC doc).
+  * analyze_documents() is called with KEYWORD args only (the new signature has
+    letter_of_credit_path as the 4th parameter — positional calls would silently
+    pass destination_country into it).
+  * Upload guards: per-file 12MB cap (matches parser MAX_FILE_BYTES), streamed
+    chunked write (no full-file memory spike), extension allow-list.
+  * purge_temp=False: the commander preserves queued/rejected files for batch
+    retry; this router only deletes temp files that are NOT in
+    profile.preserved_files (basenames), so retry state is never destroyed.
+  * mask_pii_data() now masks inside extracted[slot]["fields"] (the pipeline
+    nests fields) and covers addresses/contacts/parties.
+  * Audit logs carry source / confidence / decision_reason.
+  * No LLM keys, no httpx LLM calls here; AWS creds are only checked for logging.
+
+ROLLBACK: keep ai_trade_integration.py.bak; the endpoint paths and SSE contract
+are unchanged, so a single-file swap restores prior behaviour.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import tempfile
+import uuid
+from typing import Any, Dict, Optional, Set, Tuple
+
+from fastapi import (APIRouter, BackgroundTasks, Depends, File, Form, Header,
+                     HTTPException, Request, Response, UploadFile)
 from fastapi.concurrency import run_in_threadpool
-import shutil, os, tempfile, json, uuid, hashlib, logging, re, base64
-from datetime import datetime
+from fastapi.responses import StreamingResponse
 from supabase import create_client
-from backend.services import combined_analysis_service, report_generator_v2
+
 from backend.core.limiter import limiter
-from backend.services import database_service
+from backend.services import combined_analysis_service, database_service, report_generator_v2
 
 try:
     from backend.services import usage_service
-except ImportError:
-    from services import usage_service
+except ImportError:  # pragma: no cover
+    from services import usage_service  # type: ignore
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-MAX_FILE_SIZE = 10 * 1024 * 1024
-PLAN_LIMITS = {"free": 50, "starter": 50, "basic": 100, "pro": 300, "business": 1000, "annual_pro": 3600}
+
+MAX_FILE_SIZE = 12 * 1024 * 1024          # aligns with document_parser_v2.MAX_FILE_BYTES
+_CHUNK = 1024 * 1024
+_ALLOWED_EXTS = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff", ".html", ".htm"}
+PLAN_LIMITS = {"free": 50, "starter": 50, "basic": 100, "pro": 300,
+               "business": 1000, "annual_pro": 3600}
 IS_DEV = os.getenv("ENVIRONMENT", "development").lower() == "development"
 DEV_USER_ID = "00000000-0000-0000-0000-000000000000"
+_PII_FIELDS = {
+    "buyer_name": "[BUYER_NAME]", "seller_name": "[SELLER_NAME]",
+    "consignee": "[CONSIGNEE]", "consignee_name": "[CONSIGNEE_NAME]",
+    "consignee_to_order": "[CONSIGNEE_TO_ORDER]", "notify_party": "[NOTIFY_PARTY]",
+    "shipper_name": "[SHIPPER]", "applicant": "[APPLICANT]", "beneficiary": "[BENEFICIARY]",
+    "buyer_address": "[BUYER_ADDRESS]", "seller_address": "[SELLER_ADDRESS]",
+    "seller_contact": "[SELLER_CONTACT]", "issuing_bank": "[ISSUING_BANK]",
+}
 
 
-async def get_current_user(authorization: str = Header(None)) -> str:
-    # [FIX] token present ho to HAMESHA verify karo (dev bypass sirf bina-token local test ke liye)
-    if authorization and authorization.startswith("Bearer "):
-        token = authorization.replace("Bearer ", "", 1).strip()
+def _emit(level: int, source: str, conf: float, reason: str, msg: str) -> None:
+    """Mandatory audit log: source, confidence, decision_reason."""
+    logger.log(level, "[router] source=%s confidence=%.2f decision_reason=%s | %s",
+               source, conf, reason, msg)
+
+
+def _sse(payload: Dict[str, Any]) -> str:
+    """One Server-Sent-Event frame."""
+    return f"data: {json.dumps(payload, default=str)}\n\n"
+
+
+async def get_current_user(authorization: Optional[str] = Header(None)) -> str:
+    """Verify the Supabase bearer token; dev bypass only when no token is sent."""
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
         raw_url = os.getenv("SUPABASE_URL") or ""
         raw_key = os.getenv("SUPABASE_ANON_KEY") or ""
         m = re.search(r"https?://([a-z0-9-]+\.supabase\.co)", raw_url)
@@ -34,80 +90,163 @@ async def get_current_user(authorization: str = Header(None)) -> str:
             auth_client = create_client(supabase_url, supabase_anon_key)
             user_response = auth_client.auth.get_user(token)
             if not user_response or not user_response.user:
-                raise HTTPException(status_code=401)
+                raise HTTPException(status_code=401, detail="Invalid token")
             return user_response.user.id
         except HTTPException:
             raise
         except Exception as e:
+            _emit(logging.WARNING, "auth", 0.0, f"token verification failed: {e}", "401")
             raise HTTPException(status_code=401, detail=str(e))
     if IS_DEV:
         return DEV_USER_ID
     raise HTTPException(status_code=401, detail="No Authorization header found.")
 
 
-async def verify_subscription_and_limits(user_id: str) -> tuple[bool, str]:
-    # [FIX] khali stub khatam - ab server-side quota pre-check
+async def verify_subscription_and_limits(user_id: str) -> Tuple[bool, str]:
+    """Server-side quota pre-check (fail-closed)."""
     try:
         u = await run_in_threadpool(usage_service.get_usage, user_id)
         if u.get("remaining", 1) <= 0:
-            return False, f"Scan limit reached ({u.get('scans_used', 0)}/{u.get('scans_limit', 50)}). Please upgrade your plan to continue."
+            return False, (f"Scan limit reached ({u.get('scans_used', 0)}/"
+                           f"{u.get('scans_limit', 50)}). Please upgrade your plan to continue.")
         return True, ""
     except Exception as e:
-        logger.error(f"Quota pre-check failed (fail-closed): {e}")
+        _emit(logging.ERROR, "quota", 0.0, f"pre-check failed (fail-closed): {e}", user_id)
         return False, "Quota check unavailable; please retry shortly."
 
 
-def mask_pii_data(result: dict) -> dict:
+def mask_pii_data(result: Dict[str, Any]) -> Dict[str, Any]:
+    """Mask PII inside extracted[slot]['fields'] (pipeline nests fields)."""
     if not result or "extracted" not in result:
         return result
-    extracted = result.get("extracted", {})
-    pii_fields = {"buyer_name": "[BUYER_NAME]", "seller_name": "[SELLER_NAME]", "consignee_name": "[CONSIGNEE_NAME]"}
-    for _, doc_data in extracted.items():
-        if isinstance(doc_data, dict):
-            for field, mask_value in pii_fields.items():
-                if field in doc_data:
-                    if isinstance(doc_data[field], dict):
-                        doc_data[field]["value"] = mask_value
-                    else:
-                        doc_data[field] = mask_value
+    for doc in (result.get("extracted") or {}).values():
+        if not isinstance(doc, dict):
+            continue
+        buckets = [doc]
+        if isinstance(doc.get("fields"), dict):
+            buckets.append(doc["fields"])
+        for bucket in buckets:
+            for field, mask in _PII_FIELDS.items():
+                if field not in bucket:
+                    continue
+                if isinstance(bucket[field], dict):
+                    bucket[field]["value"] = mask
+                else:
+                    bucket[field] = mask
     return result
+
+
+def _save_upload(file: UploadFile) -> Tuple[Optional[str], str]:
+    """Stream an upload to a temp file with extension + size guards.
+
+    Returns (temp_path, error). Never loads the whole file into memory.
+    """
+    ext = (os.path.splitext(file.filename or "")[1] or ".pdf").lower()
+    if ext not in _ALLOWED_EXTS:
+        return None, f"Unsupported file type '{ext}' for {file.filename}."
+    temp_path = os.path.join(tempfile.gettempdir(), f"{uuid.uuid4().hex}{ext}")
+    written = 0
+    try:
+        with open(temp_path, "wb") as buffer:
+            while True:
+                chunk = file.file.read(_CHUNK)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > MAX_FILE_SIZE:
+                    raise ValueError(f"{file.filename} exceeds {MAX_FILE_SIZE // (1024 * 1024)}MB limit.")
+                buffer.write(chunk)
+        if written == 0:
+            raise ValueError(f"{file.filename} is empty.")
+        _emit(logging.INFO, "upload", 1.0, "file stored", f"{file.filename} bytes={written}")
+        return temp_path, ""
+    except Exception as e:
+        try:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+        except Exception:
+            pass
+        return None, str(e)
+    finally:
+        try:
+            file.file.close()
+        except Exception:
+            pass
 
 
 @router.post("/pipeline/stream")
 @limiter.limit("5/minute")
 async def analyze_documents_stream(
-    request: Request, background_tasks: BackgroundTasks, user_id: str = Depends(get_current_user),
-    invoice: UploadFile = File(...), packing_list: UploadFile = File(...), bill_of_lading: UploadFile = File(...),
-    destination_country: str = Form("US"), lc_mode: str = Form("auto")
+    request: Request,
+    background_tasks: BackgroundTasks,
+    user_id: str = Depends(get_current_user),
+    invoice: UploadFile = File(...),
+    packing_list: UploadFile = File(...),
+    bill_of_lading: UploadFile = File(...),
+    letter_of_credit: Optional[UploadFile] = File(None),
+    destination_country: str = Form("US"),
+    lc_mode: str = Form("auto"),
 ):
+    """Run the compliance pipeline and stream progress + final result as SSE."""
     is_allowed, error_msg = await verify_subscription_and_limits(user_id)
-    try:
-        from backend.services import rules_registry as _rr
-    except ImportError:
-        from services import rules_registry as _rr
-    disabled_rules = _rr.disabled_for(user_id)
     if not is_allowed:
-        return StreamingResponse(iter([f"data: {json.dumps({'error': error_msg})}\n\n"]), media_type="text/event-stream")
-    temp_paths = {}
-    for name, file in [("invoice", invoice), ("packing_list", packing_list), ("bill_of_lading", bill_of_lading)]:
-        if file:
-            try:
-                ext = os.path.splitext(file.filename)[1] or ".pdf"
-                temp_path = os.path.join(tempfile.gettempdir(), f"{uuid.uuid4().hex}{ext}")
-                with open(temp_path, "wb") as buffer:
-                    shutil.copyfileobj(file.file, buffer)
-                temp_paths[name] = temp_path
-            except Exception as e:
-                return StreamingResponse(iter([f"data: {json.dumps({'error': str(e)})}\n\n"]), media_type="text/event-stream")
+        return StreamingResponse(iter([_sse({"error": error_msg})]),
+                                 media_type="text/event-stream")
+    try:
+        try:
+            from backend.services import rules_registry as _rr
+        except ImportError:
+            from services import rules_registry as _rr  # type: ignore
+        disabled_rules = await run_in_threadpool(_rr.disabled_for, user_id)
+    except Exception as e:
+        _emit(logging.WARNING, "rules", 0.0, f"disabled rules lookup failed: {e}", user_id)
+        disabled_rules = []
+
+    temp_paths: Dict[str, str] = {}
+    uploads = [("invoice", invoice), ("packing_list", packing_list),
+               ("bill_of_lading", bill_of_lading), ("letter_of_credit", letter_of_credit)]
+    for name, file in uploads:
+        if file is None:
+            continue
+        path, err = await run_in_threadpool(_save_upload, file)
+        if err:
+            for p in temp_paths.values():
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+            return StreamingResponse(iter([_sse({"error": err})]),
+                                     media_type="text/event-stream")
+        temp_paths[name] = path
+
+    if not (os.getenv("AWS_ACCESS_KEY_ID") and os.getenv("AWS_SECRET_ACCESS_KEY")):
+        _emit(logging.WARNING, "aws", 0.0, "AWS credentials missing; scanned docs will queue",
+              "digital PDFs still process with zero AWS")
 
     async def event_generator():
+        preserved: Set[str] = set()
         try:
-            yield f"data: {json.dumps({'progress': 10, 'message': 'Files uploaded. Processing...'})}\n\n"
+            yield _sse({"progress": 10, "message": "Files uploaded. Processing..."})
+            # KEYWORD args only + purge_temp=False (commander preserves retry files).
             result = await run_in_threadpool(
                 combined_analysis_service.analyze_documents,
-                temp_paths.get("invoice"), temp_paths.get("packing_list"), temp_paths.get("bill_of_lading"), destination_country, disabled_rules=disabled_rules, lc_mode=lc_mode
+                invoice_path=temp_paths.get("invoice"),
+                packing_list_path=temp_paths.get("packing_list"),
+                bill_of_lading_path=temp_paths.get("bill_of_lading"),
+                letter_of_credit_path=temp_paths.get("letter_of_credit"),
+                destination_country=destination_country,
+                disabled_rules=disabled_rules,
+                lc_mode=lc_mode,
+                purge_temp=False,
             )
-            logger.info(f"\n===== 🔍 EXTRACTED DATA =====\n{json.dumps(result.get('extracted', {}), indent=2, default=str)}")
+            profile = (result or {}).get("profile", {}) or {}
+            preserved = set(profile.get("preserved_files") or [])
+            _emit(logging.INFO, "commander", float((result or {}).get("confidence", 0.0) or 0.0),
+                  f"overall={(result or {}).get('overall')} risk={(result or {}).get('risk_score')}",
+                  f"docs={(result or {}).get('documents_count')} preserved={len(preserved)}")
+            logger.info("\n===== 🔍 EXTRACTED DATA =====\n%s",
+                        json.dumps((result or {}).get("extracted", {}), indent=2, default=str))
+
             analysis_id = str(uuid.uuid4())
             try:
                 pdf_bytes = await run_in_threadpool(report_generator_v2.generate_report, result)
@@ -116,49 +255,61 @@ async def analyze_documents_stream(
                 sha256_hash = hashlib.sha256(pdf_bytes).hexdigest()
                 pdf_base64 = base64.b64encode(pdf_bytes).decode()
             except Exception as pdf_err:
-                logger.error(f"PDF ERROR: {pdf_err}")
-                yield f"data: {json.dumps({'error': 'PDF Generation Failed.'})}\n\n"
+                _emit(logging.ERROR, "report", 0.0, f"PDF generation failed: {pdf_err}", analysis_id)
+                yield _sse({"error": "PDF Generation Failed."})
                 return
 
-            # [FIX] QUOTA: sirf KAMYAB result par atomic consume (refresh/back se na ghatay na dobara ginay)
             usage_after = None
             try:
                 usage_after = await run_in_threadpool(usage_service.consume_scan, user_id, analysis_id)
             except Exception as quota_err:
-                logger.error(f"Quota consume failed (fail-open): {quota_err}")
+                _emit(logging.ERROR, "quota", 0.0, f"consume failed (fail-open): {quota_err}", user_id)
             if usage_after and usage_after.get("blocked"):
-                yield f"data: {json.dumps({'error': 'Scan limit reached. Please upgrade your plan to continue.'})}\n\n"
+                yield _sse({"error": "Scan limit reached. Please upgrade your plan to continue."})
                 return
 
             result = mask_pii_data(result)
-            result["analysis_id"] = analysis_id  # Frontend needs this for download
+            result["analysis_id"] = analysis_id
+            result["report_sha256_pdf"] = sha256_hash
             if database_service:
-                background_tasks.add_task(database_service.save_full_record, analysis_id=analysis_id, user_id=user_id, result=result, pdf_bytes=pdf_bytes, sha256_hash=sha256_hash, risk_score=result.get("risk_score", 0.0))
-            yield f"data: {json.dumps({'progress': 100, 'status': 'done', 'result': result, 'analysis_id': analysis_id, 'FINAL_PDF_BASE64': pdf_base64, 'usage': usage_after})}\n\n"
+                background_tasks.add_task(
+                    database_service.save_full_record, analysis_id=analysis_id, user_id=user_id,
+                    result=result, pdf_bytes=pdf_bytes, sha256_hash=sha256_hash,
+                    risk_score=result.get("risk_score", 0.0))
+            yield _sse({"progress": 100, "status": "done", "result": result,
+                        "analysis_id": analysis_id, "FINAL_PDF_BASE64": pdf_base64,
+                        "usage": usage_after})
         except Exception as e:
-            logger.error(f"Pipeline Error: {e}")
-            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+            logger.exception("[router] pipeline error")
+            yield _sse({"error": str(e)})
         finally:
-            for path in temp_paths.values():
-                if os.path.exists(path):
-                    try: os.remove(path)
-                    except: pass
+            # Keep files the commander preserved for batch review / retry.
+            for name, path in temp_paths.items():
+                if os.path.basename(path) in preserved:
+                    _emit(logging.INFO, "cleanup", 1.0, "preserved for batch retry", f"{name}:{path}")
+                    continue
+                try:
+                    if os.path.exists(path):
+                        os.remove(path)
+                except Exception:
+                    pass
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+    return StreamingResponse(event_generator(), media_type="text/event-stream",
+                             headers={"X-Accel-Buffering": "no"})
 
 
 @router.post("/report/download")
 async def download_pdf_report(request: Request):
+    """Re-render a PDF report from a posted result payload."""
     try:
         result_data = await request.json()
         pdf_bytes = await run_in_threadpool(report_generator_v2.generate_report, result_data)
         if not pdf_bytes:
             raise HTTPException(status_code=500, detail="PDF generation failed in backend.")
-        return Response(
-            content=pdf_bytes,
-            media_type="application/pdf",
-            headers={"Content-Disposition": "attachment; filename=FalcTrust_Report.pdf"}
-        )
+        return Response(content=pdf_bytes, media_type="application/pdf",
+                        headers={"Content-Disposition": "attachment; filename=FalcTrust_Report.pdf"})
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Download Endpoint Error: {e}")
+        _emit(logging.ERROR, "report", 0.0, f"download endpoint error: {e}", "500")
         raise HTTPException(status_code=500, detail=str(e))

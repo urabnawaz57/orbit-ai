@@ -7,3 +7,5 @@ data/
 *.pdf
 *.log
 .env
+*.bak*
+scripts/apply_cross_fix_*.py

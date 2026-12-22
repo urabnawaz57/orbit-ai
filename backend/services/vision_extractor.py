@@ -1,101 +1,97 @@
-"""FalcTrust — vision_extractor.py (v6: 4-PROVIDER CHAIN, RESILIENT PARSE, COMPRESSION).
+"""FalcTrust — vision_extractor.py (v9: AWS TEXTRACT + OPENCV ADAPTER, 3 DEFECTS FIXED).
 
-Scanned / blurry / image documents -> structured fields via Vision AI.
-NO local OCR. NO deterministic extraction here. NO compliance rules here.
-NO file I/O except env reads. Deps: base64,json,logging,os,re,threading,time,httpx,(optional PIL).
+ONLY file in the codebase that imports boto3 / parses Textract blocks.
+NO Gemini, NO Groq, NO OpenAI, NO httpx, NO LLM API keys, NO generative AI.
+Parser / pipeline / commander consume ONLY the canonical flat `vision_fields`
+plus normalized `text` produced here (no double OCR, no double parse).
 
-Chain (EXACT names, no trailing spaces):
-  1 primary   gemini-flash-latest   (Gemini; v1beta, ONE 429/503 retry on v1)
-  2 fallback1 qwen/qwen3.8-27b      (Groq; NO retry on 429, ONE retry on 503)
-  3 fallback2 gemini-2.0-flash-exp  (Gemini alt quota; skipped silently on 400/404)
-  4 fallback4 openrouter qwen/qwen-2.5-vl-72b-instruct (ONLY if OPENROUTER_API_KEY set)
+v9 FIXES (only these three; everything else identical to v8):
+  D1 TABLE HEADER THRESHOLD / CARTON: header detection no longer demands >=2
+     canonical columns. Pass A keeps the strong >=2 header; Pass B accepts a
+     single canonical header (e.g. "Carton | Gross Weight (KGS)") when the row is
+     textual and the mapped column has numeric data or a TOTAL row below it, so
+     real packing lists stop losing weights. number_of_packages REMOVED from
+     _SUMMABLE (carton indices 1..4 must never sum to 10); count/total fields
+     without a TOTAL row are not guessed from the first data row.
+  D2 WEIGHT WITH UNIT: _to_kg now strips an embedded unit suffix
+     ("12,400.00 KGS", "12.4 MT", "100 LBS") and honours it, so table weights no
+     longer collapse to confidence 0.3 "weight not numeric".
+  D3 OPENCV ON SCANNED PDFs: rendered PDF pages now go through _preprocess too
+     (deskew/denoise/downscale), each page budget-checked; when the remaining
+     budget is tight the original page bytes are kept instead of dropping it.
 
-DIAGNOSED FAILURES FIXED (v6):
-  F1 Gemini starved at 3s -> _PRIMARY_CALL=6.0, _FALLBACK_RESERVE=2.0,
-     _HOOK_BUDGET=10.0, _CALL_CAP=10.0 so Gemini gets a real image window.
-  F2 Groq 429 wasted 1s retry -> NO retry on 429 (per-minute limit); ONE 1s retry
-     only on 503; Groq 429 cooldown 30s, 503 cooldown 5s.
-  F3 Groq 200 + invalid JSON -> None -> _parse_json_resilient (7 layers) returns
-     partial results instead of losing the scan; raw[:200] logged on failure.
-  F4 cascade cooldowns -> per-provider, per-failure-class cooldowns + reset on success.
-  F5 two providers both fail -> 3rd (Gemini alt) + optional 4th (OpenRouter).
-  F6 image token cost -> PIL compression (<=1600px, JPEG q85) BEFORE base64 and
-     BEFORE the 8MB guard; graceful skip when PIL absent; PDFs untouched.
-  F7 no visibility -> per-provider diagnostics counters + get_diagnostics() +
-     raw[:200] on parse fail + SCAN_SUMMARY per scan.
+RETAINED FROM v8: page-index stamping before merge; lazy fork-safe per-process
+executor (8 workers) + BoundedSemaphore(8); set_shipment_deadline() ContextVar so
+the adapter caps itself to min(12s, shipment_deadline-1.5s); TEXTRACT_FEATURES env;
+botocore total_max_attempts=1 with 60s client-error TTL; one-pass cell->table map;
+get_pixmap(dpi) -> Matrix fallback; missing_fields limits the regex pass.
 
-AUDIT NOTE (SEPARATE CHANGE REQUIRED):
-  parser._vision call budget must be raised to >= 10s to match _HOOK_BUDGET.
-  Parser's vision gate and commander's TOTAL_BUDGET must be audited:
-  TOTAL_BUDGET=20s, per-slot vision must be <=5s average, so _HOOK_BUDGET=10s is
-  the MAX hard cap; Gemini should target 3-5s for fast images, 5-6s for complex ones.
+GUARDRAILS: 12MB / 20-page caps, stop when <1.5s remains, retries ONLY on
+Throttling/LimitExceeded/ProvisionedThroughputExceeded (max 2, bounded backoff),
+400/BadDocument/Unsupported/InvalidParameter/403/404 => immediate fail, missing
+creds => immediate None + audit log, OCR confidence never 0.97 (cap 0.96 and
+text_conf-0.02 for regex), missing tokens never become fields, never-raise.
 
-RETAINED: canonical field vocabulary + canonical_field() alias map; full
-_sanitize_vlm_json validation; conf<0.30 guard before to-order/bank; never-raise;
-exact model names; both surfaces (extract_vision nested, extract_fields_vision_once
-FLAT); BoundedSemaphore(5); _MAX_BYTES=8MB guard (applied AFTER compression);
-_try_parse never-raise.
-ROLLBACK: restore .bak; on failure returns None so parser queues (202).
+Public surfaces (UNCHANGED signatures):
+    extract_vision(file_bytes, mime_type, expected_doc_type, missing_fields=None)
+    extract_fields_vision_once(path, file_bytes, expected_doc_type=None,
+                               missing_fields=None, mime_type=None)
+Additive outputs: text / _text, _text_confidence, textract_called.
+
+V1 LIMITATION: for hybrid PDFs every rendered page goes to Textract; the parser
+only calls this adapter when deterministic text is unusable, so digital PDFs
+still make ZERO AWS calls.
+
+FUTURE AZURE MIGRATION: change ONLY `_client()` + `_textract_page()` +
+`_index_tables()/_blocks_to_text()` internals; all other files/contracts stay.
+
+ROLLBACK: keep vision_extractor.py.bak; single-file swap restores prior behaviour.
 """
 from __future__ import annotations
 
-import base64
-import json
 import logging
 import os
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutTimeout
+from contextvars import ContextVar
 from typing import Any, Dict, List, Optional, Tuple
-
-import httpx
 
 logger = logging.getLogger(__name__)
 
-_GEMINI = "gemini-flash-latest"
-_GROQ = "qwen/qwen3.8-27b"
-_ALT_GEMINI = "gemini-2.0-flash-exp"
-_OPENROUTER_MODEL = "qwen/qwen-2.5-vl-72b-instruct"
-_MODELS: List[Dict[str, Any]] = [
-    {"name": _GEMINI, "api": "gemini", "timeout": 10, "cost": "free"},
-    {"name": _GROQ, "api": "groq", "timeout": 4, "cost": "free"},
-    {"name": _ALT_GEMINI, "api": "gemini", "timeout": 3, "cost": "free"},
-    {"name": _OPENROUTER_MODEL, "api": "openrouter", "timeout": 3, "cost": "paid"},
-]
-_VERSIONS: List[str] = ["v1beta", "v1"]
-_HOOK_BUDGET = 10.0
-_CALL_CAP = 10.0
-_PRIMARY_CALL = 6.0
-_FALLBACK_RESERVE = 2.0
-_GROQ_429_BACKOFF = 3.0
-_CONNECT = 2.0
-_MAX_BYTES = 8 * 1024 * 1024
-_COMPRESS_THRESHOLD = 500 * 1024
-_SEM = threading.BoundedSemaphore(5)
-_CLIENT = httpx.Client(timeout=httpx.Timeout(_CALL_CAP, connect=_CONNECT),
-                       limits=httpx.Limits(max_connections=20, max_keepalive_connections=10))
-_HEALTH: Dict[str, Dict[str, Any]] = {}
-_HEALTH_LOCK = threading.Lock()
-_DIAG: Dict[str, Dict[str, int]] = {}
+_MAX_BYTES = 12 * 1024 * 1024
+_MAX_PAGES = 20
+_HOOK_BUDGET = 12.0
+_MIN_REMAINING = 1.5
+_PAGE_TIMEOUT = 10.0
+_CONNECT_TIMEOUT = 3.0
+_MAX_RETRY = 2
+_MAX_WORKERS = 8
+_CLIENT_ERR_TTL = 60.0
+_SEM = threading.BoundedSemaphore(_MAX_WORKERS)
+_EXEC: Optional[ThreadPoolExecutor] = None
+_EXEC_PID: int = -1
+_EXEC_LOCK = threading.Lock()
+_CLIENT: Any = None
+_CLIENT_ERR: str = ""
+_CLIENT_ERR_AT: float = 0.0
+_CLIENT_LOCK = threading.Lock()
+_DIAG: Dict[str, int] = {}
 _DIAG_LOCK = threading.Lock()
-_CALL_COUNTER = 0
-_PIL_WARNED = False
-
-_SYSTEM = ("You are a strict trade-document extractor. Never guess or invent. "
-           "If a field is not visible return value=null confidence=0.0. Copy numbers exactly as written. "
-           "Blurry/unreadable => confidence=0.3 source='unclear'. Do not guess consignee from notify party. "
-           "Container=11-char ISO6346; seal is NEVER the container. Currency=3-letter ISO. "
-           "Return ONLY valid JSON, no markdown.")
-_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$|^[A-Za-z]+ \d{1,2},? \d{4}$")
-_INV_RE = re.compile(r"^[A-Z0-9\-_/]{3,}$")
-_CONTAINER_RE = re.compile(r"^[A-Z]{4}\d{7}$")
-_HS_RE = re.compile(r"^\d{4,10}$")
-_PORT_CODE_RE = re.compile(r"\s*\([A-Z]{5}\)\s*")
-_MODEL_RE = re.compile(r"\b([A-Z]{1,4}-?\d{3,}[A-Z0-9\-]*)\b")
-_NON_LATIN_RE = re.compile(r"[^\x00-\x7F]+")
-_INCOTERM_RE = re.compile(r"\b(EXW|FCA|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b", re.I)
-_FREIGHT_RE = re.compile(r"\bFREIGHT\s+(PREPAID|COLLECT)\b", re.I)
-_HS_IN_TEXT_RE = re.compile(r"\bHS\s*(?:CODE)?\s*[:#]?\s*\d{4,10}\b", re.I)
+_SHIPMENT_DEADLINE: ContextVar[Optional[float]] = ContextVar("ft_shipment_deadline", default=None)
+_THROTTLE_CODES = {"ThrottlingException", "LimitExceededException", "ProvisionedThroughputExceededException"}
+_FATAL_CODES = {"InvalidParameterException", "InvalidParameter", "UnsupportedDocumentException",
+                "BadDocumentException", "AccessDeniedException", "UnrecognizedClientException",
+                "InvalidSignatureException", "ResourceNotFoundException", "ExpiredTokenException"}
+_MISSING_TOKENS = {"", "n/a", "na", "null", "none", "unknown", "-", "--", "nil"}
+_TOTAL_ROW_RE = re.compile(r"^\s*(grand\s+)?totals?\b", re.I)
+# D1: carton/package indices must NEVER be summed; only true additive measures.
+_SUMMABLE = {"gross_weight", "net_weight", "cbm", "quantity", "line_amount"}
+_NEEDS_TOTAL_ROW = {"number_of_packages", "total_amount"}
+_ALPHA_RE = re.compile(r"[A-Za-z]")
+_UNIT_SUFFIX_RE = re.compile(
+    r"(?i)\s*(kgs?|kilograms?|mts?|mt|tonnes?|tons?|lbs?|pounds?|grams?|gr|g)\s*$")
 
 CANONICAL_FIELDS = (
     "invoice_number", "invoice_date", "packing_date", "bl_date", "lc_date", "expiry_date",
@@ -119,167 +115,536 @@ _ALIASES: Dict[str, str] = {
     "gross_wt": "gross_weight", "gw": "gross_weight", "gross_weight_total": "gross_weight",
     "net_weight_kgs": "net_weight", "net_weight_kg": "net_weight", "total_net_weight": "net_weight",
     "net_wt": "net_weight", "nw": "net_weight",
-    "total_packages": "number_of_packages", "package_count": "number_of_packages", "no_of_packages": "number_of_packages",
-    "total_crates": "number_of_packages", "carton_count": "number_of_packages", "total_cartons": "number_of_packages",
+    "total_packages": "number_of_packages", "package_count": "number_of_packages",
+    "no_of_packages": "number_of_packages", "total_crates": "number_of_packages",
+    "carton_count": "number_of_packages", "total_cartons": "number_of_packages",
     "packages": "number_of_packages", "no_of_cartons": "number_of_packages",
-    "volume_cbm": "cbm", "total_cbm": "cbm", "measurement": "cbm", "total_measurement": "cbm", "volume": "cbm",
+    "volume_cbm": "cbm", "total_cbm": "cbm", "measurement": "cbm", "total_measurement": "cbm",
+    "volume": "cbm", "measurement_cbm": "cbm", "cbm_total": "cbm", "volume_cbm_total": "cbm",
     "marks": "marks_and_numbers", "shipping_marks": "marks_and_numbers", "marks_numbers": "marks_and_numbers",
+    "marks_and_no": "marks_and_numbers", "marks_nos": "marks_and_numbers",
     "container_no": "container_number", "cntr_no": "container_number", "container": "container_number",
     "seal_no": "seal_number", "seal": "seal_number",
     "invoice_no": "invoice_number", "inv_no": "invoice_number", "invoice_num": "invoice_number",
     "date_of_invoice": "invoice_date", "shipped_on_board_date": "bl_date", "on_board_date": "bl_date",
-    "vessel": "vessel_name", "vessel_voyage": "vessel_name", "voyage": "voyage_number", "voy_no": "voyage_number",
+    "date_of_issue": "bl_date", "vessel": "vessel_name", "vessel_voyage": "vessel_name",
+    "voyage": "voyage_number", "voy_no": "voyage_number", "voyage_no": "voyage_number",
     "pol": "port_of_loading", "place_of_receipt": "port_of_loading", "pod": "port_of_discharge",
     "place_of_delivery": "port_of_discharge", "final_destination": "port_of_discharge",
     "consignee_name": "consignee", "shipper": "seller_name", "exporter": "seller_name",
-    "applicant_name": "applicant", "importer": "buyer_name", "buyer": "buyer_name",
+    "shipper_exporter": "seller_name", "applicant_name": "applicant", "importer": "buyer_name",
+    "buyer": "buyer_name", "to_applicant_buyer": "buyer_name",
     "total_invoice_value": "total_amount", "grand_total": "total_amount", "total_cif": "total_amount",
-    "invoice_total": "total_amount", "ccy": "currency", "hs": "hs_code", "hts_code": "hs_code",
+    "invoice_total": "total_amount", "total_cif_rotterdam_usd": "total_amount",
+    "total_amount_usd": "total_amount", "amount_usd": "total_amount", "total_value_usd": "total_amount",
+    "ccy": "currency", "hs": "hs_code", "hts_code": "hs_code", "hs_code_no": "hs_code",
     "trade_terms": "incoterms", "terms_of_delivery": "incoterms", "origin": "country_of_origin",
-    "description_of_goods": "goods_description", "commodity": "goods_description", "description": "goods_description",
+    "description_of_goods": "goods_description", "commodity": "goods_description",
+    "description": "goods_description", "description_of_goods_and_packages": "goods_description",
     "qty": "quantity", "total_qty": "quantity", "price_per_unit": "unit_price",
+    "unit_price_usd": "unit_price", "rate_usd": "unit_price",
     "lc_no": "lc_number", "credit_no": "lc_number", "dc_no": "lc_number",
-    "date_of_expiry": "expiry_date", "no_of_originals": "number_of_originals", "originals": "number_of_originals",
-    "freight": "freight_terms", "signature": "signed_by", "authorized_signatory": "signed_by",
+    "reference_lc_no": "lc_number", "date_of_expiry": "expiry_date",
+    "no_of_originals": "number_of_originals", "originals": "number_of_originals",
+    "freight": "freight_terms", "freight_charges": "freight_terms",
+    "signature": "signed_by", "authorized_signatory": "signed_by",
     "packing_list_no": "bl_invoice_ref", "date": "packing_date",
+    "dimensions_cm": "dimensions", "dimension_cm": "dimensions", "size_cm": "dimensions",
+}
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$|^[A-Za-z]+ \d{1,2},? \d{4}$")
+_INV_RE = re.compile(r"^[A-Z0-9\-_/]{3,}$")
+_CONTAINER_RE = re.compile(r"^[A-Z]{4}\d{7}$")
+_HS_RE = re.compile(r"^\d{4,10}$")
+_PORT_CODE_RE = re.compile(r"\s*\([A-Z]{5}\)\s*")
+_MODEL_RE = re.compile(r"\b([A-Z]{1,4}-?\d{3,}[A-Z0-9\-]*)\b")
+_NON_LATIN_RE = re.compile(r"[^\x00-\x7F]+")
+_INCOTERM_RE = re.compile(r"\b(EXW|FCA|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b", re.I)
+_FREIGHT_RE = re.compile(r"\bFREIGHT\s+(PREPAID|COLLECT)\b", re.I)
+_HS_IN_TEXT_RE = re.compile(r"\bHS\s*(?:CODE)?\s*[:#]?\s*\d{4,10}\b", re.I)
+_NUM_RE = re.compile(r"^-?[0-9][0-9,]*\.?[0-9]*$")
+_NUM = r"([0-9][0-9,]*\.?[0-9]{0,2})"
+_DATE = r"(\d{4}-\d{2}-\d{2}|\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}|[A-Za-z]+ \d{1,2},? \d{4})"
+_LINE_PATTERNS: Dict[str, str] = {
+    "invoice_number": r"INVOICE\s*(?:NO|NUMBER|NUM|#)[.:\s#]*([A-Z0-9][A-Z0-9\-_/]{2,})",
+    "invoice_date": r"INVOICE\s+DATE[.:\s]*" + _DATE,
+    "packing_date": r"PACKING\s+(?:LIST\s+)?DATE[.:\s]*" + _DATE,
+    "bl_date": r"(?:SHIPPED\s+ON\s+BOARD|ON\s+BOARD|B/L)\s+DATE[.:\s]*" + _DATE,
+    "total_amount": r"(?:TOTAL\s+(?:AMOUNT|VALUE|CIF|INVOICE\s+VALUE)|GRAND\s+TOTAL)[^\d\n]{0,20}" + _NUM,
+    "gross_weight": r"GROSS\s+WEIGHT[^\d\n]{0,15}" + _NUM,
+    "net_weight": r"NET\s+WEIGHT[^\d\n]{0,15}" + _NUM,
+    "cbm": r"(?:CBM|MEASUREMENT|VOLUME)[^\d\n]{0,15}" + _NUM,
+    "number_of_packages": r"(?:TOTAL|NUMBER|NO)\s+OF\s+(?:PACKAGES|CARTONS|CRATES|CTNS)[.:\s]*(\d+)",
+    "container_number": r"(?:CONTAINER|CNTR)\s*(?:NO|NUMBER|#)?[.:\s#]*([A-Z]{4}\d{7})",
+    "seal_number": r"SEAL\s*(?:NO|NUMBER|#)?[.:\s#]*([A-Z0-9\-]{3,20})",
+    "hs_code": r"HS\s*(?:CODE)?[.:\s#]*(\d{4,10})",
+    "currency": r"\b(USD|EUR|GBP|AED|SAR|CNY|JPY|PKR|INR|CAD|AUD|CHF)\b",
+    "incoterms": r"\b(EXW|FCA|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b",
+    "vessel_name": r"(?:VESSEL|M/V|MV)[.:\s]*([A-Z][A-Za-z0-9 '\-]{3,40})",
+    "voyage_number": r"(?:VOYAGE|VOY)[.:\s#]*([A-Z0-9\-]{2,15})",
+    "port_of_loading": r"(?:PORT\s+OF\s+LOADING|POL)[.:\s]*([A-Za-z ,'\-]{3,40})",
+    "port_of_discharge": r"(?:PORT\s+OF\s+DISCHARGE|POD)[.:\s]*([A-Za-z ,'\-]{3,40})",
+    "lc_number": r"(?:L/C|LC|CREDIT)\s*(?:NO|NUMBER|#)[.:\s#]*([A-Z0-9\-_/]{3,})",
+    "country_of_origin": r"(?:COUNTRY\s+OF\s+ORIGIN|MADE\s+IN)[.:\s]*([A-Za-z ]{3,30})",
+    "freight_terms": r"FREIGHT\s+(PREPAID|COLLECT)",
+    "number_of_originals": r"NUMBER\s+OF\s+ORIGINALS[.:\s]*([A-Z0-9()]{1,12})",
+}
+_DOC_KEYS: Dict[str, Tuple[str, ...]] = {
+    "BILL_OF_LADING": ("BILL OF LADING", "SHIPPED ON BOARD", "OCEAN TRANSPORT", "NON-NEGOTIABLE"),
+    "AIR_WAYBILL": ("AIR WAYBILL", "AWB", "IATA", "AIR CARGO"),
+    "LETTER_OF_CREDIT": ("LETTER OF CREDIT", "MT 700", "IRREVOCABLE", "DOCUMENTARY CREDIT"),
+    "PACKING_LIST": ("PACKING LIST", "CARTON", "CRATE", "CTN"),
+    "INVOICE": ("COMMERCIAL INVOICE", "INVOICE NO", "TAX INVOICE", "TOTAL AMOUNT"),
 }
 
 
+def _emit(level: int, source: str, conf: float, reason: str, msg: str) -> None:
+    """Mandatory audit log: source, confidence, decision_reason."""
+    logger.log(level, "[textract] source=%s confidence=%.2f decision_reason=%s | %s",
+               source, conf, reason, msg)
+
+
+def _diag(kind: str) -> None:
+    with _DIAG_LOCK:
+        _DIAG[kind] = _DIAG.get(kind, 0) + 1
+
+
+def get_diagnostics() -> Dict[str, int]:
+    """Counters for monitoring endpoints."""
+    with _DIAG_LOCK:
+        return dict(_DIAG)
+
+
+def set_shipment_deadline(deadline: Optional[float]) -> None:
+    """Parser/commander publishes the monotonic shipment deadline (20s).
+
+    Adapter caps itself to min(12s, deadline-1.5s). Public signatures unchanged.
+    """
+    _SHIPMENT_DEADLINE.set(deadline)
+
+
+def _effective_deadline(t0: float) -> float:
+    """min(per-slot hook budget, remaining shipment budget - safety margin)."""
+    hard = t0 + _HOOK_BUDGET
+    sd = _SHIPMENT_DEADLINE.get()
+    if sd:
+        return min(hard, sd - _MIN_REMAINING)
+    return hard
+
+
+def _get_exec() -> ThreadPoolExecutor:
+    """Lazy, fork-safe, bounded per-process executor (no module-level pool)."""
+    global _EXEC, _EXEC_PID
+    pid = os.getpid()
+    if _EXEC is not None and _EXEC_PID == pid:
+        return _EXEC
+    with _EXEC_LOCK:
+        if _EXEC is None or _EXEC_PID != pid:
+            _EXEC = ThreadPoolExecutor(max_workers=_MAX_WORKERS,
+                                       thread_name_prefix=f"ft-tex-{pid}")
+            _EXEC_PID = pid
+            _emit(logging.INFO, "executor", 1.0, "per-process pool ready",
+                  f"pid={pid} workers={_MAX_WORKERS}")
+    return _EXEC
+
+
+def _features() -> List[str]:
+    """Env-configurable FeatureTypes (FORMS billed separately from TABLES)."""
+    raw = (os.getenv("TEXTRACT_FEATURES", "TABLES,FORMS") or "TABLES,FORMS").upper()
+    feats = [f.strip() for f in raw.split(",") if f.strip() in {"TABLES", "FORMS"}]
+    return feats or ["TABLES"]
+
+
 def canonical_field(f: str) -> str:
-    """Map any Vision key variant to the pipeline's canonical field name."""
-    k = re.sub(r"[\s\-]+", "_", str(f or "").strip().lower())
+    """Map any Textract key/header variant to the canonical field name."""
+    k = re.sub(r"[\s\-/]+", "_", str(f or "").strip().lower())
+    k = re.sub(r"[^a-z0-9_]", "", k).strip("_")
+    k = re.sub(r"_+", "_", k)
     if k in _CANON_SET:
         return k
     return _ALIASES.get(k, k)
 
 
-def _emit(level: int, source: str, conf: float, reason: str, msg: str) -> None:
-    logger.log(level, "[vision] source=%s confidence=%.2f decision_reason=%s | %s",
-               source, conf, reason, msg)
+def _is_missing(v: Any) -> bool:
+    """Never fabricate: empty/N/A/null/none/unknown/dash are missing."""
+    return str(v or "").strip().lower() in _MISSING_TOKENS
 
 
-def _gemini_key() -> str:
-    return os.getenv("GEMINI_API_KEY", "") or os.getenv("GOOGLE_API_KEY", "")
+def _client() -> Any:
+    """Lazy thread-safe singleton; SDK retries off; error TTL allows re-init."""
+    global _CLIENT, _CLIENT_ERR, _CLIENT_ERR_AT
+    if _CLIENT is not None:
+        return _CLIENT
+    if _CLIENT_ERR and (time.monotonic() - _CLIENT_ERR_AT) < _CLIENT_ERR_TTL:
+        return None
+    with _CLIENT_LOCK:  # lock held ONLY for construction, never during network I/O
+        if _CLIENT is None and (not _CLIENT_ERR or (time.monotonic() - _CLIENT_ERR_AT) >= _CLIENT_ERR_TTL):
+            try:
+                import boto3
+                from botocore.config import Config
+                region = os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION") or "us-east-1"
+                _CLIENT = boto3.client(
+                    "textract", region_name=region,
+                    config=Config(retries={"total_max_attempts": 1, "mode": "standard"},
+                                  connect_timeout=_CONNECT_TIMEOUT, read_timeout=_PAGE_TIMEOUT))
+                _CLIENT_ERR, _CLIENT_ERR_AT = "", 0.0
+                _emit(logging.INFO, "aws_textract", 1.0, "client initialised",
+                      f"region={region} features={_features()}")
+            except Exception as e:
+                _CLIENT_ERR, _CLIENT_ERR_AT = str(e), time.monotonic()
+                _diag("no_creds")
+                _emit(logging.ERROR, "aws_textract", 0.0, f"client init failed: {e}",
+                      f"queue; retry init after {_CLIENT_ERR_TTL:.0f}s")
+    return _CLIENT
 
 
-def _groq_key() -> str:
-    return os.getenv("GROQ_API_KEY", "")
-
-
-def _openrouter_key() -> str:
-    return os.getenv("OPENROUTER_API_KEY", "")
-
-
-def _cooldown_for(api: str, status: int, timed_out: bool, fails: int) -> float:
-    """Per-failure-class cooldown (not one-size-fits-all)."""
-    if status in (401, 403):
-        return 120.0
-    if status in (400, 404):
-        return 30.0
-    if status == 429:
-        return 30.0 if api in ("groq", "openrouter") else 15.0
-    if status == 503:
-        return 5.0 if api in ("groq", "openrouter") else min(60.0, 8.0 * fails)
-    if timed_out or status >= 500:
-        return min(60.0, 8.0 * fails)
-    return 10.0
-
-
-def _provider_ok(name: str) -> bool:
-    with _HEALTH_LOCK:
-        h = _HEALTH.get(name)
-        return not h or time.monotonic() >= h.get("until", 0.0)
-
-
-def _record(name: str, api: str, ok: bool, status: int = 0, timed_out: bool = False) -> None:
-    with _HEALTH_LOCK:
-        h = _HEALTH.setdefault(name, {"fails": 0, "until": 0.0, "api": api})
-        if ok:
-            h["fails"] = 0
-            h["until"] = 0.0
-            return
-        h["fails"] += 1
-        cd = _cooldown_for(api, status, timed_out, h["fails"])
-        h["until"] = time.monotonic() + cd
-        fails = h["fails"]
-    _emit(logging.WARNING, name, 0.0,
-          f"cooldown {cd:.0f}s (fails={fails}, status={status}, timeout={timed_out})", "provider health")
-
-
-def _diag(name: str, kind: str) -> None:
-    global _CALL_COUNTER
-    with _DIAG_LOCK:
-        d = _DIAG.setdefault(name, {"calls": 0, "ok": 0, "parse_fail": 0,
-                                    "rate_limit": 0, "timeout": 0, "other_fail": 0})
-        if kind == "call":
-            d["calls"] += 1
-            _CALL_COUNTER += 1
-            n = _CALL_COUNTER
-        else:
-            d[kind] = d.get(kind, 0) + 1
-            n = _CALL_COUNTER
-    if kind == "call" and n % 100 == 0:
-        _emit(logging.INFO, "diagnostics", 1.0, "summary", json.dumps(get_diagnostics()))
-
-
-def get_diagnostics() -> Dict[str, Dict[str, int]]:
-    """Per-provider counters for monitoring endpoints."""
-    with _DIAG_LOCK:
-        return {k: dict(v) for k, v in _DIAG.items()}
-
-
-def _primary_window(left: float) -> float:
-    """Reserve _FALLBACK_RESERVE for fallbacks; skip primary when window too small."""
-    if left <= _FALLBACK_RESERVE + 1.0:
-        return 0.0
-    return max(0.0, min(_CALL_CAP, _MODELS[0]["timeout"], _PRIMARY_CALL, left - _FALLBACK_RESERVE))
-
-
-def _mime_of(path: str, b: bytes, mime: Optional[str]) -> str:
-    if mime:
-        return mime
-    if b[:4] == b"%PDF":
-        return "application/pdf"
-    if b[:3] == b"\xff\xd8\xff":
-        return "image/jpeg"
-    if b[:8] == b"\x89PNG\r\n\x1a\n":
-        return "image/png"
-    return "image/" + (path.rsplit(".", 1)[-1].lower() if "." in path else "png")
-
-
-def _compress_image(file_bytes: bytes, mime: str) -> Tuple[bytes, str]:
-    """F6: downscale large images BEFORE base64/guard; PDFs untouched; PIL optional."""
-    global _PIL_WARNED
-    if not mime.startswith("image/") or len(file_bytes) <= _COMPRESS_THRESHOLD:
-        return file_bytes, mime
+def _preprocess(img_bytes: bytes) -> bytes:
+    """Optional OpenCV deskew/denoise/downscale; graceful skip when unavailable."""
     try:
-        import io
-        from PIL import Image
-    except ImportError:
-        if not _PIL_WARNED:
-            _PIL_WARNED = True
-            _emit(logging.INFO, "compress", 1.0, "PIL absent; skipping compression", "optional dependency")
-        return file_bytes, mime
+        import cv2
+        import numpy as np
+    except Exception:
+        return img_bytes
     try:
-        import io
-        from PIL import Image
-        img = Image.open(io.BytesIO(file_bytes))
-        img.thumbnail((1600, 1600))
-        if img.mode not in ("RGB", "L"):
-            img = img.convert("RGB")
-        buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=85)
-        return buf.getvalue(), "image/jpeg"
+        arr = np.frombuffer(img_bytes, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is None:
+            return img_bytes
+        h, w = img.shape[:2]
+        scale = 2000.0 / max(h, w)
+        if scale < 1.0:
+            img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        gray = cv2.medianBlur(gray, 3)
+        thr = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1]
+        coords = cv2.findNonZero(thr)
+        if coords is not None:
+            angle = cv2.minAreaRect(coords)[-1]
+            angle = -(90 + angle) if angle < -45 else -angle
+            if 0.3 < abs(angle) < 15.0:
+                hh, ww = img.shape[:2]
+                m = cv2.getRotationMatrix2D((ww // 2, hh // 2), angle, 1.0)
+                img = cv2.warpAffine(img, m, (ww, hh), flags=cv2.INTER_CUBIC,
+                                     borderMode=cv2.BORDER_REPLICATE)
+        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        return buf.tobytes() if ok else img_bytes
     except Exception as e:
-        _emit(logging.WARNING, "compress", 0.0, f"compression failed: {e}", "keeping original")
-        return file_bytes, mime
+        _emit(logging.WARNING, "opencv", 0.0, f"preprocess skipped: {e}", "using original bytes")
+        return img_bytes
+
+
+def _pdf_pages(file_bytes: bytes, deadline: float) -> List[bytes]:
+    """Render pages via fitz with dpi->Matrix fallback; capped; always closes."""
+    pages: List[bytes] = []
+    doc = None
+    try:
+        import fitz
+        doc = fitz.open(stream=file_bytes, filetype="pdf")
+        for i in range(min(len(doc), _MAX_PAGES)):
+            if time.monotonic() >= deadline - _MIN_REMAINING:
+                _emit(logging.WARNING, "aws_textract", 0.0, "page budget exhausted", f"page={i}")
+                break
+            page = doc[i]
+            try:
+                pix = page.get_pixmap(dpi=170)
+            except TypeError:
+                pix = page.get_pixmap(matrix=fitz.Matrix(2.0, 2.0))
+            pages.append(pix.tobytes("jpeg"))
+            pix = None
+    except Exception as e:
+        _emit(logging.WARNING, "aws_textract", 0.0, f"pdf render failed: {e}", "no pages")
+    finally:
+        try:
+            if doc is not None:
+                doc.close()
+        except Exception:
+            pass
+    return pages
+
+
+def _textract_page(img_bytes: bytes, deadline: float) -> Optional[List[Dict[str, Any]]]:
+    """One sync Textract call under the global semaphore; bounded owned retries."""
+    client = _client()
+    if client is None:
+        _diag("no_creds")
+        _emit(logging.ERROR, "aws_textract", 0.0, "no AWS client/creds; immediate queue", "no retry")
+        return None
+    remaining = deadline - time.monotonic()
+    if remaining < _MIN_REMAINING:
+        _emit(logging.WARNING, "aws_textract", 0.0, "budget exhausted before call", "skip page")
+        return None
+    if not _SEM.acquire(timeout=min(2.0, max(0.1, remaining))):
+        _emit(logging.WARNING, "aws_textract", 0.0, "concurrency gate busy", "skip page")
+        return None
+    try:
+        for attempt in range(_MAX_RETRY + 1):
+            if deadline - time.monotonic() < _MIN_REMAINING:
+                return None
+            _diag("calls")
+            try:
+                resp = client.analyze_document(Document={"Bytes": img_bytes},
+                                               FeatureTypes=_features())
+                _diag("ok")
+                return resp.get("Blocks", []) or []
+            except Exception as e:
+                meta = getattr(e, "response", None)
+                code, http_code = "", 0
+                if isinstance(meta, dict):
+                    code = str(meta.get("Error", {}).get("Code", ""))
+                    http_code = int(meta.get("ResponseMetadata", {}).get("HTTPStatusCode", 0) or 0)
+                if code in _THROTTLE_CODES and attempt < _MAX_RETRY:
+                    backoff = min(1.5, 0.4 * (2 ** attempt))
+                    _diag("throttled")
+                    if deadline - time.monotonic() - backoff < _MIN_REMAINING:
+                        return None
+                    _emit(logging.WARNING, "aws_textract", 0.0,
+                          f"throttled ({code}); retry {attempt + 1}", f"backoff={backoff:.1f}s")
+                    time.sleep(backoff)
+                    continue
+                if code in _FATAL_CODES or http_code in (400, 403, 404):
+                    _diag("fatal")
+                    _emit(logging.ERROR, "aws_textract", 0.0,
+                          f"fatal {code or http_code}; no retry", "queue")
+                    return None
+                _diag("other_fail")
+                _emit(logging.ERROR, "aws_textract", 0.0, f"call failed: {e}", "queue")
+                return None
+        return None
+    finally:
+        _SEM.release()
+
+
+def _merge_page_blocks(page_results: List[Tuple[int, List[Dict[str, Any]]]]) -> List[Dict[str, Any]]:
+    """Stamp the REAL page index before merging (each call returns Page=1)."""
+    merged: List[Dict[str, Any]] = []
+    for idx, blocks in page_results:
+        for b in blocks or []:
+            if isinstance(b, dict):
+                b["Page"] = idx
+                merged.append(b)
+    return merged
+
+
+def _block_text(block: Dict[str, Any], by_id: Dict[str, Dict[str, Any]]) -> str:
+    """Join WORD / SELECTION_ELEMENT children of a block into readable text."""
+    parts: List[str] = []
+    for rel in block.get("Relationships", []) or []:
+        if rel.get("Type") != "CHILD":
+            continue
+        for cid in rel.get("Ids", []) or []:
+            child = by_id.get(cid)
+            if not child:
+                continue
+            if child.get("BlockType") == "WORD":
+                parts.append(str(child.get("Text", "")))
+            elif child.get("BlockType") == "SELECTION_ELEMENT" and child.get("SelectionStatus") == "SELECTED":
+                parts.append("[X]")
+    return " ".join(p for p in parts if p).strip()
+
+
+def _index_tables(blocks: List[Dict[str, Any]], by_id: Dict[str, Dict[str, Any]]
+                  ) -> List[Dict[str, Any]]:
+    """ONE-PASS cell->table map; returns tables with (row,col)->(text,conf)."""
+    owner: Dict[str, str] = {}
+    for b in blocks:
+        if b.get("BlockType") != "TABLE":
+            continue
+        tid = str(b.get("Id", ""))
+        for rel in b.get("Relationships", []) or []:
+            if rel.get("Type") == "CHILD":
+                for cid in rel.get("Ids", []) or []:
+                    owner[cid] = tid
+    tables: Dict[str, Dict[str, Any]] = {}
+    for b in blocks:
+        if b.get("BlockType") != "CELL":
+            continue
+        tid = owner.get(str(b.get("Id", "")), f"p{b.get('Page', 1)}")
+        t = tables.setdefault(tid, {"page": int(b.get("Page", 1) or 1), "cells": {}})
+        r, c = int(b.get("RowIndex", 0) or 0), int(b.get("ColumnIndex", 0) or 0)
+        conf = float(b.get("Confidence", 0.0) or 0.0) / 100.0
+        t["cells"][(r, c)] = (_block_text(b, by_id), conf)
+    return sorted(tables.values(), key=lambda t: t["page"])
+
+
+def _blocks_to_text(blocks: List[Dict[str, Any]]) -> Tuple[str, List[Tuple[str, str, float]], float]:
+    """Normalized text (LINEs \\n + TABLE rows ' | ' + KEY/VALUE) + kv + confidence."""
+    by_id = {b.get("Id"): b for b in blocks if b.get("Id")}
+    lines: List[Tuple[float, float, str, float]] = []
+    confs: List[float] = []
+    kv: List[Tuple[str, str, float]] = []
+    for b in blocks:
+        bt = b.get("BlockType")
+        conf = float(b.get("Confidence", 0.0) or 0.0) / 100.0
+        geo = (b.get("Geometry", {}) or {}).get("BoundingBox", {}) or {}
+        top = float(geo.get("Top", 0.0))
+        page = float(b.get("Page", 1) or 1)
+        if bt == "LINE" and b.get("Text"):
+            lines.append((page, top, str(b["Text"]).strip(), conf))
+            confs.append(conf)
+        elif bt == "CELL" and conf:
+            confs.append(conf)
+        elif bt == "KEY_VALUE_SET" and "KEY" in (b.get("EntityTypes") or []):
+            key_txt = _block_text(b, by_id)
+            val_txt, val_conf = "", conf
+            for rel in b.get("Relationships", []) or []:
+                if rel.get("Type") != "VALUE":
+                    continue
+                for vid in rel.get("Ids", []) or []:
+                    vb = by_id.get(vid)
+                    if vb:
+                        val_txt = _block_text(vb, by_id)
+                        val_conf = min(conf, float(vb.get("Confidence", 0.0) or 0.0) / 100.0)
+            if key_txt and val_txt:
+                kv.append((key_txt, val_txt, val_conf))
+                confs.append(val_conf)
+    lines.sort(key=lambda x: (x[0], x[1]))
+    out: List[str] = [t for _, _, t, _ in lines if t]
+    for t in _index_tables(blocks, by_id):
+        cells = t["cells"]
+        if not cells:
+            continue
+        max_row = max(r for r, _ in cells)
+        max_col = max(c for _, c in cells)
+        for r in range(1, max_row + 1):
+            row = [cells.get((r, c), ("", 0.0))[0] for c in range(1, max_col + 1)]
+            if any(x.strip() for x in row):
+                out.append(" | ".join(x.strip() for x in row))
+    for k, v, _ in kv:
+        out.append(f"{k}: {v}")
+    text = "\n".join(out).strip()
+    if confs:
+        avg = sum(confs) / len(confs)
+        text_conf = round(min(0.96, 0.5 * avg + 0.5 * min(confs)), 3)
+    else:
+        text_conf = 0.0
+    return text, kv, text_conf
+
+
+def _numeric(s: str) -> Optional[float]:
+    """Parse a table cell as a number; None when not numeric."""
+    t = str(s or "").strip().replace(",", "")
+    t = re.sub(r"(?i)\s*(kgs?|mt|tons?|cbm|units?|pcs|usd|eur)$", "", t).strip()
+    if not t or not _NUM_RE.match(t):
+        return None
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
+def _find_total_row(cells: Dict[Tuple[int, int], Tuple[str, float]],
+                    data_rows: List[int], cols: List[int]) -> Optional[int]:
+    """Locate the TOTAL/GRAND TOTAL row inside the data rows."""
+    for r in data_rows:
+        first = next((cells[(r, c)][0] for c in cols if (r, c) in cells and cells[(r, c)][0]), "")
+        if _TOTAL_ROW_RE.match(first):
+            return r
+    return None
+
+
+def _fields_from_tables(blocks: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """D1: header->column mapping with single-canonical-header fallback.
+
+    Pass A: first row with >=2 canonical headers (strong header).
+    Pass B: first textual row with >=1 canonical header whose mapped column has
+            numeric data below OR a TOTAL row below (real PL/BL tables).
+    TOTAL row wins; otherwise additive measures are summed; count/total fields
+    are never guessed from the first data row (no fabricated package counts).
+    """
+    by_id = {b.get("Id"): b for b in blocks if b.get("Id")}
+    raw: Dict[str, Dict[str, Any]] = {}
+
+    def put(f: str, val: str, conf: float, snippet: str) -> None:
+        if f not in _CANON_SET or _is_missing(val):
+            return
+        conf = max(0.0, min(0.96, conf))
+        if f not in raw or conf > raw[f]["confidence"]:
+            raw[f] = {"value": val, "confidence": conf, "source_snippet": snippet[:120]}
+
+    for t in _index_tables(blocks, by_id):
+        cells: Dict[Tuple[int, int], Tuple[str, float]] = t["cells"]
+        if not cells:
+            continue
+        rows = sorted({r for r, _ in cells})
+        cols = sorted({c for _, c in cells})
+        row_maps: Dict[int, Dict[int, str]] = {}
+        row_texts: Dict[int, List[str]] = {}
+        for r in rows:
+            mapping: Dict[int, str] = {}
+            texts: List[str] = []
+            for c in cols:
+                txt, _ = cells.get((r, c), ("", 0.0))
+                if txt.strip():
+                    texts.append(txt)
+                f = canonical_field(txt)
+                if txt.strip() and f in _CANON_SET:
+                    mapping[c] = f
+            row_maps[r], row_texts[r] = mapping, texts
+        header_row: Optional[int] = None
+        col_field: Dict[int, str] = {}
+        for r in rows:  # Pass A
+            if len(row_maps[r]) >= 2:
+                header_row, col_field = r, row_maps[r]
+                break
+        if header_row is None:  # Pass B (single canonical header)
+            for r in rows:
+                mapping = row_maps[r]
+                texts = row_texts[r]
+                if not mapping or not texts:
+                    continue
+                if not any(_ALPHA_RE.search(x) for x in texts):
+                    continue
+                if all(_numeric(x) is not None for x in texts):
+                    continue
+                below = [x for x in rows if x > r]
+                if not below:
+                    continue
+                has_total = _find_total_row(cells, below, cols) is not None
+                numeric_below = any(
+                    _numeric(cells[(x, c)][0]) is not None
+                    for c in mapping for x in below if (x, c) in cells
+                )
+                if has_total or numeric_below:
+                    header_row, col_field = r, mapping
+                    break
+        if header_row is not None:
+            data_rows = [r for r in rows if r > header_row]
+            total_row = _find_total_row(cells, data_rows, cols)
+            for c, f in col_field.items():
+                if total_row is not None and (total_row, c) in cells:
+                    txt, conf = cells[(total_row, c)]
+                    if not _is_missing(txt):
+                        put(f, txt, conf, f"TOTAL row {f}: {txt}")
+                        continue
+                vals = [(cells[(r, c)][0], cells[(r, c)][1]) for r in data_rows
+                        if r != total_row and (r, c) in cells and not _is_missing(cells[(r, c)][0])]
+                if not vals:
+                    continue
+                nums = [(_numeric(v), cf) for v, cf in vals]
+                if f in _SUMMABLE and len(nums) > 1 and all(n is not None for n, _ in nums):
+                    total = sum(float(n) for n, _ in nums)
+                    conf = min(cf for _, cf in nums)
+                    put(f, f"{total:.2f}", conf, f"sum of {len(nums)} rows -> {f}")
+                elif f in _NEEDS_TOTAL_ROW and len(vals) > 1:
+                    continue  # never guess a count/total from one line item
+                else:
+                    txt, conf = vals[0]
+                    put(f, txt, conf, f"column {f}: {txt}")
+        for r in rows:
+            present = [(c, cells[(r, c)]) for c in cols if (r, c) in cells and cells[(r, c)][0].strip()]
+            if len(present) == 2:
+                (c1, (t1, cf1)), (c2, (t2, cf2)) = present
+                f = canonical_field(t1)
+                if f in _CANON_SET and canonical_field(t2) not in _CANON_SET and not _is_missing(t2):
+                    put(f, t2, min(cf1, cf2), f"{t1}: {t2}")
+    return raw
 
 
 def _iso6346_ok(cn: str) -> bool:
+    """ISO 6346 shape + check digit for container numbers."""
     cn = re.sub(r"[^A-Z0-9]", "", (cn or "").upper())
     if not _CONTAINER_RE.match(cn):
         return False
-    vals = []
+    vals: List[int] = []
     for ch in cn[:10]:
         if ch.isdigit():
             vals.append(int(ch))
@@ -292,70 +657,79 @@ def _iso6346_ok(cn: str) -> bool:
 
 
 def _to_kg(value: Any, unit: str) -> Optional[float]:
+    """D2: strip an embedded unit suffix and honour it (KGS/MT/LBS/G)."""
+    s = str(value or "").strip().replace(",", "")
+    embedded = ""
+    m = _UNIT_SUFFIX_RE.search(s)
+    if m:
+        embedded = m.group(1).upper()
+        s = s[:m.start()].strip()
     try:
-        n = float(str(value).replace(",", ""))
+        n = float(s)
     except (TypeError, ValueError):
         return None
-    u = (unit or "KG").upper()
-    if u in {"MT", "TON", "TONS", "T"}:
+    u = (embedded or unit or "KG").upper()
+    if u in {"MT", "MTS", "TON", "TONS", "TONNE", "TONNES", "T"}:
         return n * 1000.0
-    if u in {"LB", "LBS"}:
+    if u in {"LB", "LBS", "POUND", "POUNDS"}:
         return n * 0.4536
+    if u in {"G", "GR", "GRAM", "GRAMS"}:
+        return n * 0.001
     return n
 
 
-def _clean_port(v: str) -> str:
-    return _PORT_CODE_RE.sub("", v).strip(" ,")
+def _classify(text: str, expected: str) -> str:
+    """Deterministic doc-type: reuse UNCHANGED doc_type_detector, else keywords."""
+    try:
+        try:
+            from .doc_type_detector import detect as _detect
+        except ImportError:
+            from doc_type_detector import detect as _detect
+        res = _detect(text, expected)
+        return str((res or {}).get("detected_type") or "UNKNOWN").upper()
+    except Exception:
+        up = re.sub(r"\s+", " ", (text or "").upper())
+        best, best_hits = "UNKNOWN", 0
+        for dtype, keys in _DOC_KEYS.items():
+            hits = sum(1 for k in keys if k in up)
+            if hits > best_hits:
+                best, best_hits = dtype, hits
+        return best if best_hits >= 1 else "UNKNOWN"
 
 
-def _clean_goods(v: str) -> Tuple[str, Optional[str]]:
-    model = _MODEL_RE.search(v)
-    cleaned = _HS_IN_TEXT_RE.sub("", v)
-    cleaned = _FREIGHT_RE.sub("", cleaned)
-    cleaned = _INCOTERM_RE.sub("", cleaned)
-    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,;-")
-    return cleaned, (model.group(1) if model else None)
-
-
-def _clean_marks(v: str) -> str:
-    return _NON_LATIN_RE.sub("", v.replace("/", " ").replace("|", " ")).strip()
-
-
-def _sanitize_vlm_json(raw: Dict[str, Any], expected: str
-                       ) -> Tuple[Dict[str, Dict[str, Any]], List[str], str, bool]:
-    """Canonicalize keys + validate/guard EVERY AI value."""
+def _sanitize_fields(raw: Dict[str, Dict[str, Any]], text_conf: float
+                     ) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+    """Canonicalize + validate every field; never fabricate; cap OCR confidence."""
     fields: Dict[str, Dict[str, Any]] = {}
     review: List[str] = []
-    body = raw.get("fields") if isinstance(raw.get("fields"), dict) else raw
-    detected = str(raw.get("document_type") or "UNKNOWN").upper()
-    for raw_f, item in (body or {}).items():
-        f = canonical_field(raw_f)
-        if not isinstance(item, dict) or f in {"document_type", "_slot_mismatch", "_review_fields"}:
+    for raw_key, item in (raw or {}).items():
+        if not isinstance(item, dict):
+            continue
+        f = canonical_field(raw_key)
+        if f not in _CANON_SET:
             continue
         value = item.get("value")
-        if value is None:
+        if _is_missing(value):
             continue
-        conf = float(item.get("confidence", 0.85) or 0.85)
+        conf = max(0.0, min(0.96, float(item.get("confidence", 0.0) or 0.0)))
         snippet = str(item.get("source_snippet", ""))[:120]
         warn: Optional[str] = None
         sv = str(value).strip()
         if f == "invoice_number" and not _INV_RE.match(sv.upper()):
-            conf, warn = 0.5, "invoice_number format"
-        if f in {"total_amount", "lc_amount"}:
-            try:
-                n = float(sv.replace(",", ""))
-                if not (0 < n < 100_000_000):
-                    conf, warn = 0.3, "amount out of range"
-            except ValueError:
-                conf, warn = 0.3, "amount not numeric"
-        if f in {"invoice_date", "bl_date", "packing_date", "lc_date", "expiry_date"} and not _DATE_RE.match(sv):
-            conf, warn = 0.4, "date format"
+            conf, warn = min(conf, 0.5), "invoice_number format"
+        if f in {"total_amount", "lc_amount", "insurance_amount", "freight_amount", "unit_price", "line_amount"}:
+            n = _numeric(sv)
+            if n is None or not (0 < n < 100_000_000):
+                conf, warn = 0.3, "amount invalid/out of range"
+        if f in {"invoice_date", "bl_date", "packing_date", "lc_date", "expiry_date", "presentation_date"} \
+                and not _DATE_RE.match(sv):
+            conf, warn = min(conf, 0.4), "date format"
         if f == "currency" and not re.fullmatch(r"[A-Z]{3}", sv.upper()):
-            conf, warn = 0.5, "currency not ISO3"
+            conf, warn = min(conf, 0.5), "currency not ISO3"
         if f == "container_number" and not _iso6346_ok(sv):
-            conf, warn = 0.5, "container ISO6346"
+            conf, warn = min(conf, 0.5), "container ISO6346"
         if f == "hs_code" and not _HS_RE.match(re.sub(r"\D", "", sv)):
-            conf, warn = 0.5, "hs format"
+            conf, warn = min(conf, 0.5), "hs format"
         if f in {"gross_weight", "net_weight"}:
             kg = _to_kg(sv, str(item.get("unit", "KG")))
             if kg is None:
@@ -363,320 +737,158 @@ def _sanitize_vlm_json(raw: Dict[str, Any], expected: str
             else:
                 sv = f"{kg:.2f}"
         if f in {"port_of_loading", "port_of_discharge"}:
-            sv = _clean_port(sv)
+            sv = _PORT_CODE_RE.sub("", sv).strip(" ,")
         if f == "goods_description":
-            sv, model = _clean_goods(sv)
+            model = _MODEL_RE.search(sv)
+            sv = _HS_IN_TEXT_RE.sub("", sv)
+            sv = _FREIGHT_RE.sub("", sv)
+            sv = _INCOTERM_RE.sub("", sv)
+            sv = re.sub(r"\s{2,}", " ", sv).strip(" ,;-")
             if model and "model_code" not in fields:
-                fields["model_code"] = {"value": model, "confidence": 0.85, "source_snippet": snippet}
+                fields["model_code"] = {"value": model.group(1), "confidence": conf,
+                                        "source": "aws_textract", "source_snippet": snippet}
         if f == "marks_and_numbers":
-            sv = _clean_marks(sv)
+            sv = _NON_LATIN_RE.sub("", sv.replace("/", " ").replace("|", " ")).strip()
         if conf < 0.30:
             continue
         if f == "consignee":
-            notify = str((body.get("notify_party") or {}).get("value", "")).strip()
+            notify = str((raw.get("notify_party") or {}).get("value", "")).strip()
             if notify and sv.upper() == notify.upper():
                 continue
-            if sv.upper().startswith("TO THE ORDER OF"):
-                fields["consignee_to_order"] = {"value": sv, "confidence": conf, "source_snippet": snippet}
-                bank = sv[len("TO THE ORDER OF"):].strip()
+            if sv.upper().startswith(("TO THE ORDER OF", "TO ORDER OF")):
+                fields["consignee_to_order"] = {"value": sv, "confidence": conf,
+                                                "source": "aws_textract", "source_snippet": snippet}
+                bank = re.sub(r"(?i)^to\s+(the\s+)?order\s+of\s*", "", sv).strip()
                 if bank and "issuing_bank" not in fields:
-                    fields["issuing_bank"] = {"value": bank, "confidence": conf, "source_snippet": snippet}
+                    fields["issuing_bank"] = {"value": bank, "confidence": conf,
+                                              "source": "aws_textract", "source_snippet": snippet}
                 continue
-        fields[f] = {"value": sv, "confidence": round(conf, 2), "source_snippet": snippet,
-                     **({"validation_warning": warn} if warn else {})}
+        fields[f] = {"value": sv, "confidence": round(conf, 2), "source": "aws_textract",
+                     "source_snippet": snippet, **({"validation_warning": warn} if warn else {})}
         if conf < 0.80 or warn:
             review.append(f)
     gw = fields.get("gross_weight", {}).get("value")
     nw = fields.get("net_weight", {}).get("value")
-    if gw and nw and float(nw) > float(gw):
-        review.append("net_weight")
-        fields["net_weight"]["validation_warning"] = "net > gross"
-        fields["net_weight"]["confidence"] = 0.5
-    mismatch = detected not in {"UNKNOWN", expected}
-    return fields, sorted(set(review)), detected, mismatch
-
-
-def _prompt(expected: str, missing: Optional[List[str]]) -> str:
-    want = ", ".join(missing) if missing else ", ".join(CANONICAL_FIELDS)
-    return (_SYSTEM + " USE ONLY THESE EXACT FIELD KEYS: " + ", ".join(CANONICAL_FIELDS) +
-            ". Return ONLY valid JSON, no markdown. Extract: " + want +
-            ". Expected document type: " + expected +
-            '. JSON shape: {"document_type":str,"fields":{field:{"value":str,"confidence":float,'
-            '"source_snippet":str,"unit":str(optional)}}}')
-
-
-def _brace_balanced(text: str) -> Optional[str]:
-    """Layer 6: walk from first '{' tracking depth, ignoring braces inside strings."""
-    start = text.find("{")
-    if start == -1:
-        return None
-    depth, in_str, esc = 0, False, False
-    for i in range(start, len(text)):
-        ch = text[i]
-        if in_str:
-            if esc:
-                esc = False
-            elif ch == "\\":
-                esc = True
-            elif ch == '"':
-                in_str = False
-            continue
-        if ch == '"':
-            in_str = True
-        elif ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return text[start:i + 1]
-    return None
-
-
-def _manual_extract(text: str) -> Optional[Dict[str, Any]]:
-    """Layer 7: last-resort key/value salvage; partial result beats None."""
-    fields: Dict[str, Dict[str, Any]] = {}
-    for m in re.finditer(r'"(\w+)"\s*:\s*\{\s*"value"\s*:\s*"?([^",}]+)"?\s*,\s*"confidence"\s*:\s*([\d.]+)', text):
-        fields[m.group(1)] = {"value": m.group(2).strip(), "confidence": float(m.group(3))}
-    if not fields:
-        return None
-    dt = re.search(r'"document_type"\s*:\s*"([^"]+)"', text)
-    return {"document_type": dt.group(1) if dt else "UNKNOWN", "fields": fields}
-
-
-def _parse_json_resilient(text: Optional[str], provider: str = "vision") -> Optional[Dict[str, Any]]:
-    """F3: 7-layer never-raise parser; logs raw[:200] when every layer fails."""
-    if not text:
-        return None
-    cleaned = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
-    attempts: List[Any] = []
     try:
-        attempts.append(json.loads(cleaned))
-    except Exception:
+        if gw and nw and float(nw) > float(gw):
+            fields["net_weight"]["validation_warning"] = "net > gross"
+            fields["net_weight"]["confidence"] = 0.5
+            review.append("net_weight")
+    except (TypeError, ValueError):
         pass
-    if not attempts:
-        a, b = cleaned.find("{"), cleaned.rfind("}")
-        if a != -1 and b > a:
-            try:
-                attempts.append(json.loads(cleaned[a:b + 1]))
-            except Exception:
-                pass
-    if not attempts:
-        try:
-            import json5  # type: ignore
-            attempts.append(json5.loads(cleaned))
-        except Exception:
-            pass
-    if not attempts:
-        try:
-            import ast
-            val = ast.literal_eval(cleaned)
-            if isinstance(val, dict):
-                attempts.append(val)
-        except Exception:
-            pass
-    if not attempts:
-        bb = _brace_balanced(cleaned)
-        if bb:
-            try:
-                attempts.append(json.loads(bb))
-            except Exception:
-                pass
-    if not attempts:
-        man = _manual_extract(cleaned)
-        if man:
-            attempts.append(man)
-    for val in attempts:
-        if isinstance(val, dict):
-            return val
-    _diag(provider, "parse_fail")
-    _emit(logging.WARNING, provider, 0.0, "parse_failed", f"raw[:200]={text[:200]!r}")
-    return None
+    return fields, sorted(set(review))
 
 
-def _try_parse(text: Optional[str]) -> Optional[Dict[str, Any]]:
-    """Never-raise wrapper kept for contract compatibility."""
-    return _parse_json_resilient(text)
-
-
-def _timeout(to: float) -> httpx.Timeout:
-    return httpx.Timeout(connect=min(_CONNECT, to), read=to, write=to, pool=2.0)
-
-
-def _gemini_call(model: str, b64: str, mime: str, prompt: str, version: str, to: float) -> Tuple[int, Optional[str]]:
-    if not _gemini_key():
-        _emit(logging.WARNING, "gemini", 0.0, "GEMINI_API_KEY missing; immediate failover", version)
-        return 401, None
-    r = _CLIENT.post(f"https://generativelanguage.googleapis.com/{version}/models/" + model + ":generateContent",
-                     json={"contents": [{"parts": [{"text": prompt},
-                                                   {"inline_data": {"mime_type": mime, "data": b64}}]}]},
-                     headers={"x-goog-api-key": _gemini_key()}, timeout=_timeout(to))
-    if r.status_code != 200:
-        return r.status_code, None
-    try:
-        return 200, r.json()["candidates"][0]["content"]["parts"][0]["text"]
-    except (KeyError, IndexError, ValueError):
-        return 200, None
-
-
-def _groq_call(b64: str, mime: str, prompt: str, to: float) -> Tuple[int, Optional[str]]:
-    if not _groq_key():
-        _emit(logging.WARNING, "groq", 0.0, "GROQ_API_KEY missing; no fallback available", "groq")
-        return 401, None
-    r = _CLIENT.post("https://api.groq.com/openai/v1/chat/completions",
-                     json={"model": _GROQ, "messages": [{"role": "user", "content": [
-                         {"type": "text", "text": prompt},
-                         {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}]}]},
-                     headers={"Authorization": f"Bearer {_groq_key()}"}, timeout=_timeout(to))
-    if r.status_code != 200:
-        return r.status_code, None
-    try:
-        return 200, r.json()["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, ValueError):
-        return 200, None
-
-
-def _openrouter_call(b64: str, mime: str, prompt: str, to: float) -> Tuple[int, Optional[str]]:
-    if not _openrouter_key():
-        return 401, None
-    r = _CLIENT.post("https://openrouter.ai/api/v1/chat/completions",
-                     json={"model": _OPENROUTER_MODEL, "messages": [{"role": "user", "content": [
-                         {"type": "text", "text": prompt},
-                         {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}]}]},
-                     headers={"Authorization": f"Bearer {_openrouter_key()}"}, timeout=_timeout(to))
-    if r.status_code != 200:
-        return r.status_code, None
-    try:
-        return 200, r.json()["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, ValueError):
-        return 200, None
-
-
-def _guarded(name: str, api: str, fn, *args: Any) -> Tuple[int, Optional[str]]:
-    """Never-raise provider wrapper; records health + diagnostics per outcome."""
-    _diag(name, "call")
-    try:
-        status, text = fn(*args)
-    except httpx.TimeoutException as e:
-        _record(name, api, False, 0, timed_out=True)
-        _diag(name, "timeout")
-        _emit(logging.WARNING, name, 0.0, f"read/connect timeout: {e}", "provider")
-        return 0, None
-    except (httpx.HTTPError, KeyError, ValueError, IndexError) as e:
-        _record(name, api, False, 0)
-        _diag(name, "other_fail")
-        _emit(logging.WARNING, name, 0.0, f"call failed: {e}", "provider")
-        return 0, None
-    if status == 200:
-        _record(name, api, True)
-        _diag(name, "ok")
-    elif status == 429:
-        _record(name, api, False, status)
-        _diag(name, "rate_limit")
-    else:
-        _record(name, api, False, status)
-        _diag(name, "other_fail")
-    return status, text
+def _fields_from_textract(kv: List[Tuple[str, str, float]], text: str, text_conf: float,
+                          blocks: List[Dict[str, Any]],
+                          missing_fields: Optional[List[str]] = None) -> Dict[str, Dict[str, Any]]:
+    """Priority: KEY/VALUE -> table columns -> LINE regex (capped text_conf-0.02)."""
+    raw: Dict[str, Dict[str, Any]] = {}
+    for k, v, conf in kv:
+        f = canonical_field(k)
+        if f not in _CANON_SET or _is_missing(v):
+            continue
+        if f not in raw or conf > raw[f]["confidence"]:
+            raw[f] = {"value": v, "confidence": min(0.96, conf), "source_snippet": f"{k}: {v}"[:120]}
+    for f, item in _fields_from_tables(blocks).items():
+        if f not in raw or item["confidence"] > raw[f]["confidence"]:
+            raw[f] = item
+    cap = max(0.0, min(0.96, text_conf - 0.02))
+    targets = ([canonical_field(m) for m in missing_fields] if missing_fields else list(_LINE_PATTERNS))
+    for f in targets:
+        pat = _LINE_PATTERNS.get(f)
+        if not pat or f in raw:
+            continue
+        m = re.search(pat, text, re.I)
+        if m and not _is_missing(m.group(1)):
+            raw[f] = {"value": m.group(1).strip(), "confidence": cap,
+                      "source_snippet": m.group(0).strip()[:120]}
+    return raw
 
 
 def extract_vision(file_bytes: bytes, mime_type: str, expected_doc_type: str,
                    missing_fields: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
-    """4-provider chained Vision extraction; compression first; None on exhaustion."""
+    """AWS Textract adapter (signature unchanged). Never raises; None => queue."""
     t0 = time.monotonic()
-    left = lambda: _HOOK_BUDGET - (time.monotonic() - t0)
-    expected = (expected_doc_type or "UNKNOWN").upper()
+    deadline = _effective_deadline(t0)
+    expected = (expected_doc_type or "UNKNOWN").strip().upper()
     try:
-        mime = _mime_of("", file_bytes, mime_type)
-        file_bytes, mime = _compress_image(file_bytes, mime)
+        if not file_bytes:
+            _emit(logging.WARNING, "aws_textract", 0.0, "empty payload", expected)
+            return None
         if len(file_bytes) > _MAX_BYTES:
-            _emit(logging.WARNING, "vision", 0.0, f"payload {len(file_bytes)}B > {_MAX_BYTES}B; fast queue", expected)
+            _emit(logging.WARNING, "aws_textract", 0.0,
+                  f"payload {len(file_bytes)}B > {_MAX_BYTES}B; fast queue", expected)
             return None
-        b64 = base64.b64encode(file_bytes).decode()
-        prompt = _prompt(expected, missing_fields)
-        if not _SEM.acquire(timeout=max(0.1, left())):
-            _emit(logging.WARNING, "vision-gate", 0.0, "concurrency gate busy", expected)
+        if deadline - t0 < _MIN_REMAINING:
+            _emit(logging.WARNING, "aws_textract", 0.0, "shipment budget too small; queue", expected)
             return None
-        raw: Optional[Dict[str, Any]] = None
-        model_used = ""
-        status = 0
-        ga = go = aa = ao = oa = oo = 0
-        try:
-            if _provider_ok(_GEMINI) and _gemini_key():
-                pw = _primary_window(left())
-                if pw >= 1.0:
-                    model_used = _GEMINI
-                    status, text = _guarded(_GEMINI, "gemini", _gemini_call, _GEMINI, b64, mime, prompt, _VERSIONS[0], pw)
-                    ga += 1
-                    raw = _parse_json_resilient(text, _GEMINI) if status == 200 else None
-                    if raw is not None:
-                        go += 1
-                    if raw is None and status in (429, 503) and left() > _FALLBACK_RESERVE + 1.0:
-                        time.sleep(min(1.0, max(0.0, left() - _FALLBACK_RESERVE - 1.0)))
-                        status, text = _guarded(_GEMINI, "gemini", _gemini_call, _GEMINI, b64, mime, prompt,
-                                                _VERSIONS[1], min(_CALL_CAP, left() - _FALLBACK_RESERVE))
-                        ga += 1
-                        raw = _parse_json_resilient(text, _GEMINI) if status == 200 else None
-                        if raw is not None:
-                            go += 1
-                else:
-                    _emit(logging.INFO, _GEMINI, 0.0, "primary window too small; preserving fallback reserve", expected)
-            else:
-                _emit(logging.INFO, _GEMINI, 0.0, "primary skipped (cooldown or missing key)", expected)
-            if raw is None and left() > 0.8 and _provider_ok(_GROQ) and _groq_key():
-                model_used = _GROQ
-                status, text = _guarded(_GROQ, "groq", _groq_call, b64, mime, prompt,
-                                        min(_CALL_CAP, _MODELS[1]["timeout"], left()))
-                aa += 1
-                raw = _parse_json_resilient(text, _GROQ) if status == 200 else None
-                if raw is not None:
-                    ao += 1
-                elif status == 503 and left() > 2.0:  # ONE 503 retry; NO 429 retry
-                    time.sleep(min(1.0, max(0.0, left() - 2.0)))
-                    status, text = _guarded(_GROQ, "groq", _groq_call, b64, mime, prompt,
-                                            min(_CALL_CAP, _MODELS[1]["timeout"], left()))
-                    aa += 1
-                    raw = _parse_json_resilient(text, _GROQ) if status == 200 else None
-                    if raw is not None:
-                        ao += 1
-            if raw is None and left() > 0.8 and _provider_ok(_ALT_GEMINI) and _gemini_key():
-                model_used = _ALT_GEMINI
-                status, text = _guarded(_ALT_GEMINI, "gemini", _gemini_call, _ALT_GEMINI, b64, mime, prompt,
-                                        _VERSIONS[0], min(_CALL_CAP, _MODELS[2]["timeout"], left()))
-                ga += 1
-                raw = _parse_json_resilient(text, _ALT_GEMINI) if status == 200 else None
-                if raw is not None:
-                    go += 1
-            if raw is None and left() > 0.8 and _openrouter_key() and _provider_ok(_OPENROUTER_MODEL):
-                model_used = _OPENROUTER_MODEL
-                status, text = _guarded(_OPENROUTER_MODEL, "openrouter", _openrouter_call, b64, mime, prompt,
-                                        min(_CALL_CAP, _MODELS[3]["timeout"], left()))
-                oa += 1
-                raw = _parse_json_resilient(text, _OPENROUTER_MODEL) if status == 200 else None
-                if raw is not None:
-                    oo += 1
-            _emit(logging.INFO, model_used or "vision", 0.85 if raw else 0.0, f"status={status}",
-                  f"status={status} | elapsed={time.monotonic()-t0:.1f}s | call={_CALL_COUNTER}")
-            _emit(logging.INFO, "scan", 0.85 if raw else 0.0, "SCAN_SUMMARY",
-                  f"SCAN_SUMMARY | gemini_attempts={ga} gemini_ok={go} | groq_attempts={aa} groq_ok={ao} | "
-                  f"alt_attempts={ga} alt_ok={go} | openrouter_attempts={oa} openrouter_ok={oo} | elapsed={time.monotonic()-t0:.1f}s")
-        finally:
-            _SEM.release()
-        if not raw:
-            logger.info("[vision] slot=%s | model=%s | elapsed=%.1fs | fields=0 | document_type=UNKNOWN",
-                        expected, model_used or "none", time.monotonic() - t0)
+        mime = (mime_type or "").lower()
+        is_pdf = mime == "application/pdf" or file_bytes[:4] == b"%PDF"
+        if is_pdf:
+            pages = _pdf_pages(file_bytes, deadline)
+            if pages:  # D3: OpenCV also on scanned PDF pages, budget-checked
+                processed: List[bytes] = []
+                for p in pages:
+                    if time.monotonic() >= deadline - _MIN_REMAINING:
+                        processed.append(p)
+                        continue
+                    processed.append(_preprocess(p))
+                pages = processed
+        else:
+            pages = [_preprocess(file_bytes)]
+        if not pages:
+            _emit(logging.ERROR, "aws_textract", 0.0, "no renderable pages", expected)
             return None
-        fields, review, detected, mismatch = _sanitize_vlm_json(raw, expected)
+        exec_ = _get_exec()
+        futures: List[Tuple[int, Any]] = []
+        for i, p in enumerate(pages, start=1):
+            if time.monotonic() >= deadline - _MIN_REMAINING:
+                break
+            futures.append((i, exec_.submit(_textract_page, p, deadline)))
+        page_results: List[Tuple[int, List[Dict[str, Any]]]] = []
+        for idx, fut in futures:
+            left = deadline - time.monotonic()
+            if left <= 0.2:
+                fut.cancel()
+                continue
+            try:
+                res = fut.result(timeout=max(0.2, left))
+                if res:
+                    page_results.append((idx, res))
+            except (FutTimeout, Exception) as e:
+                fut.cancel()
+                _emit(logging.WARNING, "aws_textract", 0.0, f"page {idx} failed: {e}", "partial/queue")
+        blocks = _merge_page_blocks(page_results)
+        if not blocks:
+            _emit(logging.ERROR, "aws_textract", 0.0, "no Textract blocks; queue", expected)
+            return None
+        text, kv, text_conf = _blocks_to_text(blocks)
+        if not text.strip():
+            _emit(logging.ERROR, "aws_textract", 0.0, "empty reconstructed text; queue", expected)
+            return None
+        raw_fields = _fields_from_textract(kv, text, text_conf, blocks, missing_fields)
+        fields, review = _sanitize_fields(raw_fields, text_conf)
+        detected = _classify(text, expected)
+        mismatch = detected not in {"UNKNOWN", expected}
         avg = round(sum(i["confidence"] for i in fields.values()) / max(1, len(fields)), 2)
-        _emit(logging.INFO, "vision_ai", avg, "sanitized", f"Fields extracted: {len(fields)} | Avg confidence: {avg}")
-        _emit(logging.INFO, "vision_ai", avg, "review list", f"Review fields: {', '.join(review) or 'none'}")
-        _emit(logging.INFO if not mismatch else logging.WARNING, "slot-guard", 0.95 if not mismatch else 0.0,
-              "slot guard", f"Slot guard: expected={expected}, detected={detected} -> {'OK' if not mismatch else 'FAIL'}")
-        logger.info("[vision] slot=%s | model=%s | elapsed=%.1fs | fields=%d | document_type=%s",
-                    expected, model_used, time.monotonic() - t0, len(fields), detected)
+        _emit(logging.INFO, "aws_textract", text_conf, "text reconstructed",
+              f"pages={len(page_results)} chars={len(text)} text_conf={text_conf}")
+        _emit(logging.INFO, "aws_textract", avg, "fields sanitized",
+              f"Fields extracted: {len(fields)} | Avg confidence: {avg}")
+        _emit(logging.INFO, "aws_textract", avg, "review list",
+              f"Review fields: {', '.join(review) or 'none'}")
+        _emit(logging.INFO if not mismatch else logging.WARNING, "slot-guard",
+              0.95 if not mismatch else 0.0, "slot guard",
+              f"expected={expected}, detected={detected} -> {'OK' if not mismatch else 'FAIL'}")
+        logger.info("[textract] slot=%s | elapsed=%.1fs | fields=%d | document_type=%s",
+                    expected, time.monotonic() - t0, len(fields), detected)
         return {"document_type": detected, "fields": fields,
                 "_slot_mismatch": {"value": mismatch, "action": "reject" if mismatch else "accept"},
-                "_review_fields": review}
+                "_review_fields": review, "text": text,
+                "_text_confidence": text_conf, "textract_called": True}
     except Exception as e:
-        _emit(logging.ERROR, "vision", 0.0, f"unexpected failure: {e}", expected)
+        _emit(logging.ERROR, "aws_textract", 0.0, f"unexpected failure: {e}", "never-raise; queue")
         return None
 
 
@@ -684,157 +896,160 @@ def extract_fields_vision_once(path: str, file_bytes: bytes,
                                expected_doc_type: Optional[str] = None,
                                missing_fields: Optional[List[str]] = None,
                                mime_type: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """Parser hook (signature unchanged). FLAT canonical map for parser/pipeline."""
-    res = extract_vision(file_bytes, _mime_of(path, file_bytes, mime_type),
-                         expected_doc_type or "UNKNOWN", missing_fields)
-    if not res:
+    """Parser hook (signature unchanged). FLAT canonical map + text for parser."""
+    try:
+        mime = mime_type or ("application/pdf" if (file_bytes or b"")[:4] == b"%PDF" else "")
+        if not mime:
+            ext = os.path.splitext(path or "")[1].lower().lstrip(".")
+            mime = "image/" + (ext or "png")
+        res = extract_vision(file_bytes, mime, expected_doc_type or "UNKNOWN", missing_fields)
+        if not res:
+            return None
+        flat: Dict[str, Any] = dict(res["fields"])
+        flat["document_type"] = res["document_type"]
+        flat["_slot_mismatch"] = res["_slot_mismatch"]["value"]
+        flat["_review_fields"] = res["_review_fields"]
+        flat["_text"] = res["text"]
+        flat["_text_confidence"] = res["_text_confidence"]
+        flat["textract_called"] = True
+        return flat
+    except Exception as e:
+        _emit(logging.ERROR, "aws_textract", 0.0, f"hook failure: {e}", "never-raise; queue")
         return None
-    flat: Dict[str, Any] = dict(res["fields"])
-    flat["document_type"] = res["document_type"]
-    flat["_slot_mismatch"] = res["_slot_mismatch"]["value"]
-    flat["_review_fields"] = res["_review_fields"]
-    return flat
-
-
-def _reset_state() -> None:
-    with _HEALTH_LOCK:
-        _HEALTH.clear()
-    with _DIAG_LOCK:
-        _DIAG.clear()
 
 
 def _self_test() -> None:
-    """Offline 12-case suite; providers mocked; no network."""
-    import ast
-    valid = '{"document_type":"INVOICE","fields":{"invoice_number":{"value":"APEX-1","confidence":0.9}}}'
-    os.environ["GEMINI_API_KEY"] = "test"
-    os.environ["GROQ_API_KEY"] = "test"
-    orig_g, orig_q, orig_o = _gemini_call, _groq_call, _openrouter_call
+    """Offline tests (no network): D1/D2/D3 + all retained guardrails."""
+    global _CLIENT, _CLIENT_ERR, _CLIENT_ERR_AT, _EXEC_PID
+    blocks = [
+        {"Id": "t1", "BlockType": "TABLE", "Page": 1, "Confidence": 99.0,
+         "Relationships": [{"Type": "CHILD", "Ids": ["h1", "h2", "d1", "d2", "s1", "s2"]}]},
+        {"Id": "h1", "BlockType": "CELL", "Page": 1, "RowIndex": 1, "ColumnIndex": 1,
+         "Confidence": 98.0, "Relationships": [{"Type": "CHILD", "Ids": ["wh1"]}]},
+        {"Id": "h2", "BlockType": "CELL", "Page": 1, "RowIndex": 1, "ColumnIndex": 2,
+         "Confidence": 98.0, "Relationships": [{"Type": "CHILD", "Ids": ["wh2"]}]},
+        {"Id": "d1", "BlockType": "CELL", "Page": 1, "RowIndex": 2, "ColumnIndex": 1,
+         "Confidence": 97.0, "Relationships": [{"Type": "CHILD", "Ids": ["wd1"]}]},
+        {"Id": "d2", "BlockType": "CELL", "Page": 1, "RowIndex": 2, "ColumnIndex": 2,
+         "Confidence": 97.0, "Relationships": [{"Type": "CHILD", "Ids": ["wd2"]}]},
+        {"Id": "s1", "BlockType": "CELL", "Page": 1, "RowIndex": 3, "ColumnIndex": 1,
+         "Confidence": 97.0, "Relationships": [{"Type": "CHILD", "Ids": ["ws1"]}]},
+        {"Id": "s2", "BlockType": "CELL", "Page": 1, "RowIndex": 3, "ColumnIndex": 2,
+         "Confidence": 97.0, "Relationships": [{"Type": "CHILD", "Ids": ["ws2"]}]},
+        {"Id": "wh1", "BlockType": "WORD", "Text": "Carton", "Confidence": 98.0},
+        {"Id": "wh2", "BlockType": "WORD", "Text": "Gross Weight (KGS)", "Confidence": 98.0},
+        {"Id": "wd1", "BlockType": "WORD", "Text": "1", "Confidence": 97.0},
+        {"Id": "wd2", "BlockType": "WORD", "Text": "3100.00 KGS", "Confidence": 97.0},
+        {"Id": "ws1", "BlockType": "WORD", "Text": "TOTAL", "Confidence": 97.0},
+        {"Id": "ws2", "BlockType": "WORD", "Text": "12,400.00 KGS", "Confidence": 97.0},
+        {"Id": "l1", "BlockType": "LINE", "Page": 1, "Text": "COMMERCIAL INVOICE",
+         "Confidence": 99.0, "Geometry": {"BoundingBox": {"Top": 0.01}}},
+        {"Id": "l2", "BlockType": "LINE", "Page": 1, "Text": "INVOICE NO: APEX-2026-1142",
+         "Confidence": 96.0, "Geometry": {"BoundingBox": {"Top": 0.05}}},
+        {"Id": "k1", "BlockType": "KEY_VALUE_SET", "EntityTypes": ["KEY"], "Confidence": 97.0,
+         "Relationships": [{"Type": "CHILD", "Ids": ["w3"]}, {"Type": "VALUE", "Ids": ["v1"]}]},
+        {"Id": "w3", "BlockType": "WORD", "Text": "Currency", "Confidence": 97.0},
+        {"Id": "v1", "BlockType": "KEY_VALUE_SET", "EntityTypes": ["VALUE"], "Confidence": 97.0,
+         "Relationships": [{"Type": "CHILD", "Ids": ["w4"]}]},
+        {"Id": "w4", "BlockType": "WORD", "Text": "USD", "Confidence": 97.0},
+    ]
+    text, kv, tc = _blocks_to_text(blocks)
+    assert "Carton | Gross Weight (KGS)" in text and "Currency: USD" in text
+    assert 0.0 < tc <= 0.96
+    # D1: single canonical header ("Carton" is not canonical) must still map.
+    tf = _fields_from_tables(blocks)
+    assert tf["gross_weight"]["value"] == "12,400.00 KGS"
+    assert tf["gross_weight"]["confidence"] <= 0.96
+    assert "number_of_packages" not in tf, "carton indices must never be summed"
+    assert "number_of_packages" not in _SUMMABLE
+    # D2: unit-suffixed weights convert instead of dropping to 0.3.
+    assert _to_kg("12,400.00 KGS", "KG") == 12400.0
+    assert _to_kg("12.4 MT", "") == 12400.0
+    assert abs(_to_kg("100 LBS", "") - 45.36) < 1e-6
+    raw = _fields_from_textract(kv, text, tc, blocks)
+    f, rev = _sanitize_fields(raw, tc)
+    assert f["gross_weight"]["value"] == "12400.00" and f["gross_weight"]["confidence"] > 0.3
+    assert f["currency"]["value"] == "USD"
+    assert f["invoice_number"]["value"] == "APEX-2026-1142"
+    assert all(v["confidence"] <= 0.96 for v in f.values()), "OCR must never get 0.97"
+    assert f["invoice_number"]["confidence"] <= max(0.0, tc - 0.02) + 1e-9
+    # D1 guard: pure label/value table must NOT be mistaken for a header table.
+    kv_blocks = [
+        {"Id": "kt", "BlockType": "TABLE", "Page": 1,
+         "Relationships": [{"Type": "CHILD", "Ids": ["a1", "a2", "b1", "b2"]}]},
+        {"Id": "a1", "BlockType": "CELL", "Page": 1, "RowIndex": 1, "ColumnIndex": 1,
+         "Confidence": 97.0, "Relationships": [{"Type": "CHILD", "Ids": ["wa"]}]},
+        {"Id": "a2", "BlockType": "CELL", "Page": 1, "RowIndex": 1, "ColumnIndex": 2,
+         "Confidence": 97.0, "Relationships": [{"Type": "CHILD", "Ids": ["wb"]}]},
+        {"Id": "b1", "BlockType": "CELL", "Page": 1, "RowIndex": 2, "ColumnIndex": 1,
+         "Confidence": 97.0, "Relationships": [{"Type": "CHILD", "Ids": ["wc"]}]},
+        {"Id": "b2", "BlockType": "CELL", "Page": 1, "RowIndex": 2, "ColumnIndex": 2,
+         "Confidence": 97.0, "Relationships": [{"Type": "CHILD", "Ids": ["wd"]}]},
+        {"Id": "wa", "BlockType": "WORD", "Text": "Currency"},
+        {"Id": "wb", "BlockType": "WORD", "Text": "USD"},
+        {"Id": "wc", "BlockType": "WORD", "Text": "Invoice No"},
+        {"Id": "wd", "BlockType": "WORD", "Text": "APEX-1"},
+    ]
+    kvf = _fields_from_tables(kv_blocks)
+    assert kvf["currency"]["value"] == "USD" and kvf["invoice_number"]["value"] == "APEX-1"
+    # page index stamping before merge.
+    merged = _merge_page_blocks([(1, [{"Id": "a", "Page": 1}]), (2, [{"Id": "b", "Page": 1}])])
+    assert [b["Page"] for b in merged] == [1, 2]
+    # fork-safe executor.
+    e1 = _get_exec()
+    assert _get_exec() is e1
+    _EXEC_PID = -1
+    assert _get_exec() is not e1
+    # shipment deadline coordination.
+    now = time.monotonic()
+    set_shipment_deadline(now + 5.0)
+    assert _effective_deadline(now) <= now + 5.0 - _MIN_REMAINING + 1e-6
+    set_shipment_deadline(None)
+    assert abs(_effective_deadline(now) - (now + _HOOK_BUDGET)) < 1e-6
+    # features env.
+    os.environ["TEXTRACT_FEATURES"] = "TABLES"
+    assert _features() == ["TABLES"]
+    os.environ.pop("TEXTRACT_FEATURES", None)
+    assert set(_features()) <= {"TABLES", "FORMS"}
+    # missing tokens / aliases.
+    assert _is_missing("N/A") and _is_missing("-") and not _is_missing("USD")
+    assert canonical_field("Measurement (CBM)") == "cbm"
+    assert canonical_field("Unit Price (USD)") == "unit_price"
+    # missing creds => immediate None, TTL allows re-init, never raises.
+    _CLIENT, _CLIENT_ERR, _CLIENT_ERR_AT = None, "no credentials", time.monotonic()
+    assert extract_vision(b"\xff\xd8\xff fake", "image/jpeg", "INVOICE") is None
+    _CLIENT_ERR_AT = time.monotonic() - _CLIENT_ERR_TTL - 1
+    assert extract_fields_vision_once("/tmp/x.png", b"x", "INVOICE") is None
+    # mocked client: one call per page, no double call, slot guard works.
+    calls: List[int] = []
 
-    # 1 primary window budget.
-    assert 5.0 <= _primary_window(10.0) <= 6.0
-    assert _primary_window(3.0) <= 0.0
-    assert _primary_window(4.0) == 2.0
+    class _Fake:
+        def analyze_document(self, **kwargs: Any) -> Dict[str, Any]:
+            calls.append(1)
+            return {"Blocks": [dict(b) for b in blocks]}
 
-    # 2 Groq 429 -> no retry, cooldown >=30s.
-    _reset_state()
-    qcalls = []
-    globals()["_gemini_call"] = lambda *a, **k: (400, None)
-    globals()["_groq_call"] = lambda *a, **k: (qcalls.append(1), (429, None))[1]
-    r = extract_vision(b"x", "image/png", "INVOICE")
-    assert r is None and len(qcalls) == 1
-    assert _HEALTH[_GROQ]["until"] - time.monotonic() >= 29.0
-
-    # 3 Groq 503 -> one retry then 200.
-    _reset_state()
-    seq = [(503, None), (200, valid)]
-    qcalls = []
-    globals()["_groq_call"] = lambda *a, **k: (qcalls.append(1), seq[len(qcalls) - 1])[1]
-    r = extract_vision(b"x", "image/png", "INVOICE")
-    assert r is not None and len(qcalls) == 2
-
-    # 4 resilient parse layers.
-    assert _parse_json_resilient(valid)["document_type"] == "INVOICE"
-    assert _parse_json_resilient("```json\n" + valid + "\n```")["document_type"] == "INVOICE"
-    assert _parse_json_resilient("here you go " + valid + " thanks")["document_type"] == "INVOICE"
-    assert _parse_json_resilient("{'document_type':'INVOICE','fields':{}}")["document_type"] == "INVOICE"
-    assert _parse_json_resilient('{"document_type":"INVOICE","fields":{"invoice_number":{"value":"APEX-20') is None
-    assert _parse_json_resilient("not json at all") is None
-    assert _parse_json_resilient('prefix {"a":"x{y}z"} suffix {"b":2}') == {"a": "x{y}z"}
-
-    # 5 third provider (alt Gemini) after primary timeout + Groq 429.
-    _reset_state()
-    acalls = []
-    globals()["_gemini_call"] = lambda model, *a, **k: (acalls.append(model), (200, valid) if model == _ALT_GEMINI else (503, None))[1]
-    globals()["_groq_call"] = lambda *a, **k: (429, None)
-    r = extract_vision(b"x", "image/png", "INVOICE")
-    assert r is not None and _ALT_GEMINI in acalls
-
-    # 6 OpenRouter only when key set.
-    _reset_state()
-    ocalls = []
-    globals()["_gemini_call"] = lambda *a, **k: (400, None)
-    globals()["_groq_call"] = lambda *a, **k: (429, None)
-    globals()["_openrouter_call"] = lambda *a, **k: (ocalls.append(1), (200, valid))[1]
-    os.environ["OPENROUTER_API_KEY"] = "test"
-    r = extract_vision(b"x", "image/png", "INVOICE")
-    assert r is not None and len(ocalls) == 1
-    _reset_state()
-    del os.environ["OPENROUTER_API_KEY"]
-    ocalls = []
-    r = extract_vision(b"x", "image/png", "INVOICE")
-    assert r is None and len(ocalls) == 0
-
-    # 7 image compression (PIL optional).
-    try:
-        import io
-        from PIL import Image
-        w = h = 2000
-        px = bytes(((x % 256), (y % 256), ((x + y) % 256)) for y in range(h) for x in range(w))
-        img = Image.frombytes("RGB", (w, h), px)
-        buf = io.BytesIO()
-        img.save(buf, format="BMP")
-        big = buf.getvalue()
-        assert len(big) > _COMPRESS_THRESHOLD
-        cb, cm = _compress_image(big, "image/bmp")
-        assert len(cb) < _COMPRESS_THRESHOLD and cm == "image/jpeg"
-        small, sm = _compress_image(b"tiny", "image/png")
-        assert small == b"tiny" and sm == "image/png"
-        pdfb, pdfm = _compress_image(b"%PDF-1.4 big" * 100000, "application/pdf")
-        assert pdfm == "application/pdf"
-    except ImportError:
-        print("PIL absent; compression test skipped")
-
-    # 8 health reset on success.
-    _reset_state()
-    for _ in range(5):
-        _record(_GROQ, "groq", False, 0, timed_out=True)
-    assert _provider_ok(_GROQ) is False
-    _record(_GROQ, "groq", True)
-    assert _provider_ok(_GROQ) is True
-
-    # 9 cooldown durations per failure class.
-    assert _cooldown_for("groq", 429, False, 1) >= 30
-    assert _cooldown_for("groq", 503, False, 1) <= 5
-    assert _cooldown_for("groq", 401, False, 1) >= 120
-    assert _cooldown_for("groq", 0, True, 1) == 8
-    assert _cooldown_for("groq", 0, True, 2) == 16
-    assert _cooldown_for("groq", 0, True, 3) == 24
-
-    # 10 full chain success: primary only, flat surface intact.
-    _reset_state()
-    qcalls, acalls, ocalls = [], [], []
-    globals()["_gemini_call"] = lambda model, *a, **k: (200, valid) if model == _GEMINI else (acalls.append(1), (400, None))[1]
-    globals()["_groq_call"] = lambda *a, **k: (qcalls.append(1), (429, None))[1]
-    globals()["_openrouter_call"] = lambda *a, **k: (ocalls.append(1), (429, None))[1]
-    r = extract_vision(b"x", "image/png", "INVOICE")
-    assert isinstance(r, dict) and r["document_type"] == "INVOICE" and "invoice_number" in r["fields"]
-    assert not qcalls and not acalls and not ocalls
-    flat = extract_fields_vision_once("/tmp/x.png", b"x", "INVOICE")
-    assert flat["document_type"] == "INVOICE" and "invoice_number" in flat
-
-    # 11 full chain failure: all timeout, never raise, within budget.
-    _reset_state()
-    def _to(*a, **k):
-        raise httpx.ConnectTimeout("simulated")
-    globals()["_gemini_call"] = _to
-    globals()["_groq_call"] = _to
-    globals()["_openrouter_call"] = _to
-    t = time.monotonic()
-    r = extract_vision(b"x", "image/png", "INVOICE")
-    assert r is None and (time.monotonic() - t) <= _HOOK_BUDGET + 0.5
-
-    # 12 diagnostics counters.
-    _reset_state()
-    globals()["_gemini_call"] = lambda *a, **k: (200, valid)
-    extract_vision(b"x", "image/png", "INVOICE")
-    globals()["_gemini_call"] = lambda *a, **k: (429, None)
-    extract_vision(b"x", "image/png", "INVOICE")
-    d = get_diagnostics()
-    assert _GEMINI in d and d[_GEMINI]["calls"] >= 2 and d[_GEMINI]["ok"] >= 1 and d[_GEMINI]["rate_limit"] >= 1
-
-    globals()["_gemini_call"], globals()["_groq_call"], globals()["_openrouter_call"] = orig_g, orig_q, orig_o
-    _reset_state()
+    _CLIENT, _CLIENT_ERR, _CLIENT_ERR_AT = _Fake(), "", 0.0
+    res = extract_vision(b"\xff\xd8\xff fake", "image/jpeg", "INVOICE")
+    assert res is not None and len(calls) == 1 and res["textract_called"] is True
+    assert res["document_type"] == "INVOICE" and res["_slot_mismatch"]["value"] is False
+    flat = extract_fields_vision_once("/tmp/x.jpg", b"\xff\xd8\xff fake", "INVOICE")
+    assert flat["document_type"] == "INVOICE" and flat["_text"] and len(calls) == 2
+    wrong = extract_vision(b"\xff\xd8\xff fake", "image/jpeg", "PACKING_LIST")
+    assert wrong["_slot_mismatch"]["value"] is True
+    # D3: scanned PDF pages must also pass through _preprocess.
+    orig_pages, orig_pre, orig_page = _pdf_pages, _preprocess, _textract_page
+    seen_pages: List[bytes] = []
+    globals()["_pdf_pages"] = lambda b, d: [b"p1", b"p2"]
+    globals()["_preprocess"] = lambda b: b"PRE:" + b
+    globals()["_textract_page"] = lambda img, d: (seen_pages.append(img), [dict(x) for x in blocks])[1]
+    pdf_res = extract_vision(b"%PDF-1.4 fake", "application/pdf", "INVOICE")
+    assert pdf_res is not None and len(seen_pages) == 2
+    assert all(p.startswith(b"PRE:") for p in seen_pages), "PDF pages must be preprocessed"
+    globals()["_pdf_pages"], globals()["_preprocess"], globals()["_textract_page"] = orig_pages, orig_pre, orig_page
+    # never-raise on garbage / caps.
+    assert extract_vision(b"", "", "INVOICE") is None
+    assert extract_vision(b"x" * (_MAX_BYTES + 1), "image/png", "INVOICE") is None
+    _CLIENT, _CLIENT_ERR, _CLIENT_ERR_AT = None, "", 0.0
     print("vision_extractor self-test OK")
 
 
