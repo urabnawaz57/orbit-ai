@@ -1,4 +1,4 @@
-﻿fastapi
+fastapi
 uvicorn[standard]
 python-multipart
 pydantic
@@ -28,4 +28,5 @@ pdf2image
 pymupdf
 httpx
 pypdf
-pdfminer.sixboto3
+pdfminer.six
+boto3
