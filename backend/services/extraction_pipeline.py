@@ -288,13 +288,13 @@ def _extract_targeted(text: str) -> Dict[str, str]:
     put("issuing_bank", _grab(text, r"ISSUING\s+BANK") or raw.get("issuing_bank"))
 
     # References / numbers
-    for fld, lab in (("invoice_number", r"INVOICE\s*(?:NO|NUMBER|NUM|#)"),
+        for fld, lab in (("invoice_number", r"INVOICE\s*(?:NO|NUMBER|NUM|#)"),
                      ("bl_number", r"(?:B/L|BILL\s+OF\s+LADING)\s*(?:NO|NUMBER|#)"),
                      ("lc_number", r"(?:L/C|LC|CREDIT)\s*(?:NO|NUMBER|#)"),
                      ("awb_number", r"(?:AWB|AIR\s+WAYBILL)\s*(?:NO|NUMBER|#)"),
                      ("bl_invoice_ref", r"(?:B/L|BL)\s+(?:INVOICE|REF)")):
         m = re.search(r"(?i)(?:" + lab + r")[.:\s#]*([A-Z0-9][A-Z0-9\-_/]{2,})", text)
-        if m and _clause_ok(m.group(0)) if fld in _CLAUSE_GUARDED else True:
+        if m and (fld not in _CLAUSE_GUARDED or _clause_ok(m.group(0))):
             put(fld, m.group(1))
     m = re.search(r"(?i)SEAL\s*(?:NO|NUMBER|#)?[.:\s#]*([A-Z0-9\-]{3,20})", text)
     if m:
