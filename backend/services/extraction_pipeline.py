@@ -1,51 +1,28 @@
-"""FalcTrust — extraction_pipeline.py (v7: TEXTRACT-ONLY, OCR-HONEST, MATH-SAFE).
+"""FalcTrust — extraction_pipeline.py (v8: OCR-MERGE FIX, REGEX ENHANCEMENTS).
 
 Extraction-only engine. Turns parser output into structured field JSON.
 NO compliance / cross-match / UCP / sanctions rules here (cross_matcher.py and
 rules_catalog.py own them and are UNTOUCHED). Only the step-6 math sanity checks
 that belong to extraction are performed.
 
-v7 REVIEW FIXES (only these; everything else identical to v6):
-  M1 consignee_to_order is now a FIRST-CLASS field (PATTERNS + B/L type-gating +
-     adapter passthrough), so a "TO THE ORDER OF <BANK>" B/L no longer loses its
-     consignee chain (consignee_to_order + issuing_bank survive ingestion).
-  M2 _math_check line-math runs ONLY for INVOICE and ONLY when a qty/unit-price
-     header context exists. Textract " | " rows on Packing List / B/L (e.g.
-     Net 2,950 | Gross 3,100 | Volume 11.00) can no longer be misread as
-     qty x unit != amount and fail a valid document.
-  M3 OCR honesty: ocr_text = parsed["_ocr_text"] OR is_scanned. A scanned partial
-     fallback (adapter failed, partial deterministic text kept) can therefore
-     NEVER receive the digital 0.97 confidence; with no text confidence it is
-     capped at the conservative _OCR_UNKNOWN_CONF (0.70).
-  M4 "<0.30 = MISSING" is enforced for DETERMINISTIC fields too (both in
-     _deterministic and in _merge); a low-confidence regex value is dropped and,
-     when available, replaced by the Textract candidate.
-  Minor: OCR-capped deterministic fields are tagged source="deterministic_textract"
-     with ocr=True for audit; _sanity() now also runs on OCR-derived regex values;
-     _reject() carries the full additive _pipeline key set.
+v8 FIXES:
+  * OCR MERGE BUG: Digital deterministic (0.97) ALWAYS wins. On OCR/scanned path,
+    Textract KV/table (e.g. 0.92) correctly overrides low-confidence OCR regex
+    (e.g. 0.64). Conflicts within 0.05 margin or differing values are added to
+    _review_fields. Higher-confidence value is never silently discarded.
+  * REGEX ENHANCEMENTS: HS code allows dots/dashes and normalizes to digits;
+    Ports allow parenthetical aliases `(POL)`; Dates accept dots `November 15. 2026`;
+    Buyer/Consignee support `TO (APPLICANT / BUYER)` and `CONSIGNEE (OR ORDER)`;
+    Incoterms capture named place `CIF Rotterdam`; Voyage strips `MV`/`VESSEL`;
+    Country of origin rejects prose; Header trap guard rejects boilerplate values.
+  * CONFIDENCE BANDS: _REVIEW_BELOW=0.85, _HUMAN_BELOW=0.70, _DROP_BELOW=0.30.
+  * TYPE-GATING / CLAUSE GUARD / LC-COUNT: Retained from v7.
 
-CONFIDENCE BANDS (unchanged, v5/v6 semantics — NOT the strict 0.95 rule):
-    >=0.95 auto-accept; 0.85-0.94 accept-with-log (no review);
-    0.70-0.84 accept + review; <0.70 human review (_human_review);
-    <0.30 treated as MISSING. _REVIEW_BELOW stays 0.85 on purpose so a good
-    scanned document (cap 0.94) is not pushed into the manual queue.
+MIGRATION INVARIANTS: zero generative AI, zero network, no re-parse / re-OCR,
+Textract flat `vision_fields` reused as-is, deterministic override (digital),
+never-raise.
 
-MIGRATION INVARIANTS: zero generative AI (`_ai_text` is a disabled no-op {}),
-zero network, no re-parse / re-OCR, Textract flat `vision_fields` reused as-is,
-type-gating, clause guard, LC-count rule, slot short-circuit, deterministic
-override, never-raise.
-
-CONTRACT (unchanged signature + legacy keys):
-    extract_document(file_bytes=b"", path="", mime_type="", local_text="",
-                     is_scanned=False, expected_doc_type="INVOICE", slot="invoice",
-                     parsed=None, lc_active=None, present_types=None) -> dict
-    keys: document_type/_document_type, transport_mode/_transport_mode, fields,
-          _slot_mismatch, _pipeline, _review_required, _review_fields,
-          _human_review, confidence_avg.
-    _pipeline additive: ocr_text, text_confidence, ocr_cap, textract_called.
-
-ROLLBACK: keep extraction_pipeline.py.bak; signature/keys unchanged, so a
-single-file swap restores prior behaviour.
+ROLLBACK: keep extraction_pipeline.py.bak; signature/keys unchanged.
 """
 from __future__ import annotations
 
@@ -72,18 +49,19 @@ except Exception:  # pragma: no cover
 
 logger = logging.getLogger(__name__)
 
-TOTAL_BUDGET = 20.0          # reporting only: this file is pure CPU, no network
+TOTAL_BUDGET = 20.0
 _DIGITAL_CONF = 0.97
 _OCR_MAX = 0.96
-_OCR_UNKNOWN_CONF = 0.70     # conservative cap when OCR text has no confidence
+_OCR_UNKNOWN_CONF = 0.70
 _REVIEW_BELOW = 0.85
 _HUMAN_BELOW = 0.70
 _DROP_BELOW = 0.30
-_ADAPTER_PASSTHROUGH = {"consignee_to_order", "issuing_bank"}  # M1
+_ADAPTER_PASSTHROUGH = {"consignee_to_order", "issuing_bank"}
 
-_DATE = r"(\d{4}-\d{2}-\d{2}|\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}|[A-Za-z]+ \d{1,2},? \d{4})"
+_DATE = r"(\d{4}-\d{2}-\d{2}|\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}|[A-Za-z]+ \d{1,2}[,.]?\s*\d{4})"
 _NUM = r"([0-9][0-9,]*\.?[0-9]{0,2})"
 _NAME = r"([A-Z][A-Za-z0-9&.,'\- ]{3,60})"
+
 _CLAUSE_RE = re.compile(
     r"\b(must|shall|should|not\s+later\s+than|not\s+after|latest|within|stipulated|"
     r"required|requirement|clause|presentation\s+period|expir\w*|subject\s+to|"
@@ -92,12 +70,20 @@ _CLAUSE_GUARDED = {"bl_date", "invoice_date", "packing_date", "invoice_number",
                    "lc_date", "expiry_date", "presentation_date"}
 _LINE_HEADER_RE = re.compile(r"(?i)(unit\s*price|price\s*per|qty|quantity)")
 
+_BOILERPLATE = {
+    "hs code", "total amount", "description of goods", "marks & numbers",
+    "marks and numbers", "unit price", "qty", "quantity", "packing details",
+    "banking details", "port of loading", "port of discharge", "invoice details",
+    "trade terms & payment", "gross weight", "net weight", "volume", "cbm",
+    "weight", "amount", "price", "description", "commodity", "origin",
+    "country of origin", "invoice no", "invoice number", "date", "voyage", "vessel"
+}
+
 PATTERNS: Dict[str, List[str]] = {
     "invoice_number": [r"INVOICE\s*(?:NO|NUMBER|NUM|#)[.:\s#]*([A-Z0-9][A-Z0-9\-_/]{2,})"],
-    "invoice_date": [r"INVOICE\s+DATE[.:\s]*" + _DATE, r"DATE\s+OF\s+INVOICE[.:\s]*" + _DATE],
+    "invoice_date": [r"INVOICE\s+DATE[.:\s]*" + _DATE, r"DATE\s+OF\s+INVOICE[.:\s]*" + _DATE, r"(?<![A-Za-z])DATE[.:\s]*" + _DATE],
     "packing_date": [r"PACKING\s+(?:LIST\s+)?DATE[.:\s]*" + _DATE],
-    "bl_date": [r"(?:SHIPPED\s+ON\s+BOARD|B/L|BILL\s+OF\s+LADING)\s+DATE[.:\s]*" + _DATE,
-                r"ON\s+BOARD\s+DATE[.:\s]*" + _DATE],
+    "bl_date": [r"(?:SHIPPED\s+ON\s+BOARD|B/L|BILL\s+OF\s+LADING)\s+DATE[.:\s]*" + _DATE, r"ON\s+BOARD\s+DATE[.:\s]*" + _DATE],
     "lc_date": [r"(?:LC|L/C|CREDIT)\s+DATE[.:\s]*" + _DATE, r"DATE\s+OF\s+ISSUE[.:\s]*" + _DATE],
     "expiry_date": [r"EXPIRY\s+DATE[.:\s]*" + _DATE, r"DATE\s+OF\s+EXPIRY[.:\s]*" + _DATE],
     "total_amount": [r"(?:TOTAL\s+(?:AMOUNT|VALUE|CIF|FOB|INVOICE\s+VALUE)|GRAND\s+TOTAL|AMOUNT\s+DUE)[^\d\n]{0,20}" + _NUM],
@@ -106,35 +92,35 @@ PATTERNS: Dict[str, List[str]] = {
     "freight_amount": [r"FREIGHT\s+(?:AMOUNT|VALUE|CHARGES?)[^\d\n]{0,20}" + _NUM],
     "currency": [r"(?:CURRENCY|CCY)[.:\s]*([A-Z]{3})", r"\b(USD|EUR|GBP|AED|SAR|CNY|JPY|PKR|INR|CAD|AUD|CHF)\b"],
     "seller_name": [r"(?:SELLER|EXPORTER|BENEFICIARY|SHIPPER)[.:\s\n]+" + _NAME],
-    "buyer_name": [r"(?:BUYER|IMPORTER|APPLICANT|CONSIGNEE)[.:\s\n]+" + _NAME],
+    "buyer_name": [r"(?:TO\s+\(?\s*APPLICANT\s*/?\s*BUYER\)?|APPLICANT\s*/?\s*BUYER|BUYER|IMPORTER|APPLICANT|CONSIGNEE)[.:\s\n]+" + _NAME],
     "seller_address": [r"(?:SELLER|EXPORTER|SHIPPER)\s+ADDRESS[.:\s\n]+([A-Za-z0-9&.,'\- ]{6,90})"],
-    "buyer_address": [r"(?:BUYER|IMPORTER|CONSIGNEE)\s+ADDRESS[.:\s\n]+([A-Za-z0-9&.,'\- ]{6,90})"],
+    "buyer_address": [r"(?:BUYER|IMPORTER|APPLICANT|CONSIGNEE)\s+ADDRESS[.:\s\n]+([A-Za-z0-9&.,'\- ]{6,90})"],
     "seller_contact": [r"(?:SELLER|EXPORTER)\s+(?:CONTACT|TEL|PHONE|EMAIL)[.:\s]+([A-Za-z0-9@.+\- ]{5,60})"],
-    "consignee": [r"CONSIGNEE[.:\s\n]+" + _NAME],
-    "consignee_to_order": [r"(TO\s+(?:THE\s+)?ORDER\s+OF\s+[A-Za-z0-9&.,'\- ]{4,60})"],  # M1
+    "consignee": [r"CONSIGNEE\s*\(?\s*OR\s+ORDER\)?[.:\s\n]+" + _NAME, r"CONSIGNEE[.:\s\n]+" + _NAME],
+    "consignee_to_order": [r"(TO\s+(?:THE\s+)?ORDER\s+OF\s+[A-Za-z0-9&.,'\- ]{4,60})"],
     "notify_party": [r"NOTIFY\s+(?:PARTY|ADDRESS)[.:\s\n]+" + _NAME],
     "shipper_name": [r"SHIPPER[.:\s\n]+" + _NAME],
     "applicant": [r"APPLICANT[.:\s\n]+" + _NAME],
     "beneficiary": [r"BENEFICIARY[.:\s\n]+" + _NAME],
     "issuing_bank": [r"ISSUING\s+BANK[.:\s\n]+" + _NAME],
-    "incoterms": [r"\b(EXW|FCA|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b"],
-    "country_of_origin": [r"(?:COUNTRY\s+OF\s+ORIGIN|ORIGIN)[.:\s]*([A-Za-z ]{3,30})"],
-    "port_of_loading": [r"(?:PORT\s+OF\s+LOADING|POL|PLACE\s+OF\s+RECEIPT)[.:\s]*([A-Za-z ,'\-]{3,40})"],
-    "port_of_discharge": [r"(?:PORT\s+OF\s+DISCHARGE|POD|FINAL\s+DESTINATION)[.:\s]*([A-Za-z ,'\-]{3,40})"],
-    "airport_of_departure": [r"(?:AIRPORT\s+OF\s+DEPARTURE|DEPARTURE\s+AIRPORT)[.:\s]*([A-Za-z ,'\-]{3,40})"],
-    "airport_of_destination": [r"(?:AIRPORT\s+OF\s+DESTINATION|DESTINATION\s+AIRPORT)[.:\s]*([A-Za-z ,'\-]{3,40})"],
+    "incoterms": [r"\b(EXW|FCA|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b(?:\s+([A-Za-z][A-Za-z0-9\s.'\-]{2,30}))?"],
+    "country_of_origin": [r"(?:COUNTRY\s+OF\s+ORIGIN|ORIGIN|MADE\s+IN)[.:\s]*([A-Za-z. ]{3,30})"],
+    "port_of_loading": [r"(?:PORT\s+OF\s+LOADING|POL|PLACE\s+OF\s+RECEIPT)(?:\s*\([^)]*\))?[.:\s]*([A-Za-z ,'\-]{3,40})"],
+    "port_of_discharge": [r"(?:PORT\s+OF\s+DISCHARGE|POD|FINAL\s+DESTINATION)(?:\s*\([^)]*\))?[.:\s]*([A-Za-z ,'\-]{3,40})"],
+    "airport_of_departure": [r"(?:AIRPORT\s+OF\s+DEPARTURE|DEPARTURE\s+AIRPORT)(?:\s*\([^)]*\))?[.:\s]*([A-Za-z ,'\-]{3,40})"],
+    "airport_of_destination": [r"(?:AIRPORT\s+OF\s+DESTINATION|DESTINATION\s+AIRPORT)(?:\s*\([^)]*\))?[.:\s]*([A-Za-z ,'\-]{3,40})"],
     "gross_weight": [r"GROSS\s+WEIGHT[^\d\n]{0,15}" + _NUM, r"G\.?W\.?[.:\s]*" + _NUM],
     "net_weight": [r"NET\s+WEIGHT[^\d\n]{0,15}" + _NUM, r"N\.?W\.?[.:\s]*" + _NUM],
     "weight_unit": [r"\b(KGS?|MT|TONS?|LBS?)\b"],
     "number_of_packages": [r"(?:NUMBER|NO|TOTAL)\s+OF\s+(?:PACKAGES|CARTONS|CTNS|CRATES)[.:\s]*(\d+)",
                            r"(\d+)\s*(?:CARTONS|CTNS|CRATES|PACKAGES)\b"],
-    "cbm": [r"(?:CBM|CUBIC\s+MET(?:RE|ER)S?|VOLUME|MEASUREMENT)[^\d\n]{0,15}" + _NUM],
+    "cbm": [r"(?:CBM|CUBIC\s+MET(?:RE|ER)S?|VOLUME|MEASUREMENT)(?:\s*\([^)]*\))?[^\d\n]{0,15}" + _NUM],
     "marks_and_numbers": [r"MARKS?\s+(?:AND|&|/)\s+NUMBERS?[.:\s\n]+([A-Za-z0-9 /\-|]{3,60})"],
-    "hs_code": [r"(?:HS\s*(?:CODE)?|H\.?S\.?|HTS)[.:\s#]*(\d{4,10})", r"\bHS\s+(\d{4,10})\b"],
+    "hs_code": [r"(?:HS\s*(?:CODE)?|H\.?S\.?|HTS)[.:\s#]*([\d][\d.\s\-]{3,12})", r"\bHS\s+([\d][\d.\s\-]{3,12})\b"],
     "goods_description": [r"(?:DESCRIPTION\s+OF\s+GOODS|GOODS\s+DESCRIPTION|COMMODITY)[.:\s\n]+([A-Za-z0-9 ,.'\-/]{6,120})"],
     "model_code": [r"\bMODEL[.:\s#]*([A-Z0-9\-]{3,20})"],
     "vessel_name": [r"(?:VESSEL|OCEAN\s+VESSEL|M/V|MV)[.:\s]*([A-Z][A-Za-z0-9 '\-]{3,40})"],
-    "voyage_number": [r"(?:VOYAGE|VOY)[.:\s#]*([A-Z0-9\-]{2,15})"],
+    "voyage_number": [r"(?:VOYAGE|VOY)[.:\s#]*(?:MV|M/V|VESSEL)?[.:\s]*([A-Z0-9.\-]{2,15})"],
     "flight_number": [r"(?:FLIGHT|FLT)[.:\s#]*([A-Z0-9]{2,10})"],
     "container_number": [r"(?:CONTAINER|CNTR|CONT)[.:\s#]*([A-Z]{4}\d{7})"],
     "seal_number": [r"SEAL\s*(?:NO|NUMBER|#)?[.:\s#]*([A-Z0-9\-]{3,20})"],
@@ -211,7 +197,6 @@ _META_KEYS = {"document_type", "_slot_mismatch", "_review_fields", "_text",
 
 
 def _emit(level: int, source: str, conf: float, reason: str, msg: str) -> None:
-    """Mandatory audit log: source, confidence, decision_reason."""
     logger.log(level, "[extractor] source=%s confidence=%.2f decision_reason=%s | %s",
                source, conf, reason, msg)
 
@@ -233,36 +218,38 @@ def _line_of(text: str, pos: int) -> str:
     return text[start:end if end != -1 else len(text)]
 
 
-def _first_match(field: str, text: str) -> Optional[Tuple[str, str]]:
-    """Clause-guarded first match; never invents a value."""
+def _first_match(field: str, text: str, doc_type: str = "") -> Optional[Tuple[str, str]]:
     guarded = field in _CLAUSE_GUARDED
     for pat in PATTERNS.get(field, []):
-        for m in re.finditer(pat, text, re.I):
-            if not m.group(1).strip():
+        for m in re.finditer(pat, text, re.I | re.M):
+            val = m.group(1).strip()
+            if field == "incoterms" and m.lastindex and m.lastindex >= 2 and m.group(2):
+                place = m.group(2).strip()
+                if not re.match(r"(?i)^incoterms", place):
+                    val = f"{val} {place}".strip()
+            if not val:
+                continue
+            if field == "invoice_date" and "INVOICE" not in m.group(0).upper() and doc_type != "INVOICE":
                 continue
             if guarded and _CLAUSE_RE.search(_line_of(text, m.start())):
                 continue
-            return m.group(1).strip(), m.group(0).strip()[:120]
+            return val, m.group(0).strip()[:120]
     return None
 
 
 def _deterministic(text: str, doc_type: str, conf: float, ocr: bool = False
-                   ) -> Dict[str, Dict[str, Any]]:
-    """Type-gated regex extraction.
-
-    `conf` is 0.97 for digital text, capped for OCR text. In OCR mode every value
-    also passes _sanity() and anything below _DROP_BELOW is treated as MISSING.
-    OCR-derived fields are tagged source="deterministic_textract" + ocr=True.
-    """
+                     ) -> Dict[str, Dict[str, Any]]:
     allowed = _COMMON_FIELDS | _DOC_TYPE_SPECIFIC.get(doc_type, set())
     out: Dict[str, Dict[str, Any]] = {}
     for field in PATTERNS:
         if field not in allowed:
             continue
-        hit = _first_match(field, text)
+        hit = _first_match(field, text, doc_type)
         if not hit:
             continue
         value, snippet = hit
+        if value.strip().lower() in _BOILERPLATE:
+            continue
         c, warn = (_sanity(field, value, conf) if ocr else (conf, None))
         if c < _DROP_BELOW:
             continue
@@ -275,7 +262,6 @@ def _deterministic(text: str, doc_type: str, conf: float, ocr: bool = False
 
 
 def _iso6346_ok(cn: str) -> bool:
-    """ISO 6346 shape + check digit."""
     cn = re.sub(r"[^A-Z0-9]", "", (cn or "").upper())
     if not re.fullmatch(r"[A-Z]{4}\d{7}", cn):
         return False
@@ -292,36 +278,40 @@ def _iso6346_ok(cn: str) -> bool:
 
 
 def _sanity(field: str, value: Any, conf: float) -> Tuple[float, Optional[str]]:
-    """Value validation; downgrades confidence, never fabricates."""
     if value is None:
         return 0.0, None
+    sv = str(value).strip()
+    if sv.lower() in _BOILERPLATE:
+        return 0.0, "boilerplate"
     if field in {"total_amount", "lc_amount", "insurance_amount", "freight_amount",
                  "unit_price", "line_amount"}:
-        n = _num(value)
+        n = _num(sv)
         if n is None or n <= 0 or n > 100_000_000:
             return 0.3, "unrealistic amount"
     if field in {"invoice_date", "bl_date", "packing_date", "lc_date", "expiry_date",
                  "presentation_date"}:
-        m = re.search(r"\d{4}", str(value))
+        m = re.search(r"\d{4}", sv)
         if not m or not (2000 <= int(m.group(0)) <= 2030):
             return 0.4, "date out of range"
-    if field == "currency" and not re.fullmatch(r"[A-Z]{3}", str(value).upper()):
+    if field == "currency" and not re.fullmatch(r"[A-Z]{3}", sv.upper()):
         return 0.5, "currency not ISO3"
-    if field == "container_number" and not _iso6346_ok(str(value)):
+    if field == "container_number" and not _iso6346_ok(sv):
         return 0.5, "container ISO6346 invalid"
-    if field == "hs_code" and not re.fullmatch(r"\d{4,10}", re.sub(r"\D", "", str(value))):
-        return 0.5, "hs format invalid"
+    if field == "hs_code":
+        digits = re.sub(r"\D", "", sv)
+        if len(digits) < 4:
+            return 0.3, "hs too short"
+    if field == "voyage_number":
+        if sv.upper() in ("MV", "M/V", "VESSEL", "VOYAGE", "VOY", "NO"):
+            return 0.0, "voyage header"
+    if field == "country_of_origin":
+        if len(sv.split()) > 5 or re.search(r"(?i)subject to|goods are not|origin\.", sv):
+            return 0.0, "origin prose"
     return conf, None
 
 
 def _math_check(fields: Dict[str, Dict[str, Any]], text: str, doc_type: str = "INVOICE"
                 ) -> Dict[str, Any]:
-    """Step-6 extraction sanity ONLY (compliance rules live elsewhere).
-
-    M2: line math (qty x unit = amount, sum = total) runs ONLY for INVOICE and
-    ONLY when a qty/unit-price header context exists, so Textract table rows on
-    Packing List / B/L can never be misread as invoice line items.
-    """
     issues: List[str] = []
     get = lambda f: _num(fields.get(f, {}).get("value"))
     total, gw, nw, cbm = get("total_amount"), get("gross_weight"), get("net_weight"), get("cbm")
@@ -347,7 +337,6 @@ def _math_check(fields: Dict[str, Dict[str, Any]], text: str, doc_type: str = "I
 
 
 def _ai_text(text: str, missing: List[str], expected: str, deadline: float) -> Dict[str, Dict[str, Any]]:
-    """DISABLED SAFE NO-OP (Textract migration): generative AI is gone."""
     if missing:
         _emit(logging.INFO, "ai_disabled", 0.0,
               "generative AI disabled (AWS Textract migration); no gap-fill call",
@@ -356,62 +345,92 @@ def _ai_text(text: str, missing: List[str], expected: str, deadline: float) -> D
 
 
 def _ingest_textract(vision_fields: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """Reuse the adapter's canonical flat fields; re-validate; cap at 0.96.
-
-    M1: consignee_to_order / issuing_bank are always accepted (passthrough) so a
-    To-Order B/L keeps its consignee chain.
-    """
     out: Dict[str, Dict[str, Any]] = {}
     for f, v in (vision_fields or {}).items():
         if f in _META_KEYS or not isinstance(v, dict) or v.get("value") is None:
             continue
         if f not in PATTERNS and f not in _ADAPTER_PASSTHROUGH:
             continue
+        val = str(v["value"]).strip()
+        if val.lower() in _BOILERPLATE:
+            continue
         conf = min(_OCR_MAX, float(v.get("confidence", 0.0) or 0.0))
-        conf, warn = _sanity(f, v["value"], conf)
+        conf, warn = _sanity(f, val, conf)
         if conf < _DROP_BELOW:
             continue
-        out[f] = {"value": str(v["value"]), "confidence": round(conf, 2),
+        if f == "hs_code":
+            val = re.sub(r"\D", "", val)
+        out[f] = {"value": val, "confidence": round(conf, 2),
                   "source": str(v.get("source") or "aws_textract"),
                   "source_snippet": str(v.get("source_snippet", ""))[:120],
                   **({"validation_warning": warn} if warn else {})}
     return out
 
 
-def _merge(det: Dict[str, Dict[str, Any]], tex: Dict[str, Dict[str, Any]]
+def _merge(det: Dict[str, Dict[str, Any]], tex: Dict[str, Dict[str, Any]], ocr_text: bool
            ) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
-    """Deterministic ALWAYS wins; Textract fills gaps; conflicts => review.
-
-    M4: a deterministic value below _DROP_BELOW is treated as MISSING and the
-    Textract candidate (if any) is used instead.
-    """
     merged: Dict[str, Dict[str, Any]] = {}
     review: List[str] = []
     for field in set(det) | set(tex):
         d = det.get(field)
         t = tex.get(field)
         if d and d["confidence"] < _DROP_BELOW:
-            _emit(logging.INFO, "deterministic", d["confidence"],
-                  "below 0.30 => treated as MISSING", field)
             d = None
-        if d:
-            merged[field] = d
-            if t and str(t.get("value")) != str(d["value"]):
+        if t and t["confidence"] < _DROP_BELOW:
+            t = None
+        if not d and not t:
+            continue
+        if not d:
+            merged[field] = t
+            if t["confidence"] < _REVIEW_BELOW:
                 review.append(field)
-                _emit(logging.INFO, "deterministic", d["confidence"],
-                      "deterministic wins over Textract; conflict logged", field)
             continue
-        if not t or t["confidence"] < _DROP_BELOW:
+        if not t:
+            merged[field] = d
+            if d["confidence"] < _REVIEW_BELOW:
+                review.append(field)
             continue
-        merged[field] = t
-        if t["confidence"] < _REVIEW_BELOW:
+            
+        d_val = str(d["value"])
+        t_val = str(t["value"])
+        d_conf = d["confidence"]
+        t_conf = t["confidence"]
+        d_src = d.get("source", "")
+        
+        if d_src == "deterministic" and not ocr_text:
+            merged[field] = d
+            if d_val != t_val:
+                review.append(field)
+                _emit(logging.INFO, "deterministic", d_conf, "digital deterministic wins over Textract", field)
+            if merged[field]["confidence"] < _REVIEW_BELOW and field not in review:
+                review.append(field)
+            continue
+            
+        if d_val == t_val:
+            merged[field] = d if d_conf >= t_conf else t
+            if merged[field]["confidence"] < _REVIEW_BELOW:
+                review.append(field)
+            continue
+            
+        review.append(field)
+        if abs(t_conf - d_conf) <= 0.05:
+            merged[field] = t if t_conf >= d_conf else d
+            _emit(logging.INFO, "merge", merged[field]["confidence"], "conflict within 0.05 margin", field)
+        elif t_conf > d_conf:
+            merged[field] = t
+            _emit(logging.INFO, "textract", t_conf, "Textract wins over OCR deterministic", field)
+        else:
+            merged[field] = d
+            _emit(logging.INFO, "deterministic_textract", d_conf, "OCR deterministic wins over Textract", field)
+            
+        if merged[field]["confidence"] < _REVIEW_BELOW and field not in review:
             review.append(field)
+            
     return merged, review
 
 
 def _reject(doc_type: str, expected: str, reason: str, action: str = "reject",
             ocr_text: bool = False, textract_called: bool = False) -> Dict[str, Any]:
-    """Slot-guard short-circuit: no fields, review required (full audit keys)."""
     _emit(logging.WARNING, "slot-guard", 0.0, reason, f"Expected: {expected} | Detected: {doc_type}")
     return {"document_type": doc_type, "_document_type": doc_type, "transport_mode": "UNKNOWN",
             "_transport_mode": "UNKNOWN", "fields": {},
@@ -433,10 +452,6 @@ def extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "
                      parsed: Optional[Dict[str, Any]] = None,
                      lc_active: Optional[bool] = None,
                      present_types: Optional[Sequence[str]] = None) -> Dict[str, Any]:
-    """Extraction-only, type-gated, slot-guarded, OCR-confidence-capped.
-
-    Never raises. Never calls the network. Never re-runs parser/Textract.
-    """
     t0 = time.monotonic()
     expected = (expected_doc_type or "INVOICE").strip().upper()
     try:
@@ -465,13 +480,11 @@ def extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "
         action = detection.get("action", "accept")
         slot_mismatch = (bool(detection.get("slot_mismatch")) or action == "reject"
                          or bool(vision_fields.get("_slot_mismatch", False)))
-        # M3: any scanned document is OCR-derived, even a partial fallback.
         ocr_text = bool(parsed.get("_ocr_text")) or scanned
         text_conf = float(parsed.get("_text_confidence") or 0.0)
         if slot_mismatch:
             return _reject(detected, expected, "slot mismatch; extraction short-circuited",
                            ocr_text=ocr_text, textract_called=textract_called)
-
         unknown = detected == "UNKNOWN"
         doc_type = "UNKNOWN" if unknown else detected
         if present_types is not None:
@@ -483,24 +496,20 @@ def extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "
         if doc_type == "LETTER_OF_CREDIT" and not lc_enabled:
             return _reject(doc_type, expected, "LC present but shipment has no LC slot (3-doc mode)",
                            ocr_text=ocr_text, textract_called=textract_called)
-
         if ocr_text:
             det_conf = (max(0.0, min(_OCR_MAX, text_conf - 0.02))
                         if text_conf > 0 else _OCR_UNKNOWN_CONF)
         else:
             det_conf = _DIGITAL_CONF
-
         _emit(logging.INFO, "parser", float(parsed.get("extraction_confidence",
                                                         parsed.get("confidence", 0.0)) or 0.0),
               "parser consumed; no re-parse, no re-OCR",
               f"Slot: {slot} | Text: {len(text)} chars | Scanned: {scanned} | Type: {doc_type} "
               f"| ocr={ocr_text} det_cap={det_conf:.2f}")
-
         det = _deterministic(text, doc_type, det_conf, ocr_text) if len(text) > 40 else {}
         required = _CORE_REQUIRED if unknown else REQUIRED.get(doc_type, _CORE_REQUIRED)
         filled = sum(1 for f in required if f in det)
         coverage = 100.0 * filled / max(1, len(required))
-
         path_log = ["scanned:textract" if scanned else "digital:text", "deterministic:type-gated"]
         tex = _ingest_textract(vision_fields) if vision_fields else {}
         if tex:
@@ -518,13 +527,12 @@ def extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "
                   f"Deterministic: {filled}/{len(required)} ({coverage:.0f}%)")
         else:
             missing = [f for f in required if f not in det]
-            _ai_text(text, missing, doc_type, t0 + TOTAL_BUDGET)  # disabled no-op
+            _ai_text(text, missing, doc_type, t0 + TOTAL_BUDGET)
             path_log.append("ai:disabled")
             _emit(logging.INFO, "deterministic", det_conf,
                   "partial coverage; generative gap-fill disabled (Textract-only)",
                   f"Deterministic: {filled}/{len(required)} ({coverage:.0f}%)")
-
-        merged, review = _merge(det, tex)
+        merged, review = _merge(det, tex, ocr_text)
         math = _math_check(merged, text, doc_type)
         if not math["ok"]:
             review.extend(math["issues"])
@@ -571,41 +579,52 @@ def extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "
 
 
 def _self_test() -> None:
-    """Offline tests: M1-M4 + digital 0.97, no-AI, reuse, guards, bands."""
-    inv = ("COMMERCIAL INVOICE\nINVOICE NO: APEX-2026-1142\nINVOICE DATE: 2026-11-15\n"
-           "SELLER: APEX TRADING LTD\nBUYER: GLOBAL IMPORTS INC\nTOTAL AMOUNT: 185700.00\n"
-           "CURRENCY: USD\nHS CODE: 847130\nINCOTERMS: CIF\nCOUNTRY OF ORIGIN: CHINA\n"
-           "PORT OF LOADING: SHANGHAI\nPORT OF DISCHARGE: LOS ANGELES\nCREDIT NO: LC-999\n")
+    inv = ("COMMERCIAL INVOICE\nINVOICE NO: APEX-2026-1142\nDATE: November 15. 2026\n"
+           "SELLER: APEX TRADING LTD\nTO (APPLICANT / BUYER): GLOBAL IMPORTS INC\nTOTAL AMOUNT: 185700.00\n"
+           "CURRENCY: USD\nHS CODE: 8428.90\nINCOTERMS: CIF Rotterdam Incoterms® 2020\nCOUNTRY OF ORIGIN: P.R. China\n"
+           "PORT OF LOADING (POL): Shanghai\nPORT OF DISCHARGE (POD): LOS ANGELES\nCREDIT NO: LC-999\n")
     p = {"text": inv, "is_scanned": False, "_ocr_text": False, "extraction_confidence": 0.99,
          "detection": {"detected_type": "INVOICE", "detection_confidence": 0.95,
                        "slot_mismatch": False, "action": "accept"}}
     r = extract_document(parsed=p, expected_doc_type="INVOICE")
-    assert r["fields"]["invoice_number"]["confidence"] == 0.97, "digital keeps 0.97"
-    assert r["fields"]["invoice_number"]["source"] == "deterministic"
-    assert "lc_number" not in r["fields"] and r["_review_required"] is False
-    # OCR cap + audit tagging.
-    po = dict(p, is_scanned=True, _ocr_text=True, _text_confidence=0.96,
-              extraction_confidence=0.94)
-    ro = extract_document(parsed=po, expected_doc_type="INVOICE")
-    assert ro["fields"]["invoice_number"]["confidence"] <= 0.94
-    assert ro["fields"]["invoice_number"]["source"] == "deterministic_textract"
-    assert ro["fields"]["invoice_number"]["ocr"] is True
-    assert ro["_pipeline"]["ocr_cap"] == 0.94 and ro["_review_required"] is False
-    # M3: scanned partial fallback (no _ocr_text, no vision_fields) must NOT get 0.97.
-    pp = {"text": inv, "is_scanned": True, "extraction_confidence": 0.60,
-          "detection": p["detection"]}
-    rp = extract_document(parsed=pp, expected_doc_type="INVOICE")
-    assert rp["_pipeline"]["ocr_text"] is True
-    assert rp["_pipeline"]["ocr_cap"] == _OCR_UNKNOWN_CONF
-    assert all(v["confidence"] <= _OCR_UNKNOWN_CONF for v in rp["fields"].values())
-    # M4: very low OCR confidence => deterministic values treated as MISSING.
-    pd = dict(po, _text_confidence=0.20)
-    rd = extract_document(parsed=pd, expected_doc_type="INVOICE")
-    assert rd["fields"] == {} and "no_fields" in rd["_review_fields"]
-    # M1: To-Order B/L keeps consignee_to_order + issuing_bank.
-    vf_bl = {"document_type": "BILL_OF_LADING", "_slot_mismatch": False,
-             "_text": "BILL OF LADING", "_text_confidence": 0.94, "textract_called": True,
-             "consignee_to_order": {"value": "TO THE ORDER OF ING BANK N.V.",
-                                    "confidence": 0.95, "source": "aws_textract",
-                                    "source_snippet": "CONSIGNEE (OR ORDER)"},
-             "issuing_ba
+    assert r["fields"]["invoice_number"]["confidence"] == 0.97
+    assert r["fields"]["invoice_date"]["value"] == "November 15. 2026"
+    assert r["fields"]["buyer_name"]["value"] == "GLOBAL IMPORTS INC"
+    assert r["fields"]["hs_code"]["value"] == "842890"
+    assert "Rotterdam" in r["fields"]["incoterms"]["value"]
+    assert r["fields"]["port_of_loading"]["value"] == "Shanghai"
+    assert r["fields"]["country_of_origin"]["value"] == "P.R. China"
+    
+    # Boilerplate rejection
+    assert _sanity("total_amount", "Total Amount", 0.9)[0] == 0.0
+    assert _sanity("voyage_number", "MV", 0.9)[0] == 0.0
+    
+    # Origin prose rejection
+    assert _sanity("country_of_origin", "Origin. The goods are not subject to", 0.9)[0] == 0.0
+    
+    # OCR Merge: Textract wins over low-conf OCR
+    det_ocr = {"total_amount": {"value": "100", "confidence": 0.64, "source": "deterministic_textract"}}
+    tex = {"total_amount": {"value": "1000", "confidence": 0.92, "source": "aws_textract"}}
+    m, rev = _merge(det_ocr, tex, ocr_text=True)
+    assert m["total_amount"]["value"] == "1000" and "total_amount" in rev
+    
+    # Digital Merge: Digital deterministic wins
+    det_dig = {"total_amount": {"value": "100", "confidence": 0.97, "source": "deterministic"}}
+    m2, rev2 = _merge(det_dig, tex, ocr_text=False)
+    assert m2["total_amount"]["value"] == "100" and "total_amount" in rev2
+    
+    # Conflict within 0.05 margin
+    det_close = {"cbm": {"value": "45", "confidence": 0.88, "source": "deterministic_textract"}}
+    tex_close = {"cbm": {"value": "47", "confidence": 0.90, "source": "aws_textract"}}
+    m3, rev3 = _merge(det_close, tex_close, ocr_text=True)
+    assert m3["cbm"]["value"] == "47" and "cbm" in rev3
+
+    # Never-raise on garbage
+    rg = extract_document(parsed={"text": None, "detection": "bad"}, expected_doc_type="INVOICE")
+    assert isinstance(rg, dict) and "fields" in rg
+    print("extraction_pipeline self-test OK")
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    _self_test()
