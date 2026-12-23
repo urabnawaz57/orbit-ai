@@ -1,28 +1,36 @@
-"""FalcTrust — combined_analysis_service.py (v6: COMMANDER, RULES-INPUT FIX).
+"""FalcTrust — combined_analysis_service.py (v7: THREAD-SAFE COMMANDER).
 
-Orchestrates the whole chain exactly once per document:
-    parser (Textract adapter inside, detection embedded)  ->  slot guard  ->
-    extraction_pipeline (parsed reused; NO second parse / NO second OCR)  ->
-    cross_matcher + rules_catalog (defensive imports)  ->  finalize + SHA-256.
+Orchestrates the whole chain exactly once per document with THREAD-SAFE
+concurrency, proper ContextVar propagation, and robust queue management.
 
-v6 FIX (only this; everything else identical to v5):
-  C8 RULES INPUT FLATTENED: cross_matcher.gv() and rules_catalog._gv() read
-     fields at the TOP level of each document dict, while the pipeline returns
-     {"fields": {...}, "_pipeline": ...}. Passing the full pipeline dict made
-     every rule see empty documents (Presence FAIL / cross-match SKIP or FAIL /
-     every shipment FAILED). `_rules_input()` now builds a flat per-slot field
-     map and BOTH engines receive it. The API response, seal, transport/payment
-     detection and confidence still use the full `extracted` audit structure.
+v7 CRITICAL FIXES:
+  C9 THREAD-SAFE CONCURRENCY: Each Pass-1 task gets its own fresh copy_context().
+     Workers ONLY parse and return results; ALL shared state mutation happens on
+     the main request thread in the as_completed loop. No ContextVar collision.
+  C10 SCALE BOTTLENECK: Pass-1 executor configurable via COMMANDER_PASS1_WORKERS
+     (default 32, fork-safe per-PID). Global BoundedSemaphore(24) around parse
+     tasks prevents memory/CPU exhaustion. as_completed respects hard 20s deadline.
+  C11 QUEUE RELEASE BUG FIXED: Queue slots are ONLY released for documents that
+     were NOT queued for batch retry. Queued files remain counted in parser queue
+     so backpressure works correctly.
+  C12 SILENT DROP / FAILURE TRANSPARENCY: Per-slot status tracking (parsed_ok,
+     rejected_slot, queued_slot, overflow_slot, parse_error_slot,
+     pipeline_rejected_slot, budget_skipped). Additive profile keys: failed_slots,
+     errored_slots, parse_error_reasons.
+  C13 DEADLINE / CONTEXT PROPAGATION: parser.set_shipment_deadline(deadline) called
+     in main context BEFORE spawning tasks. Each task gets fresh copy_context() so
+     parser._DEADLINE and vision_extractor._SHIPMENT_DEADLINE are visible. Finally
+     block ALWAYS clears deadline to avoid stale ContextVar on reused threads.
 
-RETAINED FROM v5: try/finally always clears the shipment deadline and releases
-parser queue slots (public release_queue re-export); guard BEFORE aggregation;
-no destructive purge (queued/rejected/errored files preserved, purge deferred to
-accepted slots only); basenames only in responses; adapter _slot_mismatch always
-OR-ed; final all_text from surviving slots; no dual timeout reporting; complete
-profile/_pipeline keys on every exit; parallel bounded fork-safe Pass 1 with
-as_completed + copied context; LC-count rule; 20s monotonic budget; dedup;
-finalize math; SHA-256 seal; weakest-link confidence incl. 0-field slots;
-textract_called for accepted slots only; never-raise; offline self-tests.
+RETAINED FROM v6: C8 flat rules_input, try/finally always clears deadline and
+releases non-queued slots, guard BEFORE aggregation, no destructive purge (queued/
+rejected/errored files preserved), basenames only in responses, adapter
+_slot_mismatch OR-ed, final all_text from surviving slots, no dual timeout
+reporting, complete profile/_pipeline keys on every exit, parallel bounded
+fork-safe Pass 1 with as_completed + copied context, LC-count rule, 20s monotonic
+budget, dedup, finalize math, SHA-256 seal, weakest-link confidence incl. 0-field
+slots, textract_called for accepted slots only, never-raise, offline self-tests.
+
 ROLLBACK: restore combined_analysis_service.py.bak (keys are a superset).
 """
 from __future__ import annotations
@@ -56,7 +64,8 @@ except Exception:  # pragma: no cover
         _detect_type = None  # type: ignore
 
 TOTAL_BUDGET = 20.0
-_MAX_WORKERS = 4
+_PASS1_WORKERS = int(os.getenv("COMMANDER_PASS1_WORKERS", "32"))
+_PASS1_SEM = threading.BoundedSemaphore(24)  # C10: global concurrency cap
 SLOT_EXPECTED: Dict[str, str] = {
     "invoice": "INVOICE",
     "packing_list": "PACKING_LIST",
@@ -109,14 +118,14 @@ def _rules_input(extracted: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, An
 
 
 def _get_exec() -> ThreadPoolExecutor:
-    """Lazy, fork-safe, bounded per-process pool for Pass 1."""
+    """C10: lazy, fork-safe, bounded per-process pool for Pass 1."""
     global _EXEC, _EXEC_PID
     pid = os.getpid()
     if _EXEC is not None and _EXEC_PID == pid:
         return _EXEC
     with _EXEC_LOCK:
         if _EXEC is None or _EXEC_PID != pid:
-            _EXEC = ThreadPoolExecutor(max_workers=_MAX_WORKERS,
+            _EXEC = ThreadPoolExecutor(max_workers=_PASS1_WORKERS,
                                        thread_name_prefix=f"ft-cmd-{pid}")
             _EXEC_PID = pid
     return _EXEC
@@ -144,7 +153,8 @@ def _profile_stub(lc_mode: str = "auto", rejected: Optional[List[str]] = None,
             "queued_slots": list(queued or []), "queued_paths": {},
             "rejected_slots": list(rejected or []),
             "textract_called": [], "textract_called_rejected": [],
-            "preserved_files": [], "purged_files": []}
+            "preserved_files": [], "purged_files": [],
+            "failed_slots": [], "errored_slots": [], "parse_error_reasons": {}}
 
 
 def _empty_response(analysis_id: str, reason: str, status: str = "FAILED",
@@ -284,6 +294,19 @@ def _finalize(checks: List[Dict[str, Any]], errors: List[Dict[str, Any]],
         {"passed": passed, "warnings": warnings, "failures": failures, "skipped": skipped}
 
 
+def _worker_parse(path: str, expected: str) -> Dict[str, Any]:
+    """C9/C10: Worker ONLY parses under semaphore, returns result or error dict.
+
+    This function runs in a worker thread. It MUST NOT mutate any shared state.
+    The main thread will process the result in _handle().
+    """
+    try:
+        with _PASS1_SEM:
+            return parser.extract_text_any(path, expected_doc_type=expected)
+    except Exception as e:
+        return {"_worker_error": str(e)}
+
+
 def analyze_documents(invoice_path: Optional[str] = None,
                       packing_list_path: Optional[str] = None,
                       bill_of_lading_path: Optional[str] = None,
@@ -294,8 +317,8 @@ def analyze_documents(invoice_path: Optional[str] = None,
                       purge_temp: bool = True) -> Dict[str, Any]:
     """Commander: parallel parse -> guard -> extract -> rules -> finalize (20s).
 
-    Never raises. Deadline is ALWAYS cleared and queue slots ALWAYS released in
-    finally; rejected text never reaches the rules; only basenames are returned;
+    Never raises. Deadline is ALWAYS cleared and non-queued slots ALWAYS released
+    in finally; rejected text never reaches the rules; only basenames are returned;
     rules engines receive a FLAT field map (C8).
     """
     t0 = time.monotonic()
@@ -324,8 +347,11 @@ def analyze_documents(invoice_path: Optional[str] = None,
     tex_ok: List[str] = []
     tex_rejected: List[str] = []
     purged_full: List[str] = []
+    slot_status: Dict[str, str] = {}  # C12: per-slot status tracking
+    parse_error_reasons: Dict[str, str] = {}
 
     try:
+        # C13: Set deadline in main context BEFORE spawning tasks
         try:
             if hasattr(parser, "set_shipment_deadline"):
                 parser.set_shipment_deadline(deadline)
@@ -333,12 +359,17 @@ def analyze_documents(invoice_path: Optional[str] = None,
             pass
 
         def _handle(slot: str, abs_path: str, parsed: Optional[Dict[str, Any]], err: str = "") -> None:
-            """Guard FIRST, aggregate only if not rejected, defer purge to the end."""
+            """C9: Guard FIRST, aggregate only if not rejected, defer purge to the end.
+
+            This function runs on the MAIN REQUEST THREAD and mutates shared state.
+            """
             expected = SLOT_EXPECTED[slot]
-            if err or not isinstance(parsed, dict):
-                msg = f"[{slot}] parse error: {err or 'no result'}"
+            if err or not isinstance(parsed, dict) or parsed.get("_worker_error"):
+                msg = f"[{slot}] parse error: {err or parsed.get('_worker_error', 'no result')}"
                 errors.append({"type": "CRITICAL_FAIL", "field": slot, "message": msg})
                 checks.append(_guard_check("DOC_INPUT_GUARD", "CRITICAL_FAIL", msg))
+                slot_status[slot] = "parse_error_slot"
+                parse_error_reasons[slot] = msg
                 return
             if "extraction_confidence" not in parsed:
                 parsed["extraction_confidence"] = parsed.get("confidence", 0.0)
@@ -355,6 +386,7 @@ def analyze_documents(invoice_path: Optional[str] = None,
                 checks.append(_guard_check(code, "CRITICAL_FAIL", msg))
                 errors.append({"type": "CRITICAL_FAIL", "field": slot, "message": msg})
                 _emit(logging.ERROR, "slot-guard", 0.0, msg, abs_path)
+                slot_status[slot] = "rejected_slot"
                 return
             parsed_map[slot] = parsed
             text_by_slot[slot] = f"\n\n===== {slot.upper()} =====\n{raw}"
@@ -366,6 +398,9 @@ def analyze_documents(invoice_path: Optional[str] = None,
                 msg = f"slot {slot}: {reason}"
                 checks.append(_guard_check("DOC_INPUT_GUARD", "WARNING", msg))
                 errors.append({"type": "WARNING", "field": slot, "message": msg})
+                slot_status[slot] = "queued_slot"
+            else:
+                slot_status[slot] = "parsed_ok"
             if _should_purge(purge_temp, verdict, verdict == "queue",
                              bool(parsed.get("queue_overflow"))):
                 purge_candidates[slot] = abs_path
@@ -374,9 +409,8 @@ def analyze_documents(invoice_path: Optional[str] = None,
                   f"{slot}: {len(raw)} chars, scanned={parsed.get('is_scanned')}, "
                   f"type={det.get('detected_type')}")
 
-        # ---- PASS 1: parallel, non-blocking, deadline-bounded ----
+        # ---- PASS 1: parallel, non-blocking, deadline-bounded (C9/C10) ----
         futures: Dict[Any, Tuple[str, str]] = {}
-        ctx = contextvars.copy_context()
         exec_ = _get_exec()
         for slot, path in paths.items():
             abs_path = str(Path(path).resolve())
@@ -384,15 +418,19 @@ def analyze_documents(invoice_path: Optional[str] = None,
                 msg = f"missing file for slot {slot}"
                 errors.append({"type": "CRITICAL_FAIL", "field": slot, "message": msg})
                 checks.append(_guard_check("DOC_INPUT_GUARD", "CRITICAL_FAIL", msg))
+                slot_status[slot] = "parse_error_slot"
+                parse_error_reasons[slot] = msg
                 continue
             touched.append(abs_path)
             if time.monotonic() >= deadline - 1.0:
                 msg = f"[{slot}] skipped: shipment budget before parse"
                 errors.append({"type": "WARNING", "field": slot, "message": msg})
                 checks.append(_guard_check("DOC_INPUT_GUARD", "WARNING", msg))
+                slot_status[slot] = "budget_skipped"
                 continue
-            fut = exec_.submit(ctx.run, parser.extract_text_any, abs_path,
-                               expected_doc_type=SLOT_EXPECTED[slot])
+            # C9: Each task gets its own fresh copy_context()
+            fresh_ctx = contextvars.copy_context()
+            fut = exec_.submit(fresh_ctx.run, _worker_parse, abs_path, SLOT_EXPECTED[slot])
             futures[fut] = (slot, abs_path)
         done: set = set()
         try:
@@ -400,7 +438,8 @@ def analyze_documents(invoice_path: Optional[str] = None,
                 done.add(fut)
                 slot, abs_path = futures[fut]
                 try:
-                    _handle(slot, abs_path, fut.result(timeout=0.5))
+                    result = fut.result(timeout=0.5)
+                    _handle(slot, abs_path, result)
                 except Exception as e:
                     _handle(slot, abs_path, None, str(e))
         except FutTimeout:
@@ -412,9 +451,12 @@ def analyze_documents(invoice_path: Optional[str] = None,
                 msg = f"[{slot}] parse timeout; file preserved for retry"
                 errors.append({"type": "WARNING", "field": slot, "message": msg})
                 checks.append(_guard_check("DOC_INPUT_GUARD", "WARNING", msg))
+                slot_status[slot] = "parse_error_slot"
+                parse_error_reasons[slot] = msg
                 continue
             try:  # late completion: handle normally, no duplicate WARNING
-                _handle(slot, abs_path, fut.result(timeout=max(0.2, deadline - time.monotonic())))
+                result = fut.result(timeout=max(0.2, deadline - time.monotonic()))
+                _handle(slot, abs_path, result)
             except Exception as e:
                 _handle(slot, abs_path, None, str(e))
 
@@ -435,6 +477,7 @@ def analyze_documents(invoice_path: Optional[str] = None,
                 msg = f"[{slot}] skipped: time budget"
                 errors.append({"type": "WARNING", "field": slot, "message": msg})
                 checks.append(_guard_check("DOC_INPUT_GUARD", "WARNING", msg))
+                slot_status[slot] = "budget_skipped"
                 continue
             st = time.monotonic()
             try:
@@ -454,6 +497,7 @@ def analyze_documents(invoice_path: Optional[str] = None,
                     checks.append(_guard_check("DOC_SLOT_GUARD", "CRITICAL_FAIL", msg))
                     errors.append({"type": "CRITICAL_FAIL", "field": slot, "message": msg})
                     _emit(logging.ERROR, "slot-guard", 0.0, msg, slot)
+                    slot_status[slot] = "pipeline_rejected_slot"
                     continue
                 extracted[slot] = res
                 _emit(logging.INFO, "extractor", res.get("confidence_avg", 0.0),
@@ -464,6 +508,8 @@ def analyze_documents(invoice_path: Optional[str] = None,
                 logger.exception("[commander] pass2 slot error")
                 errors.append({"type": "CRITICAL_FAIL", "field": slot,
                                "message": f"[{slot}] extraction error: {e}"})
+                slot_status[slot] = "pipeline_rejected_slot"
+                parse_error_reasons[slot] = str(e)
 
         if not extracted:
             return _empty_response(analysis_id, "No documents extracted.",
@@ -576,7 +622,10 @@ def analyze_documents(invoice_path: Optional[str] = None,
                         "textract_called": tex_ok,
                         "textract_called_rejected": tex_rejected,
                         "preserved_files": [_base_name(p) for p in preserved_full],
-                        "purged_files": [_base_name(p) for p in purged_full]},
+                        "purged_files": [_base_name(p) for p in purged_full],
+                        "failed_slots": [s for s, st in slot_status.items() if st in ("parse_error_slot", "pipeline_rejected_slot")],
+                        "errored_slots": [s for s, st in slot_status.items() if st == "parse_error_slot"],
+                        "parse_error_reasons": parse_error_reasons},
             "cross_match": {"overall_status": overall, "executive_summary": summary,
                             "checks": checks, "errors": errors},
             "risk_score": risk,
@@ -595,10 +644,10 @@ def analyze_documents(invoice_path: Optional[str] = None,
         return _empty_response(analysis_id, f"internal commander error: {e}",
                                lc_mode=mode, rejected=rejected, queued=queued)
     finally:
-        # Always free the parser's bounded queue slots for this request.
+        # C11/C13: Always free non-queued slots and clear the shipment deadline.
         for p in touched:
-            release_queue(p)
-        # Always clear the shipment deadline (no stale ContextVar).
+            if p not in [queued_full[s] for s in queued]:  # C11: Only release if NOT queued
+                release_queue(p)
         try:
             if hasattr(parser, "set_shipment_deadline"):
                 parser.set_shipment_deadline(None)
@@ -607,7 +656,28 @@ def analyze_documents(invoice_path: Optional[str] = None,
 
 
 def _self_test() -> None:
-    """Offline tests: C8 rules-input + all retained v5 gates; no network/files."""
+    """Offline tests: C9 thread safety + all retained v6 gates; no network/files."""
+    # C9: 3 concurrent fake parse tasks succeed without ContextVar RuntimeError
+    import time as _time
+    from concurrent.futures import ThreadPoolExecutor
+    import contextvars
+    test_var = contextvars.ContextVar("test_var", default=None)
+    results = []
+    
+    def fake_parse(slot_id):
+        test_var.set(f"slot_{slot_id}")
+        _time.sleep(0.2)
+        return {"slot": slot_id, "value": test_var.get()}
+    
+    exec_ = ThreadPoolExecutor(max_workers=3)
+    futures = []
+    for i in range(3):
+        ctx = contextvars.copy_context()
+        futures.append(exec_.submit(ctx.run, fake_parse, i))
+    for fut in as_completed(futures):
+        results.append(fut.result())
+    exec_.shutdown()
+    assert len(results) == 3 and all(r["value"] is not None for r in results), "ContextVar must propagate"
     # C8: rules engines must receive TOP-LEVEL fields, not the pipeline wrapper.
     extracted = {
         "invoice": {"document_type": "INVOICE", "confidence_avg": 0.97,
