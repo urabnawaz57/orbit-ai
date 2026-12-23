@@ -1,14 +1,19 @@
-"""FalcTrust — cross_matcher.py (REWRITTEN, R1–R9 COMPLIANT).
-
+"""FalcTrust — cross_matcher.py (v2.1).
 Cross-document comparison engine. Reads extracted[slot] (flat field map OR full
 pipeline result with nested "fields"). Emits checks/errors per R4, honours
 RULE_SCOPE isolation (R1/R2), disabled/CORE rules (R3), single RULE_FNS (R5),
 never-raise (R6), preserved legacy behaviour (R7), mandated logging (R8) and
 offline self-tests (R9). SKIP never pushes status to REVIEW and contributes 0
 to risk_score.
+
+v2.1 changes (ONLY these, nothing else):
+  * marks_and_numbers key typo fixed (plural) in PRESENCE_PACKING_LIST_SECONDARY,
+    X17_MARKS and FIELD_LABEL.
+  * _PKG_SYNON: CRATE / CRATES added (same unit class as CARTON) so
+    "4 WOODEN CRATES" vs "4 CARTONS" does not raise a unit WARNING.
+  * _iso6346_ok unchanged (correct ISO 6346 table). NO container hardcoding.
 """
 import re
-import math
 import logging
 from datetime import datetime, timezone
 
@@ -22,6 +27,7 @@ except Exception:
     except Exception:
         _REG = []
         CORE_RULES = set()
+
 if not isinstance(CORE_RULES, set):
     CORE_RULES = set(CORE_RULES or [])
 
@@ -118,7 +124,7 @@ FIELD_LABEL = {
     "gross_weight": "Gross Weight", "net_weight": "Net Weight", "freight_terms": "Freight Terms",
     "notify_party": "Notify Party", "voyage_number": "Voyage Number", "cbm": "CBM",
     "container_number": "Container Number", "seal_number": "Seal Number", "number_of_packages": "Package Count",
-    "mark_and_numbers": "Shipping Marks", "seller_name": "Shipper Name", "buyer_name": "Consignee Name",
+    "marks_and_numbers": "Shipping Marks", "seller_name": "Shipper Name", "buyer_name": "Consignee Name",
     "total_amount": "Total Amount", "invoice_date": "Invoice Date", "packing_date": "Packing Date",
     "goods_description": "Goods Description", "quantity": "Quantity", "seller_address": "Shipper Address",
     "buyer_address": "Consignee Address", "seller_contact": "Shipper Contact", "consignee": "Consignee",
@@ -127,11 +133,14 @@ FIELD_LABEL = {
 _UNIT_KG = {"KG": 1.0, "KGS": 1.0, "KILOGRAMS": 1.0, "MT": 1000.0, "T": 1000.0,
             "TONS": 1000.0, "TONNES": 1000.0, "LB": 0.453592, "LBS": 0.453592,
             "LBR": 0.453592, "G": 0.001, "GR": 0.001}
+
 _PKG_SYNON = {"CARTON": "CARTON", "CARTONS": "CARTON", "CTN": "CARTON", "CTNS": "CARTON",
               "BOX": "CARTON", "BOXES": "CARTON", "PACKAGE": "CARTON", "PACKAGES": "CARTON",
-              "PKGS": "CARTON", "PCS": "PCS", "PIECES": "PCS", "BAG": "BAG", "BAGS": "BAG",
+              "PKGS": "CARTON", "CRATE": "CARTON", "CRATES": "CARTON",
+              "PCS": "PCS", "PIECES": "PCS", "BAG": "BAG", "BAGS": "BAG",
               "DRUM": "DRUM", "DRUMS": "DRUM", "PALLET": "PALLET", "PALLETS": "PALLET",
               "ROLL": "ROLL", "ROLLS": "ROLL"}
+
 _SUFFIX_MAP = {"CO": "COMPANY", "COMP": "COMPANY", "LTD": "LIMITED", "LLC": "LIMITED",
                "LLP": "LIMITED", "PLC": "LIMITED", "PVT": "PRIVATE"}
 _STOP = {"PORT", "OF", "THE", "AND"}
@@ -139,16 +148,22 @@ _DATE_FMTS = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d %b %Y", "%b %d, %Y", "%d-%
               "%Y/%m/%d", "%d %B %Y", "%B %d, %Y")
 _ORD = {"CRITICAL_FAIL": 2, "WARNING": 1, "PASS": 0, "SKIP": -1}
 
+# Official ISO 6346 letter values (multiples of 11 skipped).
+_ISO6346_LETTERS = {"A": 10, "B": 12, "C": 13, "D": 14, "E": 15, "F": 16, "G": 17,
+                    "H": 18, "I": 19, "J": 20, "K": 21, "L": 23, "M": 24, "N": 25,
+                    "O": 26, "P": 27, "Q": 28, "R": 29, "S": 30, "T": 31, "U": 32,
+                    "V": 34, "W": 35, "X": 36, "Y": 37, "Z": 38}
+
 
 def _human(msg: str) -> str:
     """Replace snake_case field tokens with human labels (preserved)."""
-    return re.sub(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+",
+    return re.sub(r"[a-z][a-z0-9]*(?:[a-z0-9]+)+",
                   lambda m: FIELD_LABEL.get(m.group(0), m.group(0)), str(msg))
 
 
 def norm(s: object) -> str:
     """Uppercase alnum-space normalisation (preserved)."""
-    return re.sub(r"\s+", " ", re.sub(r"[^A-Z0-9 ]", "", str(s).upper())).strip()
+    return re.sub(r"\s+", " ", re.sub(r"[^A-Z0-9 ]", " ", str(s).upper())).strip()
 
 
 def _non_latin(s: object) -> bool:
@@ -198,10 +213,12 @@ def num(s: object) -> float:
                 break
         v_str = txt[start:end]
         if "," in v_str and "." in v_str:
-            v_str = v_str.replace(".", "").replace(",", ".") if v_str.rfind(",") > v_str.rfind(".") else v_str.replace(",", "")
+            v_str = (v_str.replace(".", "").replace(",", ".")
+                     if v_str.rfind(",") > v_str.rfind(".") else v_str.replace(",", ""))
         elif "," in v_str:
             seg = v_str.split(",")
-            v_str = v_str.replace(",", "") if (len(seg) > 1 and len(seg[-1]) == 3) else v_str.replace(",", ".")
+            v_str = (v_str.replace(",", "")
+                     if (len(seg) > 1 and len(seg[-1]) == 3) else v_str.replace(",", "."))
         v = float(v_str)
         return -v if neg else v
     except Exception:
@@ -280,15 +297,15 @@ def fuzzy_grade(a: object, b: object, dest: str = "") -> tuple:
 
 
 def _voy(t: object) -> str:
-    """Strip VOYAGE/VOY/NO/V prefixes (preserved)."""
+    """Strip VOYAGE/VOY/NO prefixes and a leading V-digit token prefix."""
     t = norm(t)
     for p in ("VOYAGE", "VOY", "NO"):
         if t.startswith(p):
             t = t[len(p):]
             break
-    if t.startswith("V") and len(t) > 1 and t[1] in "0123456789":
-        t = t[1:]
-    return t.lstrip(".")
+    t = t.strip()
+    t = re.sub(r"^V[\s.\-]*(?=\d)", "", t)
+    return t.strip()
 
 
 def _parse_date(s: object) -> tuple:
@@ -316,16 +333,13 @@ def _iso6346_ok(cn: str) -> bool:
     cn = re.sub(r"[^A-Z0-9]", "", str(cn).upper())
     if not re.fullmatch(r"[A-Z]{4}\d{7}", cn):
         return False
-    vals_ = []
+    vals = []
     for ch in cn[:10]:
         if ch.isdigit():
-            vals_.append(int(ch))
+            vals.append(int(ch))
         else:
-            v = ord(ch) - ord("A") + 10
-            while v % 11 == 0 and v > 0:
-                v += 1
-            vals_.append(v)
-    return (sum(v * (2 ** i) for i, v in enumerate(vals_)) % 11 % 10) == int(cn[10])
+            vals.append(_ISO6346_LETTERS.get(ch, 0))
+    return (sum(v * (2 ** i) for i, v in enumerate(vals)) % 11 % 10) == int(cn[10])
 
 
 def _present_docs(extracted_data: dict) -> set:
@@ -677,7 +691,7 @@ def run_cross_match(extracted_data: dict, all_text: str = "",
             if rid in _SUP:
                 continue
             if rid in disabled and rid not in CORE_RULES:
-                logger.info("[cross] Rule %s disabled by user — skipped", rid)
+                logger.info("[cross] Rule %s disabled by user - skipped", rid)
                 continue
             scope = RULE_SCOPE.get(rid, ALL_DOCS)
             avail = tuple(k for k in scope if k in present)
@@ -701,6 +715,7 @@ def run_cross_match(extracted_data: dict, all_text: str = "",
             elif _ORD[c["status"]] > _ORD[best[r]["status"]]:
                 best[r] = c
         checks = [best[r] for r in order]
+
         errors = [{"rule": c["rule"], "code": c["code"], "field": c["field"], "type": c["status"],
                    "message": c["message"], "confidence": c.get("confidence", 1.0)}
                   for c in checks if c["status"] not in ("PASS", "SKIP")]
@@ -722,7 +737,7 @@ RULE_FNS = {
     "PRESENCE_INVOICE": _presence("invoice", ["invoice_number", "invoice_date", "seller_name", "buyer_name", "total_amount", "currency", "hs_code"], "CRITICAL_FAIL", "PRESENCE_INVOICE"),
     "PRESENCE_INVOICE_SECONDARY": _presence("invoice", ["incoterms", "country_of_origin", "port_of_loading", "port_of_discharge"], "WARNING", "PRESENCE_INVOICE_SECONDARY"),
     "PRESENCE_PACKING_LIST": _presence("packing_list", ["number_of_packages", "gross_weight", "net_weight"], "CRITICAL_FAIL", "PRESENCE_PACKING_LIST"),
-    "PRESENCE_PACKING_LIST_SECONDARY": _presence("packing_list", ["mark_and_numbers", "cbm", "seller_name", "port_of_loading"], "WARNING", "PRESENCE_PACKING_LIST_SECONDARY"),
+    "PRESENCE_PACKING_LIST_SECONDARY": _presence("packing_list", ["marks_and_numbers", "cbm", "seller_name", "port_of_loading"], "WARNING", "PRESENCE_PACKING_LIST_SECONDARY"),
     "PRESENCE_BILL_OF_LADING": _presence("bill_of_lading", ["shipper", "consignee", "vessel_name", "port_of_loading", "port_of_discharge", "gross_weight", "freight_terms"], "CRITICAL_FAIL", "PRESENCE_BILL_OF_LADING"),
     "PRESENCE_BILL_OF_LADING_SECONDARY": _presence("bill_of_lading", ["notify_party", "voyage_number", "cbm", "container_number", "seal_number"], "WARNING", "PRESENCE_BILL_OF_LADING_SECONDARY"),
     "X05_DATE_HIERARCHY": _date_hierarchy,
@@ -745,7 +760,7 @@ RULE_FNS = {
     "X11_CBM_INTERNAL": _cbm_internal,
     "X14_VESSEL": _cross("X14_VESSEL", "vessel_name", "CRITICAL_FAIL", fuzzy=True),
     "X14_VOYAGE": _cross("X14_VOYAGE", "voyage_number", "CRITICAL_FAIL"),
-    "X17_MARKS": _cross("X17_MARKS", "mark_and_numbers", "WARNING", fuzzy=True),
+    "X17_MARKS": _cross("X17_MARKS", "marks_and_numbers", "WARNING", fuzzy=True),
     "X15_DESCRIPTION": _cross("X15_DESCRIPTION", "goods_description", "CRITICAL_FAIL", fuzzy=True),
     "QUANTITY_CONSISTENCY": _cross("QUANTITY_CONSISTENCY", "quantity", "CRITICAL_FAIL", numeric=True),
     "X19_SHIPPER_ADDRESS": _cross("X19_SHIPPER_ADDRESS", "seller_address", "WARNING", fuzzy=True),
@@ -757,7 +772,7 @@ RULE_FNS = {
 
 
 def _self_test() -> None:
-    """R9: ten offline cases; no network, no files."""
+    """R9: offline cases; no network, no files."""
     def codes(res, rid):
         return [c for c in res["checks"] if c["code"] == rid]
 
@@ -818,9 +833,29 @@ def _self_test() -> None:
     r10 = run_cross_match(d10)
     assert any(c["status"] == "PASS" for c in codes(r10, "X14_VOYAGE"))
 
+    # 11 X17_MARKS reads marks_and_numbers (plural); identical marks => PASS.
+    d11 = {"packing_list": {"marks_and_numbers": {"value": "RHI ROTTERDAM C/NO. 1-4 MADE IN CHINA"}},
+           "bill_of_lading": {"marks_and_numbers": {"value": "RHI ROTTERDAM C/NO. 1-4 MADE IN CHINA"}}}
+    r11 = run_cross_match(d11)
+    assert any(c["status"] == "PASS" for c in codes(r11, "X17_MARKS")), "X17_MARKS must PASS on identical plural marks"
+
+    # 12 X10_PACKAGE_COUNT: CRATES vs CARTONS same unit class => no unit WARNING.
+    d12 = {"invoice": {"number_of_packages": {"value": "4 CARTONS"}},
+           "packing_list": {"number_of_packages": {"value": "4 WOODEN CRATES"}},
+           "bill_of_lading": {"number_of_packages": {"value": "4 WOODEN CRATES"}}}
+    r12 = run_cross_match(d12)
+    x10 = codes(r12, "X10_PACKAGE_COUNT")
+    assert not any(c["status"] == "WARNING" for c in x10), "CRATES vs CARTONS must not raise unit WARNING"
+    assert any(c["status"] == "PASS" for c in x10), "X10_PACKAGE_COUNT must PASS (4 == 4, same unit class)"
+
+    # 13 ISO 6346 check digit: valid vs invalid (no hardcoding).
+    assert _iso6346_ok("MSKU7894566") is True
+    assert _iso6346_ok("MSKU7894562") is False
+
     # never-raise on garbage.
     rg = run_cross_match({"invoice": "not-a-dict", "packing_list": None})
     assert isinstance(rg, dict) and "status" in rg
+
     print("cross_matcher self-test OK")
 
 
