@@ -65,9 +65,9 @@ _CLAUSE_RE = re.compile(
 _CLAUSE_GUARDED = {"bl_date", "invoice_date", "packing_date", "invoice_number",
                    "lc_date", "expiry_date", "presentation_date", "lc_number"}
 _LINE_HEADER_RE = re.compile(r"(?i)(unit\s*price|price\s*per|qty|quantity)")
-_DATE = r"(\d{4}-\d{2}-\d{2}|\d{1,2}[/-.]\d{1,2}[/-.]\d{2,4}|[A-Za-z]+ \d{1,2}[.,]?\s*\d{4})"
+_DATE = r"(\d{4}-\d{2}-\d{2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|[A-Za-z]+ \d{1,2}[.,]?\s*\d{4})"
 _ISO_CONT_RE = re.compile(r"\b([A-Z]{4}\d{7})\b")
-_VOY_TOKEN_RE = re.compile(r"(?i)\bV[.-\s]?(\d{3,}[A-Z0-9]*)\b")
+_VOY_TOKEN_RE = re.compile(r"(?i)\bV[-.\s]?(\d{3,}[A-Z0-9]*)\b")
 _PKG_IN_DESC_RE = re.compile(r"(?i)\b(\d+)\s+(WOODEN\s+CRATES|CRATES|CARTONS|CTNS|PACKAGES|PALLETS|BAGS|DRUMS|BOXES)\b")
 _PKG_TOTAL_RE = re.compile(
     r"(?i)(?:TOTAL|NUMBER|NO)\s+(?:OF\s+)?(?:PACKAGES|CARTONS|CRATES|CTNS|PALLETS|BAGS|DRUMS|BOXES)[^\d\n]{0,10}(\d+)")
