@@ -288,7 +288,7 @@ def _extract_targeted(text: str) -> Dict[str, str]:
     put("issuing_bank", _grab(text, r"ISSUING\s+BANK") or raw.get("issuing_bank"))
 
     # References / numbers
-        for fld, lab in (("invoice_number", r"INVOICE\s*(?:NO|NUMBER|NUM|#)"),
+    for fld, lab in (("invoice_number", r"INVOICE\s*(?:NO|NUMBER|NUM|#)"),
                      ("bl_number", r"(?:B/L|BILL\s+OF\s+LADING)\s*(?:NO|NUMBER|#)"),
                      ("lc_number", r"(?:L/C|LC|CREDIT)\s*(?:NO|NUMBER|#)"),
                      ("awb_number", r"(?:AWB|AIR\s+WAYBILL)\s*(?:NO|NUMBER|#)"),
