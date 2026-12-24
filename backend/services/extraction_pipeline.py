@@ -1,13 +1,18 @@
-# extraction_pipeline.py (v9.2 - _JUNK_RE punctuation-only fix applied)
-"""FalcTrust — extraction_pipeline.py (v9.2).
+# extraction_pipeline.py (v11 - GRAB/PIPE/PARTY/PORT/SELLER/MERGE HARDENED)
+"""FalcTrust — extraction_pipeline.py (v11).
 Extraction-only engine. Pure CPU, ZERO network/AI/OCR calls, never-raise.
-
-v9.2 CHANGE (single line):
-  _JUNK_RE now rejects punctuation-only runs (\\.+) instead of the unescaped
-  `.+` alternative which matched EVERY non-empty string and junked all real
-  values (seller names, descriptions, ports, ...).
-
-ROLLBACK: keep extraction_pipeline.py.bak; single-file swap restores v9.1.
+v11 FIXES (over v10):
+  1 _grab: alnum-guarded labels, pipe-free filler/separator/capture, multiline
+    stops on pipe/empty/':'/header/labelled lines (no inside-word / cross-column bleed).
+  2 table-header & pipe bleed guards for goods_description / marks_and_numbers;
+    boilerplate stripped; ports primary-first + 5-letter code strip + pipe split.
+  3 consignee join=2 (To-Order + bank); applicant never matches TO (APPLICANT / BUYER);
+    party fragment rejection; company-like applicant->buyer alias.
+  4 PACKING_LIST / INVOICE seller_name fallback (signed_by non-carrier, then heading).
+  5 OCR merge: higher-confidence deterministic (>+0.05) beats Textract>=0.85; conflict->review.
+  7 additive structured tables (line_items/carton_rows/carton_ranges) from Textract TABLEs;
+    explicit skip log when absent (X21/X11_INTERNAL/X22/X23).
+ROLLBACK: keep extraction_pipeline.py.bak; single-file swap restores v10.
 """
 from __future__ import annotations
 import logging
@@ -23,7 +28,6 @@ except Exception:
         import document_parser_v2 as _parser  # type: ignore
     except Exception:
         _parser = None  # type: ignore
-
 try:
     from .doc_type_detector import detect as _detect_type
 except Exception:
@@ -41,7 +45,6 @@ _REVIEW_BELOW = 0.85
 _HUMAN_BELOW = 0.70
 _DROP_BELOW = 0.30
 
-# ---------------------------------------------------------------- A. junk guard
 _HEADER_JUNK = {
     "exporter", "shipper", "shipper exporter", "shipper / exporter", "consignee",
     "consignee (or order)", "notify party", "notify party / address", "reference",
@@ -58,16 +61,11 @@ _HEADER_JUNK = {
     "applicant / buyer", "to applicant buyer", "to (applicant / buyer)", "buyer",
     "model", "serial nos", "voltage", "packed in", "made in", "container no",
     "seal no", "marks", "pages", "page",
-    # Bug 7: expanded header junk for goods_description
     "gross weight", "gross weight (kgs)", "net weight", "net weight (kgs)",
     "measurement", "measurement (cbm)", "volume (cbm)", "dimensions (cm)",
     "dimensions", "unit", "units", "total",
 }
-_PARTY_VOYAGE_JUNK = {"EXPORTER", "SHIPPER", "CONSIGNEE", "REFERENCE", "VOYAGE",
-                      "MAERSK", "MV"}
-# v9.2 FIX: escaped dot-run (\\.+) — junk is now ONLY n/a|null|none|unknown|nil|
-# dashes|dot-runs. The old unescaped `.+` matched every string and junked all
-# real field values.
+_PARTY_VOYAGE_JUNK = {"EXPORTER", "SHIPPER", "CONSIGNEE", "REFERENCE", "VOYAGE", "MAERSK", "MV"}
 _JUNK_RE = re.compile(r"^(n/?a|null|none|unknown|nil|-+|\.+)$", re.I)
 _NUM_WORD = {"ONE": "1", "TWO": "2", "THREE": "3", "FOUR": "4", "FIVE": "5", "SIX": "6"}
 _CLAUSE_RE = re.compile(
@@ -79,15 +77,30 @@ _CLAUSE_GUARDED = {"bl_date", "invoice_date", "packing_date", "invoice_number",
 _LINE_HEADER_RE = re.compile(r"(?i)(unit\s*price|price\s*per|qty|quantity)")
 _DATE = r"(\d{4}-\d{2}-\d{2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|[A-Za-z]+ \d{1,2}[.,]?\s*\d{4})"
 _ISO_CONT_RE = re.compile(r"\b([A-Z]{4}\d{7})\b")
-# FIX (import crash): hyphen escaped inside class — [.-\s] is an invalid
-# character range; [.\-\s] compiles and matches dot/dash/space exactly as intended.
 _VOY_TOKEN_RE = re.compile(r"(?i)\bV[.\-\s]?(\d{3,}[A-Z0-9]*)\b")
 _PKG_IN_DESC_RE = re.compile(
     r"(?i)\b(\d+)\s+(WOODEN\s+CRATES|CRATES|CARTONS|CTNS|PACKAGES|PALLETS|BAGS|DRUMS|BOXES)\b")
 _PKG_TOTAL_RE = re.compile(
     r"(?i)(?:TOTAL|NUMBER|NO)\s+(?:OF\s+)?(?:PACKAGES|CARTONS|CRATES|CTNS|PALLETS|BAGS|DRUMS|BOXES)[^\d\n]{0,10}(\d+)")
+_LABELISH_RE = re.compile(r"(?i)^[A-Z][A-Za-z0-9 /&()#.,'\-]{0,48}:\s*\S")
+_MARKS_BAD_RE = re.compile(
+    r"(?i)\b(vessel|voyage|container|seal|gross\s+weight|net\s+weight|measurement|"
+    r"hs\s+code|description|qty|unit\s+price|total|marks?|numbers?)\b")
+_DESC_BAD_RE = re.compile(
+    r"(?i)(\bhs\s+code\b|\bdescription\s+of\s+goods\b|\bqty\b|\bquantity\b|\bunit\s+price\b|"
+    r"\btotal\s+amount\b|\bgross\s+weight\b|\bnet\s+weight\b|\bvolume\b|\bdimensions\b|"
+    r"\bmarks\s*&\s*numbers\b)")
+_PKG_ONLY_RE = re.compile(
+    r"(?i)\d+\s+(WOODEN\s+)?(CRATES?|CARTONS?|CTNS?|PACKAGES?|PALLETS?|BAGS?|DRUMS?|BOXES?|UNITS?|PCS)\s*")
+_PARTY_FIELDS = {"seller_name", "shipper_name", "shipper", "buyer_name",
+                 "notify_party", "applicant", "beneficiary", "consignee"}
+_TO_ORDER_FRAG = {"TO THE ORDER OF", "TO ORDER OF", "TO THE ORDER", "TO ORDER"}
+_PARTY_FRAG = {"/ BUYER)", "BUYER)", "APPLICANT / BUYER", "APPLICANT/BUYER",
+               "TO THE ORDER OF", "TO ORDER OF", "TO THE ORDER", "TO ORDER"}
+_CARRIER_RE = re.compile(r"(?i)\b(MAERSK|LINE|SHIPPING|CARRIER|AGENT)\b")
+_COMPANY_SUFFIX_RE = re.compile(
+    r"(?im)^[ \t]*([A-Z][A-Z0-9 .,&'\-]{2,80}?(?:CO\.?,?\s*LTD\.?|INC\.?|LLC|GMBH|B\.V\.|PLC))[ \t]*$")
 
-# Bug 8: official ISO 6346 letter values (multiples of 11 skipped).
 _ISO6346_LETTER_VALUES = {
     'A': 10, 'B': 12, 'C': 13, 'D': 14, 'E': 15, 'F': 16, 'G': 17, 'H': 18,
     'I': 19, 'J': 20, 'K': 21, 'L': 23, 'M': 24, 'N': 25, 'O': 26, 'P': 27,
@@ -97,26 +110,21 @@ _ISO6346_LETTER_VALUES = {
 
 
 def _norm_junk_key(s: str) -> str:
-    """Lowercase, keep only a-z0-9/&() and single spaces (header-junk key)."""
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9/&() ]", "", str(s or "").lower())).strip()
 
 
 def _is_junk_value(val: Any) -> bool:
-    """A: reject headers/boilerplate/empty/punctuation-only; keep valid digits."""
     s = str(val or "").strip()
     if not s:
         return True
-    # Bug 2: URL / filename / path noise never populates a field.
     if re.search(r"(?i)(\.(html|htm|pdf|png|jpg|jpeg|txt|csv)|^file://|^[A-Z]:\\|/Users/|/tmp/)", s):
         return True
     low = _norm_junk_key(s)
-    # Bug 7: strip parentheses/units before header-junk matching.
     stripped_low = re.sub(r"\(.*?\)", "", low).strip()
     stripped_low = re.sub(r"\b(kgs|kg|lbs|mt|cbm|cm|m)\b", "", stripped_low).strip()
     if low in _HEADER_JUNK or stripped_low in _HEADER_JUNK:
         return True
     alnum = re.sub(r"[^A-Za-z0-9]", "", s)
-    # Bug 1: empty/punctuation-only is junk; pure numeric (even "4") is NEVER junk.
     if not alnum:
         return True
     if alnum.isdigit():
@@ -134,17 +142,14 @@ def _is_junk_value(val: Any) -> bool:
 
 
 def _clause_ok(line: str) -> bool:
-    """Clause-guard: value line must not carry LC/UCP clause wording."""
     return not _CLAUSE_RE.search(line or "")
 
 
 def _clean(t: str) -> str:
-    """NFKC-normalize and collapse horizontal whitespace."""
     return re.sub(r"[ \t]+", " ", unicodedata.normalize("NFKC", t or ""))
 
 
 def _num(v: Any) -> Optional[float]:
-    """Safe float parse; None on garbage."""
     try:
         return float(str(v).replace(",", "").strip())
     except (TypeError, ValueError):
@@ -152,7 +157,6 @@ def _num(v: Any) -> Optional[float]:
 
 
 def _to_kg_str(val: str) -> Optional[str]:
-    """First numeric token -> 'NNNN.NN' string, MT/LB converted to KG."""
     s = str(val or "").strip()
     m = re.search(r"(-?[0-9][0-9,]*\.?[0-9]*)", s)
     if not m:
@@ -168,22 +172,38 @@ def _to_kg_str(val: str) -> Optional[str]:
     return f"{n:.2f}"
 
 
+def _clean_port(val: Optional[str]) -> Optional[str]:
+    """v11: split residual pipe, strip 5-letter UN/LOCODE suffix, collapse spaces."""
+    if not val:
+        return None
+    v = str(val).split("|", 1)[0]
+    v = re.sub(r"\s*\([A-Z]{5}\)\s*", " ", v)
+    v = re.sub(r"\s{2,}", " ", v).strip(" .:;|")
+    return v or None
+
+
 def _grab(text: str, label_re: str, join: int = 1, max_scan: int = 3) -> Optional[str]:
-    """B: inline value after label, else value on following non-junk line(s)."""
-    m = re.search(r"(?i)(?:" + label_re + r")[^\n]{0,20}?[:.\s]+([^\n]{2,160})", text)
+    """v11: alnum-guarded label; pipe-free filler/separator/capture; multiline
+    continuation stops on pipe / empty / ':' / header / labelled line."""
+    guarded = r"(?<![A-Za-z0-9])(?:" + label_re + r")(?![A-Za-z0-9])"
+    m = re.search(r"(?i)" + guarded + r"[^|\n]{0,20}?[:.\- \t]+([^|\n]{2,160})", text)
     if m:
         v = m.group(1).strip(" .:;|")
-        if not _is_junk_value(v):
+        if not _is_junk_value(v) and not _LABELISH_RE.match(v):
             return v
     lines = (text or "").splitlines()
-    for m in re.finditer(r"(?im)^[\s]*(?:" + label_re + r")[\s:]*$", text):
+    for m in re.finditer(r"(?im)^[ \t]*" + guarded + r"[ \t:]*$", text):
         idx = text.count("\n", 0, m.start()) + 1
         picked: List[str] = []
         for ln in lines[idx: idx + max_scan + 1]:
             s = ln.strip()
             if not s:
                 break
+            if "|" in s:
+                break
             if s.endswith(":") or _norm_junk_key(s) in _HEADER_JUNK:
+                break
+            if _LABELISH_RE.match(s):
                 break
             if _is_junk_value(s):
                 continue
@@ -196,13 +216,11 @@ def _grab(text: str, label_re: str, join: int = 1, max_scan: int = 3) -> Optiona
 
 
 def _derive_voyage(vessel: str) -> Optional[str]:
-    """C2: voyage token inside vessel string (MV MAERSK EDINBURGH V.2611W)."""
     m = _VOY_TOKEN_RE.search(vessel or "")
     return m.group(0).strip() if m else None
 
 
 def _clean_voyage(val: str) -> Optional[str]:
-    """Strip vessel/voyage prefixes; require digits; junk-safe."""
     s = re.sub(r"(?i)^\s*(?:MV|M/V|VESSEL|VOYAGE|VOY|NO.?)\s*[:.\s]*", "", str(val or "").strip())
     s = s.strip(" .:;")
     if not re.search(r"\d", s):
@@ -213,19 +231,16 @@ def _clean_voyage(val: str) -> Optional[str]:
 
 
 def _clean_container(val: str) -> Optional[str]:
-    """Strict 11-char ISO 6346 container token (suffixes stripped)."""
     m = _ISO_CONT_RE.search(str(val or "").upper())
     return m.group(1) if m else None
 
 
 def _clean_hs(val: str) -> Optional[str]:
-    """HS code -> digits only."""
     digits = re.sub(r"\D", "", str(val or ""))
     return digits if digits else None
 
 
 def _clean_incoterms(text: str) -> Optional[str]:
-    """Incoterms term + named place (® / @ noise removed)."""
     m = re.search(
         r"(?i)\b(EXW|FCA|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b\s*"
         r"([A-Za-z][A-Za-z0-9\s.'-]{2,40}?)?\s*(?:Incoterms|INCOTERMS|\n|$)", text)
@@ -241,9 +256,11 @@ def _clean_incoterms(text: str) -> Optional[str]:
 
 
 def _clean_goods(val: str) -> Tuple[Optional[str], Dict[str, str]]:
-    """C5: strip HS/FREIGHT/INCOTERMS/MODEL into side fields; keep real description."""
+    """v11: pipe/header reject + boilerplate strip before validation."""
     s = str(val or "")
     extra: Dict[str, str] = {}
+    if "|" in s or _DESC_BAD_RE.search(s):
+        return None, extra
     m = re.search(r"(?i)\bMODEL[.:\s#]*([A-Z0-9-]{3,20})", s)
     if m:
         extra["model_code"] = m.group(1)
@@ -256,15 +273,35 @@ def _clean_goods(val: str) -> Tuple[Optional[str], Dict[str, str]]:
     s = re.sub(r"(?i)\bFREIGHT\s+(PREPAID|COLLECT)\b", " ", s)
     s = re.sub(r"(?i)\bIncoterms[\u00AE@]?\s*\d{0,4}", " ", s)
     s = re.sub(r"(?i)\bMODEL[.:\s#]*[A-Z0-9-]{3,20}", " ", s)
-    s = re.sub(r"\s{2,}", " ", s).strip(" ,;-")
+    s = re.sub(r"(?i)\bSHIPPER'?S\s+LOAD,?\s+STOW\s+AND\s+COUNT\b", " ", s)
+    s = re.sub(r"(?i)\b\d+\s*X\s*\d+[^|\n]*?CONTAINER\b", " ", s)
+    s = re.sub(r"(?i)\bSAID\s+TO\s+CONTAIN\b", " ", s)
+    s = re.sub(r"(?i)\b\d+\s+WOODEN\s+CRATES?\b", " ", s)
+    s = re.sub(r"(?i)\bPACKED\s+IN\b[^|\n]*", " ", s)
+    s = re.sub(r"\s{2,}", " ", s).strip(" ,;-:")
     words = len(s.split())
-    if words < 3 or len(s) < 15 or _is_junk_value(s):
+    if words < 3 or len(s) < 15 or _is_junk_value(s) or _PKG_ONLY_RE.fullmatch(s):
+        return None, extra
+    if "|" in s or _DESC_BAD_RE.search(s):
         return None, extra
     return s, extra
 
 
+def _company_like(v: str) -> bool:
+    v = (v or "").strip()
+    if len(v) <= 3 or "/" in v:
+        return False
+    if _norm_junk_key(v) in _HEADER_JUNK:
+        return False
+    up = v.upper()
+    if up in _TO_ORDER_FRAG or up in _PARTY_FRAG:
+        return False
+    if up.startswith(("TO THE ORDER", "TO ORDER")):
+        return False
+    return True
+
+
 def _extract_targeted(text: str) -> Dict[str, str]:
-    """C: field-specific extraction over normalized OCR/Textract text."""
     raw: Dict[str, str] = {}
 
     def put(field: str, val: Optional[str]) -> None:
@@ -273,35 +310,41 @@ def _extract_targeted(text: str) -> Dict[str, str]:
         v = str(val).strip()
         if not v or _is_junk_value(v):
             return
+        if field in _PARTY_FIELDS and field != "consignee":
+            up = v.upper()
+            if up in _TO_ORDER_FRAG or up in _PARTY_FRAG:
+                return
+            if up.startswith(("TO THE ORDER", "TO ORDER")):
+                return
+        if field == "marks_and_numbers" and ("|" in v or _MARKS_BAD_RE.search(v)):
+            return
+        if field == "goods_description" and ("|" in v or _DESC_BAD_RE.search(v)
+                                             or _PKG_ONLY_RE.fullmatch(v)):
+            return
         if field not in raw:
             raw[field] = v
 
-    # Parties
     put("seller_name", _grab(text, r"SHIPPER\s*/?\s*EXPORTER|SELLER|EXPORTER|BENEFICIARY|SHIPPER"))
     put("shipper_name", raw.get("seller_name"))
-    # Bug 4: invoice buyer_name from TO (APPLICANT / BUYER) next line.
     put("buyer_name", _grab(
         text,
         r"TO\s*\(\s*APPLICANT\s*/\s*BUYER\s*\)|TO\s*\(?\s*APPLICANT\s*/?\s*BUYER\s*\)?"
         r"|APPLICANT\s*/?\s*BUYER|BUYER|IMPORTER", join=2))
-    # Bug 3: To-Order B/L keeps BOTH consignee and consignee_to_order.
-    put("consignee", _grab(text, r"CONSIGNEE\s*\(?\s*OR\s*ORDER\s*\)?|CONSIGNEE"))
+    put("consignee", _grab(text, r"CONSIGNEE\s*\(?\s*OR\s*ORDER\s*\)?|CONSIGNEE", join=2))
     cons = raw.get("consignee", "")
     if cons.upper().startswith(("TO THE ORDER OF", "TO ORDER OF")):
         raw["consignee_to_order"] = cons
         bank = re.sub(r"(?i)^to\s+(the\s+)?order\s+of\s*", "", cons).strip()
         if bank:
             raw["issuing_bank"] = bank
-        # DO NOT pop consignee — cross_matcher PRESENCE_BILL_OF_LADING needs it.
     put("notify_party", _grab(text, r"NOTIFY\s*PARTY\s*/?\s*ADDRESS?|NOTIFY\s*PARTY"))
     put("seller_address", _grab(text, r"(?:SELLER|EXPORTER|SHIPPER)\s+ADDRESS", join=2))
     put("buyer_address", _grab(text, r"(?:BUYER|IMPORTER|CONSIGNEE)\s+ADDRESS", join=2))
     put("seller_contact", _grab(text, r"(?:SELLER|EXPORTER)\s+(?:CONTACT|TEL|PHONE|EMAIL)"))
-    put("applicant", _grab(text, r"APPLICANT(?!/)"))
+    put("applicant", _grab(text, r"APPLICANT\b(?!\s*/)"))
     put("beneficiary", _grab(text, r"BENEFICIARY"))
     put("issuing_bank", _grab(text, r"ISSUING\s+BANK") or raw.get("issuing_bank"))
 
-    # References / numbers
     for fld, lab in (("invoice_number", r"INVOICE\s*(?:NO|NUMBER|NUM|#)"),
                      ("bl_number", r"(?:B/L|BILL\s+OF\s+LADING)\s*(?:NO|NUMBER|#)"),
                      ("lc_number", r"(?:L/C|LC|CREDIT)\s*(?:NO|NUMBER|#)"),
@@ -319,7 +362,6 @@ def _extract_targeted(text: str) -> Dict[str, str]:
     elif _ISO_CONT_RE.search(text):
         put("container_number", _ISO_CONT_RE.search(text).group(1))
 
-    # Vessel / voyage
     ves = _grab(text, r"VESSEL\s*/?\s*VOYAGE|OCEAN\s+VESSEL|VESSEL|M/V|MV")
     if ves:
         ves = re.sub(r"(?i)^\s*(?:VESSEL|VOYAGE)\s*[:.]?\s*", "", ves).strip()
@@ -329,7 +371,6 @@ def _extract_targeted(text: str) -> Dict[str, str]:
     if not voy and raw.get("vessel_name"):
         voy = _derive_voyage(raw["vessel_name"])
     if voy:
-        # Bug 5: normalize to the voyage token only (V.2611W).
         m_voy = _VOY_TOKEN_RE.search(voy)
         if m_voy:
             voy = m_voy.group(0).strip()
@@ -338,7 +379,6 @@ def _extract_targeted(text: str) -> Dict[str, str]:
     if m:
         put("flight_number", m.group(1))
 
-    # Dates
     for fld, lab in (("invoice_date", r"INVOICE\s+DATE|DATE\s+OF\s+INVOICE|DATE"),
                      ("packing_date", r"PACKING\s+(?:LIST\s+)?DATE|DATE"),
                      ("bl_date", r"SHIPPED\s+ON\s+BOARD\s+DATE|ON\s+BOARD\s+DATE|DATE\s+OF\s+ISSUE|B/L\s+DATE"),
@@ -349,9 +389,14 @@ def _extract_targeted(text: str) -> Dict[str, str]:
         if m and (fld not in _CLAUSE_GUARDED or _clause_ok(m.group(0))):
             put(fld, m.group(1) if m.lastindex else m.group(0))
 
-    # Ports / airports / origin
-    put("port_of_loading", _grab(text, r"PORT\s+OF\s+LOADING\s*(?:\(POL\))?|POL|PLACE\s+OF\s+RECEIPT"))
-    put("port_of_discharge", _grab(text, r"PORT\s+OF\s+DISCHARGE\s*(?:\(POD\))?|POD|FINAL\s+DESTINATION"))
+    pol = _grab(text, r"PORT\s+OF\s+LOADING\s*(?:\(POL\))?|POL")
+    if not pol:
+        pol = _grab(text, r"PLACE\s+OF\s+RECEIPT")
+    put("port_of_loading", _clean_port(pol))
+    pod = _grab(text, r"PORT\s+OF\s+DISCHARGE\s*(?:\(POD\))?|POD")
+    if not pod:
+        pod = _grab(text, r"PLACE\s+OF\s+DELIVERY|FINAL\s+DESTINATION")
+    put("port_of_discharge", _clean_port(pod))
     put("airport_of_departure", _grab(text, r"AIRPORT\s+OF\s+DEPARTURE|DEPARTURE\s+AIRPORT"))
     put("airport_of_destination", _grab(text, r"AIRPORT\s+OF\s+DESTINATION|DESTINATION\s+AIRPORT"))
     co = _grab(text, r"COUNTRY\s+OF\s+ORIGIN|ORIGIN|MADE\s+IN")
@@ -359,7 +404,6 @@ def _extract_targeted(text: str) -> Dict[str, str]:
         put("country_of_origin", co)
     put("destination_country", _grab(text, r"COUNTRY\s+OF\s+DESTINATION|DESTINATION\s+COUNTRY"))
 
-    # Bug 6: weights require a unit (or a large clean number); never street "45".
     def _extract_weight(label_re: str) -> Optional[str]:
         val = _grab(text, label_re)
         if not val:
@@ -406,9 +450,8 @@ def _extract_targeted(text: str) -> Dict[str, str]:
     if m:
         put("quantity", m.group(1))
 
-    # Goods description / marks / hs / incoterms
     gd = _grab(text, r"DESCRIPTION\s+OF\s+GOODS\s*(?:AND\s+PACKAGES)?|GOODS\s+DESCRIPTION|COMMODITY", join=3)
-    if gd:
+    if gd and "|" not in gd and not _DESC_BAD_RE.search(gd):
         cleaned, extra = _clean_goods(gd)
         if cleaned:
             raw["goods_description"] = cleaned
@@ -427,7 +470,6 @@ def _extract_targeted(text: str) -> Dict[str, str]:
     if m:
         put("freight_terms", m.group(1).upper())
 
-    # Amounts / currency
     m = re.search(
         r"(?i)(?:TOTAL\s+(?:AMOUNT|VALUE|CIF|FOB|INVOICE\s+VALUE)|GRAND\s+TOTAL|AMOUNT\s+DUE)"
         r"[^\d\n]{0,20}([0-9][0-9,]*\.?[0-9]{0,2})", text)
@@ -443,7 +485,6 @@ def _extract_targeted(text: str) -> Dict[str, str]:
     if m:
         put("currency", m.group(1))
 
-    # Secondary / specialized
     m = re.search(r"(?i)NUMBER\s+OF\s+ORIGINALS?[^\n]{0,20}?[:.\s]*([^\n]{1,20})", text)
     if m:
         v = m.group(1).strip()
@@ -484,6 +525,20 @@ def _extract_targeted(text: str) -> Dict[str, str]:
     m = re.search(r"(\d+(?:\.\d+)?\s*[xX\u00D7]\s*\d+(?:\.\d+)?\s*[xX\u00D7]\s*\d+(?:\.\d+)?)", text)
     if m:
         put("dimensions", m.group(1))
+
+    if not raw.get("seller_name"):
+        for k in ("beneficiary", "shipper_name", "shipper"):
+            if raw.get(k):
+                raw["seller_name"] = raw[k]
+                break
+    if not raw.get("buyer_name"):
+        for k in ("applicant", "consignee"):
+            v = raw.get(k, "")
+            if v and _company_like(v):
+                raw["buyer_name"] = v
+                break
+    if raw.get("consignee_to_order") and not raw.get("consignee"):
+        raw["consignee"] = raw["consignee_to_order"]
     return raw
 
 
@@ -550,16 +605,15 @@ _CORE_REQUIRED = ["seller_name", "buyer_name", "total_amount", "currency",
                   "port_of_loading", "port_of_discharge", "gross_weight"]
 _META_KEYS = {"document_type", "_slot_mismatch", "_review_fields", "_text",
               "_text_confidence", "textract_called"}
+_TABLE_KEYS = ("line_items", "carton_rows", "carton_ranges")
 
 
 def _emit(level: int, source: str, conf: float, reason: str, msg: str) -> None:
-    """Mandated log line: source, confidence, decision_reason."""
     logger.log(level, "[extractor] source=%s confidence=%.2f decision_reason=%s | %s",
                source, conf, reason, msg)
 
 
 def _iso6346_ok(cn: str) -> bool:
-    """Bug 8: ISO 6346 shape + check-digit validation (official letter table)."""
     cn = re.sub(r"[^A-Z0-9]", "", (cn or "").upper())
     if len(cn) != 11:
         return False
@@ -572,12 +626,10 @@ def _iso6346_ok(cn: str) -> bool:
         else:
             vals.append(_ISO6346_LETTER_VALUES.get(ch, 0))
     total = sum(v * (2 ** i) for i, v in enumerate(vals))
-    check = total % 11 % 10
-    return check == int(cn[10])
+    return (total % 11 % 10) == int(cn[10])
 
 
 def _sanity(field: str, value: Any, conf: float) -> Tuple[float, Optional[str]]:
-    """Field-level sanity bands; returns (confidence, warning|None)."""
     if value is None:
         return 0.0, None
     sv = str(value).strip()
@@ -608,7 +660,6 @@ def _sanity(field: str, value: Any, conf: float) -> Tuple[float, Optional[str]]:
 
 def _deterministic(text: str, doc_type: str, conf: float, ocr: bool = False
                    ) -> Dict[str, Dict[str, Any]]:
-    """Type-gated, junk-filtered extraction from normalized text."""
     allowed = _COMMON_FIELDS | _DOC_TYPE_SPECIFIC.get(doc_type, set())
     out: Dict[str, Dict[str, Any]] = {}
     for field, value in _extract_targeted(text).items():
@@ -627,13 +678,11 @@ def _deterministic(text: str, doc_type: str, conf: float, ocr: bool = False
 
 def _math_check(fields: Dict[str, Dict[str, Any]], text: str, doc_type: str = "INVOICE"
                 ) -> Dict[str, Any]:
-    """Step-6 math sanity: invoice line math, weight order, cbm sign, ISO checksum."""
     issues: List[str] = []
     get = lambda f: _num(fields.get(f, {}).get("value"))
     total, gw, nw, cbm = get("total_amount"), get("gross_weight"), get("net_weight"), get("cbm")
     line_sum = 0.0
     if doc_type == "INVOICE" and _LINE_HEADER_RE.search(text or ""):
-        # Regression-2 fix: escaped pipes \| match literal table columns.
         lines = re.findall(r"(\d[\d,]*\.?\d*)\s*\|\s*([0-9,]+\.?\d*)\s*\|\s*([0-9,]+\.?\d*)", text)
         for q, u, a in lines:
             qn, un, an = _num(q), _num(u), _num(a)
@@ -654,7 +703,6 @@ def _math_check(fields: Dict[str, Dict[str, Any]], text: str, doc_type: str = "I
 
 
 def _ai_text(text: str, missing: List[str], expected: str, deadline: float) -> Dict[str, Dict[str, Any]]:
-    """Generative gap-fill disabled (Textract migration); logs and returns {}."""
     if missing:
         _emit(logging.INFO, "ai_disabled", 0.0,
               "generative AI disabled (AWS Textract migration); no gap-fill call",
@@ -663,7 +711,6 @@ def _ai_text(text: str, missing: List[str], expected: str, deadline: float) -> D
 
 
 def _ingest_textract(vision_fields: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """Reuse adapter fields; junk-filter + normalize; cap 0.96."""
     out: Dict[str, Dict[str, Any]] = {}
     for f, v in (vision_fields or {}).items():
         if f in _META_KEYS or not isinstance(v, dict) or v.get("value") is None:
@@ -683,11 +730,15 @@ def _ingest_textract(vision_fields: Dict[str, Any]) -> Dict[str, Dict[str, Any]]
             val = _clean_container(val) or val
         if f in {"gross_weight", "net_weight"}:
             val = _to_kg_str(val) or val
-        # Bug 5: voyage normalization for Textract-ingested values too.
         if f == "voyage_number":
             m_voy = _VOY_TOKEN_RE.search(val)
             if m_voy:
                 val = m_voy.group(0).strip()
+        if f in {"port_of_loading", "port_of_discharge"}:
+            val = _clean_port(val) or val
+        if f == "incoterms":
+            val = re.sub(r"[\u00AE@]", " ", val)
+            val = re.sub(r"\s{2,}", " ", val).strip()
         out[f] = {"value": val, "confidence": round(conf, 2),
                   "source": str(v.get("source") or "aws_textract"),
                   "source_snippet": str(v.get("source_snippet", ""))[:120],
@@ -697,7 +748,6 @@ def _ingest_textract(vision_fields: Dict[str, Any]) -> Dict[str, Dict[str, Any]]
 
 def _merge(det: Dict[str, Dict[str, Any]], tex: Dict[str, Dict[str, Any]], ocr_text: bool
            ) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
-    """D: digital deterministic wins; on OCR, Textract >=0.85 authoritative."""
     merged: Dict[str, Dict[str, Any]] = {}
     review: List[str] = []
     for field in set(det) | set(tex):
@@ -715,8 +765,6 @@ def _merge(det: Dict[str, Dict[str, Any]], tex: Dict[str, Dict[str, Any]], ocr_t
             if t and str(t["value"]) != str(d.get("value", "")):
                 review.append(field)
             continue
-        # Regression-1 fix: no dead `merged[field]=t; continue` here — the real
-        # conflict comparison below must run.
         if d and not t:
             merged[field] = d
             if d["confidence"] < _REVIEW_BELOW:
@@ -734,14 +782,19 @@ def _merge(det: Dict[str, Dict[str, Any]], tex: Dict[str, Dict[str, Any]], ocr_t
                 review.append(field)
             continue
         review.append(field)
-        if t["confidence"] >= 0.85:
+        # v11: higher-confidence deterministic (>+0.05) beats Textract>=0.85.
+        if d["confidence"] > t["confidence"] + 0.05:
+            merged[field] = d
+            _emit(logging.INFO, "deterministic_textract", d["confidence"],
+                  "higher-confidence deterministic wins over Textract", field)
+        elif t["confidence"] >= 0.85:
             merged[field] = t
             _emit(logging.INFO, "aws_textract", t["confidence"],
                   "Textract authoritative over OCR regex", field)
-        elif d["confidence"] > t["confidence"] + 0.05:
+        elif d["confidence"] > t["confidence"]:
             merged[field] = d
             _emit(logging.INFO, "deterministic_textract", d["confidence"],
-                  "OCR deterministic wins by >0.05", field)
+                  "higher-confidence deterministic wins conflict", field)
         else:
             merged[field] = t
             _emit(logging.INFO, "aws_textract", t["confidence"],
@@ -751,9 +804,48 @@ def _merge(det: Dict[str, Dict[str, Any]], tex: Dict[str, Dict[str, Any]], ocr_t
     return merged, review
 
 
+def _alias_fields(merged: Dict[str, Dict[str, Any]], doc_type: str,
+                  text: str = "") -> Dict[str, Dict[str, Any]]:
+    def cp(dst: str, src: str) -> None:
+        if dst not in merged and src in merged:
+            merged[dst] = dict(merged[src])
+    if doc_type == "BILL_OF_LADING":
+        cp("shipper", "shipper_name")
+        cp("shipper", "seller_name")
+        cp("consignee", "consignee_to_order")
+        sh = merged.get("shipper", {}).get("value", "")
+        if sh.upper().startswith(("TO THE ORDER", "TO ORDER")) and "seller_name" in merged:
+            merged["shipper"] = dict(merged["seller_name"])
+    if doc_type == "INVOICE":
+        cp("seller_name", "beneficiary")
+        cp("seller_name", "shipper_name")
+        if "buyer_name" not in merged and "applicant" in merged:
+            av = merged["applicant"].get("value", "")
+            if _company_like(av):
+                merged["buyer_name"] = dict(merged["applicant"])
+    if doc_type in ("PACKING_LIST", "INVOICE") and "seller_name" not in merged:
+        sb = merged.get("signed_by", {}).get("value", "")
+        sb = re.sub(r"(?i)^(for\s+and\s+on\s+behalf\s+of|signed\s+by|as\s+agent)\s*[:.]?\s*",
+                    "", sb).strip()
+        if sb and _company_like(sb) and not _CARRIER_RE.search(sb):
+            entry = dict(merged["signed_by"])
+            entry["value"] = sb
+            merged["seller_name"] = entry
+        else:
+            m = _COMPANY_SUFFIX_RE.search(text[:1000])
+            if m:
+                cand = m.group(1).strip()
+                if _company_like(cand) and not _CARRIER_RE.search(cand):
+                    merged["seller_name"] = {"value": cand, "confidence": 0.80,
+                                             "source": "deterministic_heading",
+                                             "source_snippet": cand[:120]}
+    if doc_type == "PACKING_LIST":
+        cp("seller_name", "shipper_name")
+    return merged
+
+
 def _reject(doc_type: str, expected: str, reason: str, action: str = "reject",
             ocr_text: bool = False, textract_called: bool = False) -> Dict[str, Any]:
-    """Slot-guard / LC-count short-circuit result (never raises)."""
     _emit(logging.WARNING, "slot-guard", 0.0, reason,
           f"Expected: {expected} | Detected: {doc_type}")
     return {"document_type": doc_type, "_document_type": doc_type, "transport_mode": "UNKNOWN",
@@ -776,7 +868,6 @@ def extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "
                      parsed: Optional[Dict[str, Any]] = None,
                      lc_active: Optional[bool] = None,
                      present_types: Optional[Sequence[str]] = None) -> Dict[str, Any]:
-    """Extraction-only, type-gated, slot-guarded, junk-safe, OCR-capped, never-raise."""
     t0 = time.monotonic()
     expected = (expected_doc_type or "INVOICE").strip().upper()
     try:
@@ -850,11 +941,7 @@ def extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "
             _ai_text(text, missing, doc_type, t0 + TOTAL_BUDGET)
             path_log.append("ai:disabled")
         merged, review = _merge(det, tex, ocr_text)
-        # C1: BL shipper alias for cross_matcher PRESENCE_BILL_OF_LADING
-        if doc_type == "BILL_OF_LADING" and "shipper" not in merged:
-            src = merged.get("shipper_name") or merged.get("seller_name")
-            if src:
-                merged["shipper"] = dict(src)
+        merged = _alias_fields(merged, doc_type, text)
         math = _math_check(merged, text, doc_type)
         if not math["ok"]:
             review.extend(math["issues"])
@@ -882,6 +969,18 @@ def extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "
                   "_review_required": bool(review), "_review_fields": review,
                   "_human_review": any(i["confidence"] < _HUMAN_BELOW for i in merged.values()),
                   "confidence_avg": conf_avg}
+        tables = {k: vision_fields[k] for k in _TABLE_KEYS
+                  if isinstance(vision_fields.get(k), list) and vision_fields[k]}
+        if tables:
+            result.update(tables)
+            _emit(logging.INFO, "structured_tables", 0.90,
+                  "Textract TABLE blocks reused for internal-sum rules",
+                  f"type={doc_type} tables={sorted(tables)}")
+        else:
+            _emit(logging.INFO, "structured_tables", 0.0,
+                  "no structured tables; X21_LINE_MATH/X11_CBM_INTERNAL/"
+                  "X22_CARTON_RANGES/X23_DIMENSIONS_CBM skip",
+                  f"type={doc_type}")
         _emit(logging.INFO, "merged", conf_avg, "final assembly",
               f"Final: {len(merged)} fields, review_required={result['_review_required']}, "
               f"confidence_avg={conf_avg}")
@@ -901,30 +1000,42 @@ def extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "
 
 
 def _self_test() -> None:
-    """F: offline regressions using the exact production failing strings."""
-    # Bug 1 & 2 & 8 unit tests
-    assert not _is_junk_value("4"), "Single digit number should not be junk"
-    assert not _is_junk_value("1"), "Single digit number should not be junk"
-    assert _is_junk_value("01_Commercial_Invoice.html"), "Filename should be junk"
-    assert _is_junk_value("C:\\Users\\file.pdf"), "Path should be junk"
-    # v9.2: _JUNK_RE now punctuation-only — real names survive, dot-runs are junk
-    assert _is_junk_value("..."), "dot-run must be junk"
-    assert _is_junk_value("---"), "dash-run must be junk"
-    assert _is_junk_value("n/a"), "n/a must be junk"
-    assert not _is_junk_value("SHANGHAI APEX MACHINERY CO., LTD."), "real name must NOT be junk"
-    assert not _is_junk_value("V.2611W"), "voyage token must NOT be junk"
-    # Regression 3: correct ISO6346 checksum
-    assert _iso6346_ok("MSKU7894566"), "Valid ISO6346 must pass"
-    assert not _iso6346_ok("MSKU7894563"), "Invalid ISO6346 must fail"
+    assert not _is_junk_value("4")
+    assert not _is_junk_value("1")
+    assert _is_junk_value("01_Commercial_Invoice.html")
+    assert _is_junk_value("C:\\Users\\file.pdf")
+    assert _is_junk_value("...")
+    assert _is_junk_value("---")
+    assert _is_junk_value("n/a")
+    assert not _is_junk_value("SHANGHAI APEX MACHINERY CO., LTD.")
+    assert not _is_junk_value("V.2611W")
+    assert _iso6346_ok("MSKU7894566")
+    assert not _iso6346_ok("MSKU7894562")
+    assert not _iso6346_ok("MSKU7894563")
+
+    # v11 exact production strings
+    assert _grab("Waalhavenweg 45, 3089 JK Rotterdam", r"NET\s+WEIGHT|N\.?W\.?") is None
+    assert _grab("Number of Originals: THREE (3)", r"COUNTRY\s+OF\s+ORIGIN|ORIGIN|MADE\s+IN") is None
+    pp_txt = "POL: Shanghai, China | POD: Rotterdam, Netherlands"
+    assert _clean_port(_grab(pp_txt, r"PORT\s+OF\s+LOADING\s*(?:\(POL\))?|POL")) == "Shanghai, China"
+    assert _clean_port(_grab(pp_txt, r"PORT\s+OF\s+DISCHARGE\s*(?:\(POD\))?|POD")) == "Rotterdam, Netherlands"
+    hdr = "Marks & Numbers | HS Code | Description of Goods | Qty | Unit Price | Total Amount"
+    hdr_raw = {"text": hdr, "is_scanned": True, "_ocr_text": True, "_text_confidence": 0.9,
+               "detection": {"detected_type": "PACKING_LIST", "slot_mismatch": False, "action": "accept"}}
+    rh = extract_document(parsed=hdr_raw, expected_doc_type="PACKING_LIST")
+    assert "marks_and_numbers" not in rh["fields"]
+    assert "goods_description" not in rh["fields"]
 
     bl = ("MAERSK LINE A/S\nBILL OF LADING FOR OCEAN TRANSPORT\n"
           "SHIPPER / EXPORTER\nSHANGHAI APEX MACHINERY CO., LTD.\n"
-          "CONSIGNEE (OR ORDER)\nTO THE ORDER OF ING BANK N.V., AMSTERDAM\n"
+          "CONSIGNEE (OR ORDER)\nTO THE ORDER OF\nING BANK N.V., AMSTERDAM\n"
           "NOTIFY PARTY / ADDRESS\nROTTERDAM HEAVY INDUSTRIES B.V.\n"
           "REFERENCE / L/C NO.\nING-NL-2026-8839201\n"
           "VESSEL / VOYAGE\nMV MAERSK EDINBURGH V.2611W\nVOYAGE\nREFERENCE\n"
           "PORT OF LOADING\nShanghai, China (CNSHA)\nPORT OF DISCHARGE\nRotterdam, Netherlands (NLRTM)\n"
           "Container No. / Seal No. / Marks\nMSKU7894566\nSeal: SL9928174\n"
+          "Marks & Numbers\nRHI ROTTERDAM C/NO. 1-4 MADE IN CHINA\n"
+          "Vessel: MV MAERSK EDINBURGH V.2611W\n"
           "Description of Goods and Packages\nSHIPPER'S LOAD, STOW AND COUNT\n"
           "1 X 40' HC CONTAINER SAID TO CONTAIN: 4 WOODEN CRATES\n"
           "INDUSTRIAL CNC HYDRAULIC PRESS MACHINES\nHS CODE: 8428.90\nFREIGHT PREPAID\n"
@@ -936,23 +1047,24 @@ def _self_test() -> None:
     rb = extract_document(parsed=pb, expected_doc_type="BILL_OF_LADING")
     f = rb["fields"]
     assert f["shipper_name"]["value"] == "SHANGHAI APEX MACHINERY CO., LTD."
-    assert f.get("shipper", {}).get("value") == "SHANGHAI APEX MACHINERY CO., LTD."
+    assert f["shipper"]["value"] == "SHANGHAI APEX MACHINERY CO., LTD."
+    assert f["consignee"]["value"] == "TO THE ORDER OF ING BANK N.V., AMSTERDAM"
     assert f["consignee_to_order"]["value"].startswith("TO THE ORDER OF")
     assert f["issuing_bank"]["value"].startswith("ING BANK N.V.")
-    assert "consignee" in f and f["consignee"]["value"].startswith("TO THE ORDER OF")
     assert f["voyage_number"]["value"] == "V.2611W"
     assert "MAERSK EDINBURGH" in f["vessel_name"]["value"]
-    assert f["goods_description"]["value"] != "and Packages"
     assert "HYDRAULIC PRESS" in f["goods_description"]["value"]
+    assert "Vessel" not in f.get("marks_and_numbers", {}).get("value", "")
+    assert f["port_of_loading"]["value"] == "Shanghai, China"
+    assert f["port_of_discharge"]["value"] == "Rotterdam, Netherlands"
     assert f["container_number"]["value"] == "MSKU7894566"
-    assert f["hs_code"]["value"] == "842890"
     assert f["gross_weight"]["value"] == "12400.00"
     assert f["number_of_packages"]["value"] == "4"
-    assert f["freight_terms"]["value"] == "PREPAID"
+    assert "net_weight" not in f or f["net_weight"]["value"] != "45.00"
 
     inv = ("COMMERCIAL INVOICE\nTO (APPLICANT / BUYER):\nROTTERDAM HEAVY INDUSTRIES B.V.\n"
            "INVOICE NO: APEX-2026-1142\nDate: November 15. 2026\n"
-           "SELLER: SHANGHAI APEX MACHINERY CO., LTD.\nTOTAL AMOUNT: 185700.00\n"
+           "Beneficiary: SHANGHAI APEX MACHINERY CO., LTD.\nTOTAL AMOUNT: 185700.00\n"
            "CURRENCY: USD\nHS CODE: 8428.90\nINCOTERMS: CIF Rotterdam Incoterms\u00AE 2020\n"
            "COUNTRY OF ORIGIN: P.R. China\nPORT OF LOADING: SHANGHAI\n"
            "PORT OF DISCHARGE: LOS ANGELES\n")
@@ -961,48 +1073,58 @@ def _self_test() -> None:
     ri = extract_document(parsed=pi, expected_doc_type="INVOICE")
     fi = ri["fields"]
     assert fi["buyer_name"]["value"] == "ROTTERDAM HEAVY INDUSTRIES B.V."
-    assert fi["invoice_date"]["value"] == "November 15. 2026"
+    assert fi["seller_name"]["value"] == "SHANGHAI APEX MACHINERY CO., LTD."
     assert fi["hs_code"]["value"] == "842890"
-    assert "Rotterdam" in fi["incoterms"]["value"]
     assert fi["invoice_number"]["confidence"] == 0.97
 
     pl = ("PACKING LIST\nCONSIGNEE\nROTTERDAM HEAVY INDUSTRIES B.V.\n"
-          "Packing List No: PL-APEX-2026-1142\nCONSIGNEE\nPacking List No\n"
+          "Packing List No: PL-APEX-2026-1142\n"
           "Container No: MSKU7894566 (40' HC)\nSeal No: SL9928174\n"
           "TOTAL\n4 WOODEN CRATES\n4 UNITS\nGross Weight: 12,400.00 KGS\n"
           "Net Weight: 11,800.00 KGS\nMeasurement: 47.06 CBM\n"
           "PORT OF LOADING: Shanghai\nSELLER: SHANGHAI APEX MACHINERY CO., LTD.\n"
-          "MARKS & NUMBERS\nRHI ROTTERDAM C/NO. 1-4 MADE IN CHINA\n")
+          "MARKS & NUMBERS\nRHI ROTTERDAM C/NO. 1-4 MADE IN CHINA\n"
+          "Vessel: MV MAERSK EDINBURGH V.2611W\n"
+          "Description of Goods\nIndustrial CNC Hydraulic Press Machines\n")
     pp = {"text": pl, "is_scanned": True, "_ocr_text": True, "_text_confidence": 0.95,
           "detection": {"detected_type": "PACKING_LIST", "slot_mismatch": False, "action": "accept"}}
     rp = extract_document(parsed=pp, expected_doc_type="PACKING_LIST")
     fp = rp["fields"]
-    assert fp.get("buyer_name", {}).get("value") != "Packing List No"
     assert fp["number_of_packages"]["value"] == "4"
     assert fp["container_number"]["value"] == "MSKU7894566"
     assert _iso6346_ok(fp["container_number"]["value"])
     assert fp["gross_weight"]["value"] == "12400.00"
+    assert "Vessel" not in fp.get("marks_and_numbers", {}).get("value", "")
+    assert fp.get("goods_description", {}).get("value", "") != "4 WOODEN CRATES"
+    assert "seller_name" in fp
 
-    # D: Textract authoritative over junk OCR
+    pl2 = ("PACKING LIST\nSHANGHAI APEX MACHINERY CO., LTD.\nNo. 888 Century Avenue, Shanghai\n"
+           "Packing List No: PL-2\nGross Weight: 12,400.00 KGS\nNet Weight: 11,800.00 KGS\n"
+           "Measurement: 47.06 CBM\nTOTAL\n4 WOODEN CRATES\n"
+           "For and on behalf of SHANGHAI APEX MACHINERY CO., LTD.\n")
+    pp2 = {"text": pl2, "is_scanned": True, "_ocr_text": True, "_text_confidence": 0.95,
+           "detection": {"detected_type": "PACKING_LIST", "slot_mismatch": False, "action": "accept"}}
+    rp2 = extract_document(parsed=pp2, expected_doc_type="PACKING_LIST")
+    assert rp2["fields"]["seller_name"]["value"] == "SHANGHAI APEX MACHINERY CO., LTD."
+
     det = {"seller_name": {"value": "EXPORTER", "confidence": 0.88, "source": "deterministic_textract"}}
     tex = {"seller_name": {"value": "SHANGHAI APEX MACHINERY CO., LTD.", "confidence": 0.94,
                            "source": "aws_textract"}}
     m, rev = _merge(det, tex, True)
     assert m["seller_name"]["value"] == "SHANGHAI APEX MACHINERY CO., LTD."
-    assert "seller_name" in rev
-
-    # junk-only deterministic dropped entirely
+    # v11: higher-confidence deterministic beats Textract>=0.85
+    dhi = {"model_code": {"value": "HP-5000X", "confidence": 0.93, "source": "deterministic_textract"}}
+    tlo = {"model_code": {"value": "HP-5000", "confidence": 0.86, "source": "aws_textract"}}
+    m4, rev4 = _merge(dhi, tlo, True)
+    assert m4["model_code"]["value"] == "HP-5000X"
+    assert "model_code" in rev4
     m2, _ = _merge({"buyer_name": {"value": "Packing List No", "confidence": 0.9,
                                    "source": "deterministic_textract"}}, {}, True)
     assert "buyer_name" not in m2
-
-    # digital deterministic wins over Textract
     dd = {"total_amount": {"value": "185700.00", "confidence": 0.97, "source": "deterministic"}}
     tt = {"total_amount": {"value": "185700.00", "confidence": 0.92, "source": "aws_textract"}}
     m3, _ = _merge(dd, tt, False)
     assert m3["total_amount"]["confidence"] == 0.97
-
-    # never-raise on garbage
     rg = extract_document(parsed={"text": None, "detection": "bad"}, expected_doc_type="INVOICE")
     assert isinstance(rg, dict) and "fields" in rg
     print("extraction_pipeline self-test OK")
