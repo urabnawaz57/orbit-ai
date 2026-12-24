@@ -1,4 +1,4 @@
-"""FalcTrust — extraction_pipeline.py (v11).
+r"""FalcTrust â€” extraction_pipeline.py (v11).
 Extraction-only engine. Pure CPU, ZERO network/AI/OCR calls, never-raise.
 NO compliance / cross-match / UCP / sanctions rules here (cross_matcher.py and
 rules_catalog.py own them and are UNTOUCHED). Only step-6 math sanity (INVOICE
@@ -258,7 +258,7 @@ def _grab(text: str, label_re: str, join: int = 1, max_scan: int = 3,
     guarded = r"(?<![A-Za-z0-9])(?:" + label_re + r")(?![A-Za-z0-9])"
     m = re.search(r"(?i)" + guarded + r"[^|\n]{0,20}?[:.\- \t]+([^|\n]{2,160})", text)
     if m:
-        v = m.group(1).strip(" .:;|")
+        v = re.sub(r"(?<![A-Z])\.$", "", m.group(1).strip().lstrip(" .:;|").rstrip(" :;|")).rstrip()
         whole = _norm_junk_key(m.group(0))
         if (v and whole not in _HEADER_JUNK and not _is_junk_value(v)
                 and not _is_fragment(v) and not _LABELISH_RE.match(v)):
@@ -278,7 +278,7 @@ def _grab(text: str, label_re: str, join: int = 1, max_scan: int = 3,
                 break
             if _LABELISH_RE.match(s):
                 break
-            if _is_junk_value(s) or _is_fragment(s):
+            if _is_junk_value(s) or (_is_fragment(s) and not s.upper().startswith(("TO THE ORDER", "TO ORDER"))):
                 continue
             picked.append(s)
             if stop_after_re and re.search(stop_after_re, " ".join(picked)):
@@ -501,7 +501,7 @@ def _extract_targeted(text: str) -> Dict[str, str]:
         if m and (fld not in _CLAUSE_GUARDED or _clause_ok(m.group(0))):
             put(fld, m.group(1) if m.lastindex else m.group(0))
 
-    # FIX 4: ports — primary label first, receipt/delivery only as fallback.
+    # FIX 4: ports â€” primary label first, receipt/delivery only as fallback.
     pol = _grab(text, r"PORT\s+OF\s+LOADING\s*(?:\(POL\))?|POL")
     if not pol:
         pol = _grab(text, r"PLACE\s+OF\s+RECEIPT")
@@ -577,7 +577,7 @@ def _extract_targeted(text: str) -> Dict[str, str]:
             raw["goods_description"] = cleaned
         for k, v in extra.items():
             put(k, v)
-    # FIX 2: "/" and "C/NO." preserved — no slash stripping.
+    # FIX 2: "/" and "C/NO." preserved â€” no slash stripping.
     mk = _grab(text, r"MARKS?\s*(?:AND|&|/)?\s*NUMBERS?|MARKS", join=2)
     if mk:
         put("marks_and_numbers", mk.strip())
