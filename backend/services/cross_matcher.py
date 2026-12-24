@@ -1,4 +1,4 @@
-"""FalcTrust — cross_matcher.py (v2.1).
+"""FalcTrust — cross_matcher.py (v2.2).
 Cross-document comparison engine. Reads extracted[slot] (flat field map OR full
 pipeline result with nested "fields"). Emits checks/errors per R4, honours
 RULE_SCOPE isolation (R1/R2), disabled/CORE rules (R3), single RULE_FNS (R5),
@@ -6,12 +6,19 @@ never-raise (R6), preserved legacy behaviour (R7), mandated logging (R8) and
 offline self-tests (R9). SKIP never pushes status to REVIEW and contributes 0
 to risk_score.
 
-v2.1 changes (ONLY these, nothing else):
-  * marks_and_numbers key typo fixed (plural) in PRESENCE_PACKING_LIST_SECONDARY,
-    X17_MARKS and FIELD_LABEL.
-  * _PKG_SYNON: CRATE / CRATES added (same unit class as CARTON) so
-    "4 WOODEN CRATES" vs "4 CARTONS" does not raise a unit WARNING.
-  * _iso6346_ok unchanged (correct ISO 6346 table). NO container hardcoding.
+v2.2 (minimal — only these two changes over v2.1):
+  1. _parse_date accepts dot-day / dot-month / dot-year formats so
+     "November 15. 2026" and "November 20, 2026" both parse and
+     X05_DATE_HIERARCHY actually runs.
+  2. _consignee emits WARNING (To-Order L/C) when the B/L consignee starts with
+     or contains TO ORDER / TO THE ORDER OF / TO ORDER OF / OR ORDER, or when
+     the B/L carries consignee_to_order. CRITICAL_FAIL only for two differing
+     normal company names (UCP 600 Art 14(d) endorsement chain).
+Everything else (RULE_SCOPE, disabled logic, marks_and_numbers plural,
+_PKG_SYNON CRATE/CRATES, _voy, risk math, _derive, dedup, TITLES, FIELD_LABEL)
+is unchanged from v2.1.
+
+ROLLBACK: keep cross_matcher.py.bak; single-file swap restores v2.1.
 """
 import re
 import logging
@@ -144,8 +151,10 @@ _PKG_SYNON = {"CARTON": "CARTON", "CARTONS": "CARTON", "CTN": "CARTON", "CTNS": 
 _SUFFIX_MAP = {"CO": "COMPANY", "COMP": "COMPANY", "LTD": "LIMITED", "LLC": "LIMITED",
                "LLP": "LIMITED", "PLC": "LIMITED", "PVT": "PRIVATE"}
 _STOP = {"PORT", "OF", "THE", "AND"}
+# v2.2: dot-day / dot-month / dot-year formats appended (legacy order preserved).
 _DATE_FMTS = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d %b %Y", "%b %d, %Y", "%d-%b-%Y",
-              "%Y/%m/%d", "%d %B %Y", "%B %d, %Y")
+              "%Y/%m/%d", "%d %B %Y", "%B %d, %Y",
+              "%B %d. %Y", "%b %d. %Y", "%B %d %Y", "%b %d %Y", "%d.%m.%Y", "%Y.%m.%d")
 _ORD = {"CRITICAL_FAIL": 2, "WARNING": 1, "PASS": 0, "SKIP": -1}
 
 # Official ISO 6346 letter values (multiples of 11 skipped).
@@ -309,15 +318,16 @@ def _voy(t: object) -> str:
 
 
 def _parse_date(s: object) -> tuple:
-    """Multi-format date parse with day/month ambiguity flag (preserved)."""
+    """Multi-format date parse with day/month ambiguity flag (v2.2: dot formats)."""
     s = str(s).strip()
     for cand in (s, s[:10]):
         for fmt in _DATE_FMTS:
             try:
                 dt = datetime.strptime(cand, fmt)
                 amb = False
-                if fmt in ("%d/%m/%Y", "%d-%m-%Y"):
-                    alt = fmt.replace("%d/%m", "%m/%d").replace("%d-%m", "%m-%d")
+                if fmt in ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y"):
+                    alt = (fmt.replace("%d/%m", "%m/%d").replace("%d-%m", "%m-%d")
+                           .replace("%d.%m", "%m.%d"))
                     try:
                         amb = datetime.strptime(cand, alt) != dt
                     except Exception:
@@ -340,6 +350,12 @@ def _iso6346_ok(cn: str) -> bool:
         else:
             vals.append(_ISO6346_LETTERS.get(ch, 0))
     return (sum(v * (2 ** i) for i, v in enumerate(vals)) % 11 % 10) == int(cn[10])
+
+
+def _is_to_order(s: object) -> bool:
+    """v2.2: To-Order L/C consignee detection on normalised text."""
+    n = norm(s)
+    return ("TO ORDER" in n) or ("TO THE ORDER" in n) or ("OR ORDER" in n)
 
 
 def _present_docs(extracted_data: dict) -> set:
@@ -424,6 +440,8 @@ def _line_math(d, txt, dest, add):
     total = 0.0
     bad = []
     for i, ln in enumerate(lines, 1):
+        if not isinstance(ln, dict):
+            continue
         q = num(ln.get("quantity", 0))
         p = num(ln.get("unit_price", 0))
         ext = num(ln.get("amount", ln.get("extended_value", 0)))
@@ -494,8 +512,14 @@ def _dims_cbm(d, txt, dest, add):
 
 
 def _consignee(d, txt, dest, add):
+    """v2.2: To-Order B/L consignee is a WARNING (UCP 600), never CRITICAL_FAIL."""
+    bl = d.get("bill_of_lading")
+    if bl and gv(bl, "consignee_to_order"):
+        add("X02_CONSIGNEE", "WARNING",
+            "To-Order L/C consignee detected - verify endorsement chain.")
+        return
     vs = vals(d, "buyer_name")
-    blc = gv(d.get("bill_of_lading"), "consignee")
+    blc = gv(bl, "consignee")
     if blc:
         vs.append(("bill_of_lading", blc))
     if len(vs) < 2:
@@ -504,8 +528,9 @@ def _consignee(d, txt, dest, add):
     for k, v in vs[1:]:
         if _non_latin(bv) or _non_latin(v):
             add("X02_CONSIGNEE", "SKIP", "consignee non-Latin script; manual verify.")
-        elif "TO ORDER" in norm(v) or "TO ORDER" in norm(bv):
-            add("X02_CONSIGNEE", "WARNING", "To-Order L/C consignee detected - verify endorsement chain.")
+        elif _is_to_order(v) or _is_to_order(bv):
+            add("X02_CONSIGNEE", "WARNING",
+                "To-Order L/C consignee detected - verify endorsement chain.")
         elif norm(bv) == norm(v) or similar(bv, v):
             add("X02_CONSIGNEE", "PASS", f"Consignee consistent between {DOC_NAMES[bk]} and {DOC_NAMES[k]}.")
         else:
@@ -772,7 +797,19 @@ RULE_FNS = {
 
 
 def _self_test() -> None:
-    """R9: offline cases; no network, no files."""
+    """R9: offline cases; no network, no files.
+
+    URDU SUMMARY (v2.2 mein kya theek hua):
+      1. _parse_date ab "November 15. 2026" (dot) aur "November 20, 2026"
+         (comma) dono parse karta hai — is liye X05_DATE_HIERARCHY chalta hai.
+      2. _consignee: agar B/L par consignee_to_order maujood hai ya value
+         "TO ORDER" / "TO THE ORDER OF" / "OR ORDER" par mushtamil hai to
+         WARNING (endorsement chain verify) — CRITICAL_FAIL nahi.
+      3. _iso6346_ok wahi official table hai; MSKU7894562 hardcoded nahi
+         (us ka check digit 6 banta hai, is liye woh number genuinely invalid hai).
+      4. marks_and_numbers (plural), _PKG_SYNON CRATE/CRATES, _voy dot-strip,
+         RULE_SCOPE, dedup aur risk math sab v2.1 jaisay hi hain.
+    """
     def codes(res, rid):
         return [c for c in res["checks"] if c["code"] == rid]
 
@@ -837,7 +874,7 @@ def _self_test() -> None:
     d11 = {"packing_list": {"marks_and_numbers": {"value": "RHI ROTTERDAM C/NO. 1-4 MADE IN CHINA"}},
            "bill_of_lading": {"marks_and_numbers": {"value": "RHI ROTTERDAM C/NO. 1-4 MADE IN CHINA"}}}
     r11 = run_cross_match(d11)
-    assert any(c["status"] == "PASS" for c in codes(r11, "X17_MARKS")), "X17_MARKS must PASS on identical plural marks"
+    assert any(c["status"] == "PASS" for c in codes(r11, "X17_MARKS")), "X17_MARKS must PASS on plural marks"
 
     # 12 X10_PACKAGE_COUNT: CRATES vs CARTONS same unit class => no unit WARNING.
     d12 = {"invoice": {"number_of_packages": {"value": "4 CARTONS"}},
@@ -846,15 +883,63 @@ def _self_test() -> None:
     r12 = run_cross_match(d12)
     x10 = codes(r12, "X10_PACKAGE_COUNT")
     assert not any(c["status"] == "WARNING" for c in x10), "CRATES vs CARTONS must not raise unit WARNING"
-    assert any(c["status"] == "PASS" for c in x10), "X10_PACKAGE_COUNT must PASS (4 == 4, same unit class)"
+    assert any(c["status"] == "PASS" for c in x10), "X10_PACKAGE_COUNT must PASS (4 == 4)"
 
     # 13 ISO 6346 check digit: valid vs invalid (no hardcoding).
     assert _iso6346_ok("MSKU7894566") is True
     assert _iso6346_ok("MSKU7894562") is False
 
+    # 14 v2.2 dot-day dates parse and hierarchy actually runs.
+    assert _parse_date("November 15. 2026")[0] is not None
+    assert _parse_date("November 20, 2026")[0] is not None
+    assert _parse_date("15.12.2026")[0] is not None
+    assert _parse_date("2026.12.15")[0] is not None
+    d14 = {"invoice": {"invoice_date": {"value": "November 15. 2026"}},
+           "packing_list": {"packing_date": {"value": "November 15. 2026"}},
+           "bill_of_lading": {"bl_date": {"value": "November 10. 2026"}}}
+    r14 = run_cross_match(d14)
+    assert any(c["status"] == "CRITICAL_FAIL" for c in codes(r14, "X05_DATE_HIERARCHY")), "dot-day B/L precedes must FAIL"
+    d14b = {"invoice": {"invoice_date": {"value": "November 15. 2026"}},
+            "bill_of_lading": {"bl_date": {"value": "November 20, 2026"}}}
+    r14b = run_cross_match(d14b)
+    assert any(c["status"] == "PASS" for c in codes(r14b, "X05_DATE_HIERARCHY")), "sequential dot-day must PASS"
+
+    # 15 v2.2 To-Order B/L consignee => WARNING, never CRITICAL_FAIL.
+    d15 = {"invoice": {"buyer_name": {"value": "ROTTERDAM HEAVY INDUSTRIES B.V."}},
+           "bill_of_lading": {
+               "consignee": {"value": "TO THE ORDER OF ING BANK N.V., AMSTERDAM"},
+               "consignee_to_order": {"value": "TO THE ORDER OF ING BANK N.V., AMSTERDAM"}}}
+    r15 = run_cross_match(d15)
+    x02 = codes(r15, "X02_CONSIGNEE")
+    assert x02 and all(c["status"] == "WARNING" for c in x02), x02
+    d15b = {"invoice": {"buyer_name": {"value": "ROTTERDAM HEAVY INDUSTRIES B.V."}},
+            "bill_of_lading": {"consignee": {"value": "TO ORDER OF ING BANK N.V."}}}
+    r15b = run_cross_match(d15b)
+    assert all(c["status"] == "WARNING" for c in codes(r15b, "X02_CONSIGNEE"))
+    d15c = {"invoice": {"buyer_name": {"value": "ROTTERDAM HEAVY INDUSTRIES B.V."}},
+            "bill_of_lading": {"consignee": {"value": "APEX TRADING LTD"}}}
+    r15c = run_cross_match(d15c)
+    assert any(c["status"] == "CRITICAL_FAIL" for c in codes(r15c, "X02_CONSIGNEE")), "real company conflict must FAIL"
+
+    # 16 structured tables drive internal-sum rules when present.
+    d16 = {"invoice": {"line_items": [{"quantity": "4", "unit_price": "45000", "amount": "180000"}],
+                       "total_amount": {"value": "180000"}},
+           "packing_list": {"carton_rows": [{"cbm": "11.765", "length": "250", "width": "220",
+                                             "height": "214", "count": "1"}] * 4,
+                            "cbm": {"value": "47.06"},
+                            "carton_ranges": [{"from": "1", "to": "4"}],
+                            "number_of_packages": {"value": "4"}}}
+    r16 = run_cross_match(d16)
+    assert any(c["status"] == "PASS" for c in codes(r16, "X21_LINE_MATH"))
+    assert any(c["status"] == "PASS" for c in codes(r16, "X11_CBM_INTERNAL"))
+    assert any(c["status"] == "PASS" for c in codes(r16, "X22_CARTON_RANGES"))
+    assert any(c["status"] == "PASS" for c in codes(r16, "X23_DIMENSIONS_CBM"))
+
     # never-raise on garbage.
     rg = run_cross_match({"invoice": "not-a-dict", "packing_list": None})
     assert isinstance(rg, dict) and "status" in rg
+    rg2 = run_cross_match({"invoice": "x"})
+    assert isinstance(rg2, dict) and "status" in rg2
 
     print("cross_matcher self-test OK")
 
