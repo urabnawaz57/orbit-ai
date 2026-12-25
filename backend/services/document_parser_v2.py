@@ -108,7 +108,7 @@ def _emit(level: int, source: str, conf: float, reason: str, msg: str) -> None:
 
 
 def set_shipment_deadline(deadline: Optional[float]) -> None:
-    """Commander publishes the monotonic 20s shipment deadline (ContextVar).
+    """Commander publishes the monotonic batch deadline (ContextVar).
 
     Parser caps itself to min(12s, deadline-1.5s) and forwards it to the adapter;
     the hook is submitted with a copied context so the worker thread sees it.

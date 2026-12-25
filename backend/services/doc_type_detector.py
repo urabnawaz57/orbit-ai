@@ -121,3 +121,29 @@ def detect(text: str, expected_type: str) -> DetectorResult:
     except Exception as e:
         logger.exception("[detector] internal error")
         return from_type("UNKNOWN", expected, 0.3, [], f"internal detector error: {e}")
+
+
+def classify(text: str) -> DetectorResult:
+    """Detect a document's content type without applying a preselected slot guard."""
+    try:
+        if not text or not text.strip():
+            return from_type("UNKNOWN", "", 0.0, [], "empty text; content classification unavailable")
+        upper = re.sub(r"\s+", " ", text.upper())
+        header = upper[:_HEADER_CHARS]
+        scores = {t: _score_type(upper, header, r) for t, r in _RULES.items()}
+        ranked = sorted(_PRIORITY, key=lambda t: (-scores[t][0], _PRIORITY.index(t)))
+        best = ranked[0]
+        score, signals, title = scores[best]
+        if score < _MIN_SCORE:
+            return from_type("UNKNOWN", "", 0.3,
+                             [label for t in _PRIORITY for label in scores[t][1]],
+                             "insufficient signals for content classification")
+        second = ranked[1]
+        if scores[second][0] == score and scores[second][2] and title:
+            return from_type("UNKNOWN", "", 0.3, signals,
+                             "ambiguous tied titles; content classification unavailable")
+        confidence = _BASE[best] if title else round(_BASE[best] - 0.10, 2)
+        return from_type(best, best, confidence, signals, "content-based classification")
+    except Exception as e:
+        logger.exception("[detector] internal classification error")
+        return from_type("UNKNOWN", "", 0.3, [], f"internal classification error: {e}")

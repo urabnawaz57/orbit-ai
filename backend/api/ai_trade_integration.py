@@ -30,7 +30,7 @@ import re
 import shutil
 import tempfile
 import uuid
-from typing import Any, Dict, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import (APIRouter, BackgroundTasks, Depends, File, Form, Header,
                      HTTPException, Request, Response, UploadFile)
@@ -180,10 +180,13 @@ async def analyze_documents_stream(
     request: Request,
     background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user),
-    invoice: UploadFile = File(...),
-    packing_list: UploadFile = File(...),
-    bill_of_lading: UploadFile = File(...),
+    invoice: Optional[UploadFile] = File(None),
+    packing_list: Optional[UploadFile] = File(None),
+    bill_of_lading: Optional[UploadFile] = File(None),
+    air_waybill: Optional[UploadFile] = File(None),
     letter_of_credit: Optional[UploadFile] = File(None),
+    documents: Optional[List[UploadFile]] = File(None),
+    document_tags: Optional[List[str]] = Form(None),
     destination_country: str = Form("US"),
     lc_mode: str = Form("auto"),
 ):
@@ -204,7 +207,8 @@ async def analyze_documents_stream(
 
     temp_paths: Dict[str, str] = {}
     uploads = [("invoice", invoice), ("packing_list", packing_list),
-               ("bill_of_lading", bill_of_lading), ("letter_of_credit", letter_of_credit)]
+               ("bill_of_lading", bill_of_lading), ("air_waybill", air_waybill),
+               ("letter_of_credit", letter_of_credit)]
     for name, file in uploads:
         if file is None:
             continue
@@ -219,6 +223,32 @@ async def analyze_documents_stream(
                                      media_type="text/event-stream")
         temp_paths[name] = path
 
+    additional_documents: List[Dict[str, str]] = []
+    for index, file in enumerate(documents or []):
+        document_id = f"upload-{index}-{uuid.uuid4().hex[:8]}"
+        tag = (document_tags[index] if document_tags and index < len(document_tags) else "auto")
+        path, err = await run_in_threadpool(_save_upload, file)
+        if err:
+            for p in temp_paths.values():
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+            return StreamingResponse(iter([_sse({"error": err})]),
+                                     media_type="text/event-stream")
+        temp_paths[document_id] = path
+        additional_documents.append({
+            "document_id": document_id,
+            "path": path,
+            "tag": tag,
+            "filename": os.path.basename(file.filename or document_id),
+        })
+
+    if not temp_paths:
+        return StreamingResponse(
+            iter([_sse({"error": "At least one document must be uploaded."})]),
+            media_type="text/event-stream")
+
     if not (os.getenv("AWS_ACCESS_KEY_ID") and os.getenv("AWS_SECRET_ACCESS_KEY")):
         _emit(logging.WARNING, "aws", 0.0, "AWS credentials missing; scanned docs will queue",
               "digital PDFs still process with zero AWS")
@@ -227,17 +257,19 @@ async def analyze_documents_stream(
         preserved: Set[str] = set()
         try:
             yield _sse({"progress": 10, "message": "Files uploaded. Processing..."})
-            # KEYWORD args only + purge_temp=False (commander preserves retry files).
+            # Accepted files are purged; queued/rejected files remain available for review.
             result = await run_in_threadpool(
                 combined_analysis_service.analyze_documents,
                 invoice_path=temp_paths.get("invoice"),
                 packing_list_path=temp_paths.get("packing_list"),
                 bill_of_lading_path=temp_paths.get("bill_of_lading"),
+                air_waybill_path=temp_paths.get("air_waybill"),
                 letter_of_credit_path=temp_paths.get("letter_of_credit"),
+                additional_documents=additional_documents,
                 destination_country=destination_country,
                 disabled_rules=disabled_rules,
                 lc_mode=lc_mode,
-                purge_temp=False,
+                purge_temp=True,
             )
             profile = (result or {}).get("profile", {}) or {}
             preserved = set(profile.get("preserved_files") or [])
