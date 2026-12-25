@@ -5,7 +5,7 @@ import { createBrowserClient } from "@supabase/ssr";
 import CombinedAnalysisPanel from "@/components/CombinedAnalysisPanel";
 
 type Status = "idle" | "uploading" | "success" | "error";
-type DocTag = "invoice" | "packing_list" | "transport" | "lc";
+type DocTag = "invoice" | "packing_list" | "bl" | "awb" | "lc" | "auto";
 
 interface UploadedFile {
   id: string;
@@ -18,21 +18,22 @@ interface AnalysisResult { overall: string; compliance: any[]; cross_match: any;
 const TAG_LABEL: Record<DocTag, string> = {
   invoice: "Commercial Invoice",
   packing_list: "Packing List",
-  transport: "Bill of Lading / AWB",
+  bl: "Bill of Lading",
+  awb: "Air Waybill",
   lc: "Letter of Credit (L/C)",
+  auto: "Auto-Detect",
 };
 const TAG_BADGE: Record<DocTag, string> = {
   invoice: "bg-sky-50 text-sky-700 border-sky-200",
   packing_list: "bg-emerald-50 text-emerald-700 border-emerald-200",
-  transport: "bg-indigo-50 text-indigo-700 border-indigo-200",
+  bl: "bg-indigo-50 text-indigo-700 border-indigo-200",
+  awb: "bg-violet-50 text-violet-700 border-violet-200",
   lc: "bg-amber-50 text-amber-700 border-amber-200",
+  auto: "bg-slate-50 text-slate-700 border-slate-200",
 };
-const TAG_OPTIONS: DocTag[] = ["invoice", "packing_list", "transport", "lc"];
+const TAG_OPTIONS: DocTag[] = ["invoice", "packing_list", "bl", "awb", "lc", "auto"];
 const MAX_FILES = 4;
 const MIN_FILES = 3;
-
-const EMPTY_PDF_B64 = "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSA+PgplbmRvYmoKeHJlZgowIDQKMDAwMDAwMDAwMCA2NTUzNSBmIAowMDAwMDAwMDA5IDAwMDAwIG4gCjAwMDAwMDAwNTggMDAwMDAgbiAKMDAwMDAwMDExNSAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDQgL1Jvb3QgMSAwIFIgPj4Kc3RhcnR4cmVmCjE5MAolJUVPRgo=";
-const blankPdf = () => new File([Uint8Array.from(atob(EMPTY_PDF_B64), (c) => c.charCodeAt(0))], "not-provided.pdf", { type: "application/pdf" });
 
 const uid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
 
@@ -41,8 +42,9 @@ function detectTag(name: string): DocTag {
   if (/(^|[^a-z])(inv|invoice)([^a-z]|$)/.test(n) || n.includes("invoice")) return "invoice";
   if (n.includes("packing") || n.includes("packlist") || /(^|[^a-z])pl([^a-z]|$)/.test(n)) return "packing_list";
   if (n.includes("letter of credit") || n.includes("credit") || /(^|[^a-z])lc([^a-z]|$)/.test(n)) return "lc";
-  if (n.includes("bill of lading") || n.includes("airway") || n.includes("air waybill") || /(^|[^a-z])(bl|bol|awb)([^a-z]|$)/.test(n)) return "transport";
-  return "invoice";
+  if (n.includes("air waybill") || n.includes("airwaybill") || /(^|[^a-z])awb([^a-z]|$)/.test(n)) return "awb";
+  if (n.includes("bill of lading") || /(^|[^a-z])(bl|bol)([^a-z]|$)/.test(n)) return "bl";
+  return "auto";
 }
 
 function fmtSize(bytes: number): string {
@@ -174,16 +176,13 @@ export default function AIDocsPage() {
     const { data: { session } } = await supabase.auth.getSession();
     const token = session?.access_token;
 
-    const byTag: Partial<Record<DocTag, UploadedFile>> = {};
-    for (const f of files) { if (!byTag[f.tag]) byTag[f.tag] = f; }
-
     const formData = new FormData();
-    formData.append("invoice", byTag.invoice?.file ?? blankPdf());
-    formData.append("packing_list", byTag.packing_list?.file ?? blankPdf());
-    formData.append("bill_of_lading", byTag.transport?.file ?? blankPdf());
-    if (byTag.lc) formData.append("letter_of_credit", byTag.lc.file);
+    for (const uploaded of files) {
+      formData.append("documents", uploaded.file, uploaded.file.name);
+      formData.append("document_tags", uploaded.tag);
+    }
     formData.append("destination_country", "US");
-    formData.append("lc_mode", byTag.lc ? "on" : "auto");
+    formData.append("lc_mode", hasLC ? "on" : "auto");
 
     abortControllerRef.current = new AbortController();
     try {
@@ -273,8 +272,8 @@ export default function AIDocsPage() {
               <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <p className="text-xs leading-5 text-amber-800">
                 <span className="font-bold">Upload 3–4 documents in one drop: </span>
-                Commercial Invoice, Packing List, Transport Document (B/L or AWB), and optionally a Letter of Credit (L/C).
-                FalcTrust auto-tags each file; you can adjust any tag from the list below. A mis-tagged or wrong-slot document
+                Commercial Invoice, Packing List, a Bill of Lading or Air Waybill, and optionally a Letter of Credit (L/C).
+                FalcTrust suggests a tag or Auto-Detect; you can adjust any tag from the list below. A mis-tagged or wrong-slot document
                 can produce an invalid report; FalcTrust is not liable for mis-uploaded files.
               </p>
             </div>

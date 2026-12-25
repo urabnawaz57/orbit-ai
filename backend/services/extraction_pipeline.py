@@ -111,7 +111,8 @@ _CLAUSE_RE = re.compile(
 _CLAUSE_GUARDED = {"bl_date", "invoice_date", "packing_date", "invoice_number",
                    "lc_date", "expiry_date", "presentation_date", "lc_number"}
 _LINE_HEADER_RE = re.compile(r"(?i)(unit\s*price|price\s*per|qty|quantity)")
-_DATE = r"(\d{4}-\d{2}-\d{2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|[A-Za-z]+ \d{1,2}[.,]?\s*\d{4})"
+_DATE = (r"(\d{4}-\d{2}-\d{2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|"
+         r"[A-Za-z]+ \d{1,2}[.,]?\s*\d{4}|\d{1,2}[-\s]+[A-Za-z]{3,9}[-\s]+\d{4})")
 _ISO_CONT_RE = re.compile(r"\b([A-Z]{4}\d{7})\b")
 _VOY_TOKEN_RE = re.compile(r"(?i)\bV[.\-\s]?(\d{3,}[A-Z0-9]*)\b")
 _PKG_IN_DESC_RE = re.compile(
@@ -208,6 +209,22 @@ def _clause_ok(line: str) -> bool:
 def _clean(t: str) -> str:
     """NFKC-normalise and collapse horizontal whitespace."""
     return re.sub(r"[ \t]+", " ", unicodedata.normalize("NFKC", str(t or "")))
+
+
+def _clean_party_name(value: str) -> str:
+    """Keep the legal entity name when a party capture also includes its address."""
+    s = re.sub(r"\s+", " ", str(value or "")).strip(" ,;:-")
+    address = re.search(
+        r"(?i)\b(?:P\.?\s*O\.?\s*BOX|SUITE|FLOOR|UNIT|BUILDING|WAREHOUSE)\s*[\w#/-]+|"
+        r"\b(?:NO\.?\s*)?\d{1,6}\s+(?:[A-Z0-9.'#/-]+\s+){0,5}"
+        r"(?:STREET|ST|ROAD|RD|AVENUE|AVE|BOULEVARD|BLVD|LANE|LN|DRIVE|DR|"
+        r"WAY|HIGHWAY|HWY|COURT|CT|PLACE|PL)\b|"
+        r"\b[A-Z][A-Z0-9.'/-]*(?:STREET|ROAD|AVENUE|BOULEVARD|LANE|DRIVE|"
+        r"HIGHWAY|COURT|PLACE|WEG|STRAAT|STRASSE|RUE|RUA|CALLE|AVENIDA|VIA)"
+        r"\s+\d{1,6}\b", s)
+    if address:
+        s = s[:address.start()].rstrip(" ,;:-")
+    return s
 
 
 def _num(v: Any) -> Optional[float]:
@@ -395,7 +412,7 @@ def _company_like(v: str) -> bool:
     return True
 
 
-def _extract_targeted(text: str) -> Dict[str, str]:
+def _extract_targeted(text: str, doc_type: str = "") -> Dict[str, str]:
     """C: field-specific extraction over normalized OCR/Textract text."""
     raw: Dict[str, str] = {}
 
@@ -405,6 +422,11 @@ def _extract_targeted(text: str) -> Dict[str, str]:
         v = str(val).strip()
         if not v or "|" in v or _is_junk_value(v):
             return
+        if field in {"seller_name", "shipper_name", "shipper", "consignee",
+                     "consignee_name"}:
+            v = _clean_party_name(v)
+            if not v:
+                return
         if field in _PARTY_FIELDS:
             up = v.upper()
             if _is_fragment(v):
@@ -420,7 +442,8 @@ def _extract_targeted(text: str) -> Dict[str, str]:
             raw[field] = v
 
     # Parties
-    put("seller_name", _grab(text, r"SHIPPER\s*/?\s*EXPORTER|SELLER|EXPORTER|BENEFICIARY|SHIPPER"))
+    put("seller_name", _grab(
+        text, r"SHIPPER\s*/?\s*EXPORTER|SELLER|EXPORTER|BENEFICIARY|SHIPPER|SENDER"))
     put("shipper_name", raw.get("seller_name"))
     # FIX 1: whole "TO (APPLICANT / BUYER)" header, next non-header line, join=2.
     put("buyer_name", _grab(
@@ -474,9 +497,13 @@ def _extract_targeted(text: str) -> Dict[str, str]:
     ves = _grab(text, r"VESSEL\s*/?\s*VOYAGE|OCEAN\s+VESSEL|VESSEL|M/V|MV")
     if ves:
         ves = re.sub(r"(?i)^\s*(?:VESSEL|VOYAGE)\s*[:.]?\s*", "", ves).strip()
+        ves = re.sub(r"(?i)\([^)]*\b(?:clause|subject\s+to|see|refer(?:ence)?|pursuant)\b[^)]*\)", " ", ves)
         put("vessel_name", ves)
     voy = _grab(text, r"VOYAGE\s*(?:NO|#)?|VOY")
     voy = _clean_voyage(voy or "")
+    if voy:
+        voy = re.sub(r"(?i)\([^)]*\b(?:clause|subject\s+to|see|refer(?:ence)?|pursuant)\b[^)]*\)", " ", voy).strip()
+        voy = _clean_voyage(voy or "")
     if not voy and raw.get("vessel_name"):
         voy = _derive_voyage(raw["vessel_name"])
     if voy:
@@ -493,10 +520,14 @@ def _extract_targeted(text: str) -> Dict[str, str]:
     # Dates
     for fld, lab in (("invoice_date", r"INVOICE\s+DATE|DATE\s+OF\s+INVOICE|DATE"),
                      ("packing_date", r"PACKING\s+(?:LIST\s+)?DATE|DATE"),
-                     ("bl_date", r"SHIPPED\s+ON\s+BOARD\s+DATE|ON\s+BOARD\s+DATE|DATE\s+OF\s+ISSUE|B/L\s+DATE"),
+                     ("bl_date", r"CLEAN\s+ON\s+BOARD\s+DATE|SHIPPED\s+ON\s+BOARD\s+DATE|"
+                                 r"ON\s+BOARD\s+DATE|DATE\s+OF\s+SHIPPING|ON\s+BOARD|"
+                                 r"DATE\s+OF\s+ISSUE|B/L\s+DATE"),
                      ("lc_date", r"(?:LC|L/C|CREDIT)\s+DATE|DATE\s+OF\s+ISSUE"),
                      ("expiry_date", r"EXPIRY\s+DATE|DATE\s+OF\s+EXPIRY"),
-                     ("presentation_date", r"PRESENTATION\s+DATE")):
+                     ("presentation_date", r"PRESENTATION\s+DATE"),
+                     ("executed_date", r"EXECUTED\s+DATE|DATE\s+OF\s+EXECUTION"),
+                     ("flight_date", r"FLIGHT\s+DATE|DATE\s+OF\s+DEPARTURE")):
         m = re.search(r"(?i)(?<![A-Za-z0-9])(?:" + lab + r")(?![A-Za-z0-9])[.:\s]*" + _DATE, text)
         if m and (fld not in _CLAUSE_GUARDED or _clause_ok(m.group(0))):
             put(fld, m.group(1) if m.lastindex else m.group(0))
@@ -536,10 +567,48 @@ def _extract_targeted(text: str) -> Dict[str, str]:
             return None
         return kg_val
 
+    def _column_net_weight() -> Tuple[Optional[str], bool]:
+        if doc_type != "PACKING_LIST":
+            return None, False
+        lines = text.splitlines()
+        for index, line in enumerate(lines):
+            if "|" in line:
+                cells = [cell.strip() for cell in line.split("|")]
+            elif "\t" in line:
+                cells = [cell.strip() for cell in re.split(r"\t+", line)]
+            else:
+                cells = [cell.strip() for cell in re.split(r"\s{2,}", line.strip())]
+            header_indices = [i for i, cell in enumerate(cells)
+                              if re.fullmatch(r"(?i)(?:NET\s+WEIGHT|N\.?\s*W\.?)", cell)]
+            volume_header = any(re.fullmatch(
+                r"(?i)(?:CBM|VOLUME|MEASUREMENT|CUBIC\s+MET(?:RE|ER)S?)", cell)
+                for cell in cells)
+            if not header_indices or not volume_header or len(cells) < 2:
+                continue
+            column = header_indices[0]
+            for row in lines[index + 1:index + 4]:
+                if "|" in row:
+                    values = [cell.strip() for cell in row.split("|")]
+                elif "\t" in row:
+                    values = [cell.strip() for cell in re.split(r"\t+", row)]
+                else:
+                    values = [cell.strip() for cell in re.split(r"\s{2,}", row.strip())]
+                if column < len(values):
+                    value = values[column]
+                    kg = _to_kg_str(value)
+                    if kg and (_WEIGHT_UNIT_RE.search(value) or
+                               (_num(kg) is not None and _num(kg) >= 100 and
+                                not re.search(r"[A-Za-z]{4,}", value))):
+                        return kg, True
+            return None, True
+        return None, False
+
     gw = _extract_weight(r"GROSS\s+WEIGHT|G\.?W\.?")
     if gw:
         put("gross_weight", gw)
-    nw = _extract_weight(r"NET\s+WEIGHT|N\.?W\.?")
+    nw, column_anchored = _column_net_weight()
+    if not nw and not column_anchored:
+        nw = _extract_weight(r"NET\s+WEIGHT|N\.?W\.?")
     if nw:
         put("net_weight", nw)
     wu = re.search(r"(?i)(?<![A-Za-z0-9])(KGS|KG|MT|TONS|LBS)(?![A-Za-z0-9])", text)
@@ -571,7 +640,8 @@ def _extract_targeted(text: str) -> Dict[str, str]:
 
     # Goods description / marks / hs / incoterms
     gd = _grab(text, r"DESCRIPTION\s+OF\s+GOODS\s*(?:AND\s+PACKAGES)?|GOODS\s+DESCRIPTION|COMMODITY", join=3)
-    if gd and "|" not in gd and not _DESC_BAD_RE.search(gd):
+    if (gd and not re.match(r"(?i)^\s*(?:TOTAL\s+INVOICE|TOTAL|SUBTOTAL)\b", gd)
+            and "|" not in gd and not _DESC_BAD_RE.search(gd)):
         cleaned, extra = _clean_goods(gd)
         if cleaned:
             raw["goods_description"] = cleaned
@@ -580,6 +650,8 @@ def _extract_targeted(text: str) -> Dict[str, str]:
     # FIX 2: "/" and "C/NO." preserved â€” no slash stripping.
     mk = _grab(text, r"MARKS?\s*(?:AND|&|/)?\s*NUMBERS?|MARKS", join=2)
     if mk:
+        mk = re.sub(r"(?i)&\s*Nos?\.?", " ", mk)
+        mk = re.sub(r"\s{2,}", " ", mk).strip(" ,;:-")
         put("marks_and_numbers", mk.strip())
     hs = _grab(text, r"HS\s*(?:CODE)?|H\.?S\.?|HTS")
     if hs:
@@ -637,7 +709,17 @@ def _extract_targeted(text: str) -> Dict[str, str]:
     m = re.search(r"(?i)INSUR(?:ANCE|ED)\s+(?:COVER|RATIO)[^|\d\n]{0,10}(\d{2,3})\s*%", text)
     if m:
         put("insurance_ratio", m.group(1))
-    put("signed_by", _grab(text, r"FOR\s+AND\s+ON\s+BEHALF\s+OF|SIGNED\s+BY|AS\s+AGENT"))
+    signed_by = _grab(
+        text, r"ISSUED\s+BY|FOR\s+AND\s+ON\s+BEHALF\s+OF|SIGNED\s+BY|AS\s+AGENT|"
+              r"AUTHORIZED\s+SIGNATORY|AUTHORIZED\s+SIGNATURE|SURRENDERED")
+    if signed_by:
+        put("signed_by", signed_by)
+    execution = re.search(
+        r"(?i)\b(ISSUED\s+BY|AS\s+AGENT|AUTHORIZED\s+SIGNATORY|"
+        r"AUTHORIZED\s+SIGNATURE|SURRENDERED)\b", text)
+    if execution:
+        signer = str(raw.get("signed_by") or "").strip()
+        raw["signed_by"] = "SIGNED BY" + (f" {signer}" if signer else "")
     if re.search(r"(?i)CLEAN\s+ON\s+BOARD", text):
         raw["clean_on_board"] = "CLEAN ON BOARD"
     if re.search(r"(?i)CHARTER\s+PARTY", text):
@@ -678,13 +760,14 @@ _CANONICAL_FIELDS = (
     "invoice_number", "invoice_date", "packing_date", "bl_date", "lc_date", "expiry_date",
     "total_amount", "lc_amount", "insurance_amount", "freight_amount", "currency",
     "seller_name", "buyer_name", "seller_address", "buyer_address", "seller_contact",
-    "consignee", "notify_party", "shipper_name", "shipper", "applicant", "beneficiary",
+    "consignee", "consignee_name", "notify_party", "shipper_name", "shipper", "applicant", "beneficiary",
     "issuing_bank", "incoterms", "country_of_origin", "port_of_loading", "port_of_discharge",
     "airport_of_departure", "airport_of_destination", "gross_weight", "net_weight",
     "weight_unit", "number_of_packages", "cbm", "marks_and_numbers", "hs_code",
     "goods_description", "model_code", "vessel_name", "voyage_number", "flight_number",
     "container_number", "seal_number", "freight_terms", "bl_number", "bl_invoice_ref",
-    "awb_number", "lc_number", "presentation_date", "number_of_originals",
+    "awb_number", "lc_number", "presentation_date", "executed_date", "flight_date",
+    "number_of_originals",
     "partial_shipment", "transshipment", "quantity", "unit_price", "line_amount",
     "carton_ranges", "dimensions", "destination_country", "insurance_ratio",
     "charter_party", "clean_on_board", "signed_by", "to_order_of", "endorsement",
@@ -694,6 +777,7 @@ _CANON_SET = frozenset(_CANONICAL_FIELDS)
 _COMMON_FIELDS = {
     "invoice_number", "invoice_date", "packing_date", "bl_date", "total_amount",
     "currency", "seller_name", "buyer_name", "shipper_name", "consignee",
+    "consignee_name",
     "gross_weight", "net_weight", "weight_unit", "hs_code", "port_of_loading",
     "port_of_discharge", "vessel_name", "voyage_number", "goods_description",
     "quantity", "unit_price", "line_amount", "country_of_origin", "incoterms",
@@ -710,7 +794,8 @@ _DOC_TYPE_SPECIFIC: Dict[str, set] = {
                        "issuing_bank", "clean_on_board", "endorsement", "charter_party",
                        "signed_by", "shipper", "number_of_originals"},
     "AIR_WAYBILL": {"awb_number", "flight_number", "airport_of_departure",
-                    "airport_of_destination", "number_of_originals", "signed_by"},
+                    "airport_of_destination", "number_of_originals", "signed_by",
+                    "executed_date", "flight_date", "consignee_name"},
     "LETTER_OF_CREDIT": {"lc_number", "lc_amount", "lc_date", "applicant", "beneficiary",
                          "issuing_bank", "expiry_date", "presentation_date",
                          "number_of_originals", "partial_shipment", "transshipment",
@@ -798,7 +883,7 @@ def _deterministic(text: str, doc_type: str, conf: float, ocr: bool = False
     """Type-gated, junk-filtered extraction from normalized text."""
     allowed = _COMMON_FIELDS | _DOC_TYPE_SPECIFIC.get(doc_type, set())
     out: Dict[str, Dict[str, Any]] = {}
-    for field, value in _extract_targeted(text).items():
+    for field, value in _extract_targeted(text, doc_type).items():
         if field not in allowed or _is_junk_value(value):
             continue
         c, warn = (_sanity(field, value, conf) if ocr else (conf, None))
@@ -967,6 +1052,26 @@ def _alias_fields(merged: Dict[str, Dict[str, Any]], doc_type: str,
         if dst not in merged and src in merged:
             merged[dst] = dict(merged[src])
 
+    for field in ("seller_name", "consignee", "consignee_name"):
+        if field in merged:
+            entry = dict(merged[field])
+            entry["value"] = _clean_party_name(str(entry.get("value") or ""))
+            if entry["value"]:
+                merged[field] = entry
+            else:
+                merged.pop(field, None)
+
+    cp("consignee", "consignee_name")
+    consignee = merged.get("consignee_name") or merged.get("consignee")
+    if consignee:
+        pointer = re.compile(
+            r"(?i)^\s*(?:SAME\s+AS\s+CONSIGNEE|AS\s+PER\s+CONSIGNEE|"
+            r"SEE\s+CONSIGNEE|SAME\s+AS\s+ABOVE)\s*[.,;:]*\s*$")
+        for field in ("buyer_name", "notify_party"):
+            value = str(merged.get(field, {}).get("value") or "")
+            if pointer.fullmatch(value):
+                merged[field] = dict(consignee)
+
     if doc_type == "BILL_OF_LADING":
         cp("shipper", "shipper_name")
         cp("shipper", "seller_name")
@@ -981,26 +1086,26 @@ def _alias_fields(merged: Dict[str, Dict[str, Any]], doc_type: str,
             av = str(merged["applicant"].get("value", ""))
             if _company_like(av):
                 merged["buyer_name"] = dict(merged["applicant"])
-    if doc_type in ("PACKING_LIST", "INVOICE") and "seller_name" not in merged:
-        sb = str(merged.get("signed_by", {}).get("value", ""))
-        sb = re.sub(r"(?i)^(for\s+and\s+on\s+behalf\s+of|signed\s+by|as\s+agent)\s*[:.]?\s*",
-                    "", sb).strip()
-        if sb and _company_like(sb) and not _CARRIER_RE.search(sb):
-            entry = dict(merged["signed_by"])
-            entry["value"] = sb
-            merged["seller_name"] = entry
-        else:
-            m = _COMPANY_SUFFIX_RE.search(text[:1000])
-            if m:
-                cand = m.group(1).strip()
-                if _company_like(cand) and not _CARRIER_RE.search(cand):
-                    merged["seller_name"] = {"value": cand, "confidence": 0.80,
-                                             "source": "deterministic_heading",
-                                             "source_snippet": cand[:120]}
+    if doc_type in ("PACKING_LIST", "INVOICE", "BILL_OF_LADING", "AIR_WAYBILL") \
+            and "seller_name" not in merged:
+        m = _COMPANY_SUFFIX_RE.search(text[:1000])
+        if m:
+            cand = _clean_party_name(m.group(1).strip())
+            if _company_like(cand) and not _CARRIER_RE.search(cand):
+                merged["seller_name"] = {"value": cand, "confidence": 0.80,
+                                         "source": "deterministic_heading",
+                                         "source_snippet": cand[:120]}
     if doc_type in ("PACKING_LIST", "BILL_OF_LADING"):
         cp("shipper_name", "seller_name")
     if doc_type == "PACKING_LIST":
         cp("seller_name", "shipper_name")
+    if doc_type == "AIR_WAYBILL":
+        cp("port_of_loading", "airport_of_departure")
+        cp("port_of_discharge", "airport_of_destination")
+        if "bl_date" not in merged:
+            cp("bl_date", "executed_date")
+        if "bl_date" not in merged:
+            cp("bl_date", "flight_date")
     return merged
 
 
@@ -1025,13 +1130,13 @@ def _reject(doc_type: str, expected: str, reason: str, action: str = "reject",
 
 def extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "",
                      local_text: str = "", is_scanned: bool = False,
-                     expected_doc_type: str = "INVOICE", slot: str = "invoice",
+                     expected_doc_type: Optional[str] = "INVOICE", slot: str = "invoice",
                      parsed: Optional[Dict[str, Any]] = None,
                      lc_active: Optional[bool] = None,
                      present_types: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     """Extraction-only, type-gated, slot-guarded, junk-safe, OCR-capped, never-raise."""
     t0 = time.monotonic()
-    expected = (expected_doc_type or "INVOICE").strip().upper()
+    expected = str("INVOICE" if expected_doc_type is None else expected_doc_type).strip().upper()
     try:
         if parsed is None:
             parsed = {} if _parser is None else _parser.extract_text_any(path, expected)
@@ -1350,6 +1455,56 @@ def _self_test() -> None:
     # --- G.8 dates ---
     assert _extract_targeted("INVOICE DATE: November 15. 2026")["invoice_date"] == "November 15. 2026"
     assert _extract_targeted("SHIPPED ON BOARD Date: November 20, 2026")["bl_date"] == "November 20, 2026"
+    for label, date in (("ON BOARD:", "20 NOV 2026"),
+                        ("CLEAN ON BOARD DATE:", "20-NOV-2026"),
+                        ("DATE OF SHIPPING:", "20 November 2026"),
+                        ("SHIPPED ON BOARD DATE:", "09-JUN-2025")):
+        assert _extract_targeted(f"{label} {date}")["bl_date"] == date
+
+    # --- G.11 party roles, referential pointers, and AWB field bridge ---
+    no_seller = _alias_fields({
+        "buyer_name": {"value": "BUYER COMPANY", "confidence": 0.9},
+        "applicant": {"value": "APPLICANT COMPANY", "confidence": 0.9},
+        "consignee": {"value": "CONSIGNEE COMPANY", "confidence": 0.9},
+        "signed_by": {"value": "CARRIER COMPANY", "confidence": 0.9},
+    }, "INVOICE")
+    assert "seller_name" not in no_seller
+    assert _clean_party_name(
+        "GLOBAL IMPORTS LTD. No. 888 Century Avenue, Shanghai") == "GLOBAL IMPORTS LTD."
+    assert _clean_party_name(
+        "GLOBAL IMPORTS LTD. Waalhavenweg 45, 3089 JK Rotterdam") == "GLOBAL IMPORTS LTD."
+    assert _extract_targeted(
+        "SELLER: GLOBAL IMPORTS LTD. No. 888 Century Avenue, Shanghai")["seller_name"] == \
+        "GLOBAL IMPORTS LTD."
+    aliased = _alias_fields({
+        "consignee": {"value": "GLOBAL IMPORTS LTD.", "confidence": 0.9},
+        "buyer_name": {"value": "SAME AS CONSIGNEE", "confidence": 0.8},
+        "notify_party": {"value": "SEE CONSIGNEE", "confidence": 0.8},
+    }, "BILL_OF_LADING")
+    assert aliased["buyer_name"]["value"] == "GLOBAL IMPORTS LTD."
+    assert aliased["notify_party"]["value"] == "GLOBAL IMPORTS LTD."
+    awb = _alias_fields({
+        "airport_of_departure": {"value": "Origin Airport", "confidence": 0.9},
+        "airport_of_destination": {"value": "Destination Airport", "confidence": 0.9},
+        "flight_date": {"value": "20 NOV 2026", "confidence": 0.9},
+    }, "AIR_WAYBILL")
+    assert awb["port_of_loading"]["value"] == "Origin Airport"
+    assert awb["port_of_discharge"]["value"] == "Destination Airport"
+    assert awb["bl_date"]["value"] == "20 NOV 2026"
+
+    # --- G.12 packing-list net weight follows its own table column ---
+    for table in (
+        "PACKING LIST\nCBM | NET WEIGHT\n47.06 | 11,800.00 KGS\n",
+        "PACKING LIST\nNET WEIGHT | VOLUME\n11,800.00 KGS | 47.06\n",
+    ):
+        assert _extract_targeted(table, "PACKING_LIST")["net_weight"] == "11800.00"
+    assert _extract_targeted(
+        "VESSEL: MV OCEAN CARRIER (see clause 16.1 of the credit)").get(
+            "vessel_name") == "MV OCEAN CARRIER"
+    assert "goods_description" not in _extract_targeted(
+        "DESCRIPTION OF GOODS\nTOTAL INVOICE\n")
+    assert _extract_targeted("MARKS: ITEM-1 & Nos\n").get("marks_and_numbers") == "ITEM-1"
+    assert _extract_targeted("SURRENDERED\n")["signed_by"] == "SIGNED BY"
 
     # --- G.9 merge confidence bands ---
     dlo = {"cbm": {"value": "47.06", "confidence": 0.64, "source": "deterministic_textract"}}
