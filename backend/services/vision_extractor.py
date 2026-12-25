@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import logging
 import os
+import random
 import re
 import statistics
 import threading
@@ -568,7 +569,7 @@ def _textract_page(img_bytes: bytes, deadline: float,
         _emit(logging.WARNING, "aws_textract", 0.0, "budget exhausted before call",
               "skip page")
         return None
-    if not _SEM.acquire(timeout=min(2.0, max(0.1, remaining))):
+    if not _SEM.acquire(timeout=5.0):
         _emit(logging.WARNING, "aws_textract", 0.0, "concurrency gate busy", "skip page")
         return None
     try:
@@ -597,7 +598,7 @@ def _textract_page(img_bytes: bytes, deadline: float,
                     http_code = int(meta.get("ResponseMetadata", {}).get("HTTPStatusCode", 0) or 0)
                 throttled = code in _THROTTLE_CODES or http_code in _RETRY_HTTP
                 if throttled and attempt < _MAX_RETRY:
-                    backoff = min(1.5, 0.4 * (2 ** attempt))
+                    backoff = 0.5 + random.uniform(-0.1, 0.1)
                     if deadline - time.monotonic() - backoff < _MIN_REMAINING:
                         return None
                     _diag("throttled")
