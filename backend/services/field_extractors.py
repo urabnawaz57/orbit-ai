@@ -1075,3 +1075,40 @@ def entity_name(val: str) -> str:
     return s.strip(" ,;") or str(val or "").strip()
 _entity_name = entity_name
 
+# -- extraction hardening v7: universal packages column + incoterms named place --
+_PKG_ANY_RE = re.compile(
+    r"(?i)(?:\b(?:TOTAL\s+)?(?:NO\.?\s+OF\s+|NUMBER\s+OF\s+)?(?:PACKAGES|PKGS|CARTONS|CRATES|CTNS|BOXES|CASES)\s*:\s*(\d+)"
+    r"|\b(\d+)\s+(?:WOODEN\s+)?(?:CRATES|CARTONS|CTNS|PACKAGES|PALLETS|BAGS|DRUMS|BOXES)\b)")
+_ORIG_EXTRACT_RAW_FIELDS_V7 = extract_raw_fields
+
+
+def extract_raw_fields(text):
+    """v7: guarantees number_of_packages from any Packages/Cartons/Boxes column."""
+    raw = _ORIG_EXTRACT_RAW_FIELDS_V7(text)
+    if not raw.get("number_of_packages"):
+        expanded, _sw = N.normalize_text(text)
+        for line in expanded.splitlines():
+            m = _PKG_ANY_RE.search(line)
+            if m:
+                val = m.group(1) or m.group(2)
+                if val:
+                    raw["number_of_packages"] = val
+                    break
+    return raw
+
+
+def clean_incoterms(text):
+    """v7: preserve the named place (FOB SHANGHAI) even before ', INCOTERMS 2020'."""
+    m = re.search(r"(?i)\b(EXW|FCA|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b\s*"
+                  r"([A-Za-z][A-Za-z0-9\s.',\-]{2,40}?)?\s*,?\s*(?:INCOTERMS|\n|$)", text)
+    if not m:
+        m = re.search(r"(?i)\b(EXW|FCA|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b\s*"
+                      r"([A-Za-z][A-Za-z0-9\s.',\-]{2,40}?)(?=[,;]|\s{2,}|\n|$)", text)
+    if not m:
+        m = re.search(r"(?i)\b(EXW|FCA|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b", text)
+        return m.group(1).upper() if m else None
+    place = re.sub(r"[\u00AE\u00A9@]", " ", (m.group(2) or "")).strip()
+    place = re.split(r"(?i)\s+(?:PER|AT|USD|EUR|INCLUDING|INCOTERMS)\b", place)[0]
+    place = re.sub(r"\s{2,}", " ", place).strip(" ,;.")
+    return f"{m.group(1).upper()} {place}".strip() if place else m.group(1).upper()
+

@@ -1121,3 +1121,79 @@ def run_cross_match(extracted, all_text="", destination_country="", disabled_rul
     except Exception:
         return res
 
+# -- X05 safe date-hierarchy v4: string parsing only, never unpack date objects --
+import datetime as _dt4
+_X05_FMTS = ("%d-%b-%Y", "%d %B %Y", "%d-%B-%Y", "%Y-%m-%d", "%d/%m/%Y",
+             "%d.%m.%Y", "%b %d, %Y", "%B %d, %Y", "%d-%m-%y", "%d/%m/%y")
+
+
+def _x05_safe_date(v):
+    s = str((v or {}).get("value") if isinstance(v, dict) else (v or "")).strip()
+    if not s:
+        return None
+    for f in _X05_FMTS:
+        try:
+            return _dt4.datetime.strptime(s, f).date()
+        except ValueError:
+            continue
+    return None
+
+
+_X05_PREV_RUN = run_cross_match
+
+
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None):
+    res = _X05_PREV_RUN(extracted, all_text, destination_country, disabled_rules)
+    try:
+        checks = [c for c in (res.get("checks") or [])
+                  if str(c.get("code") or c.get("rule_id") or "") != "X05_DATE_HIERARCHY"]
+        errors = [e for e in (res.get("errors") or [])
+                  if str(e.get("code") or e.get("rule") or "") != "X05_DATE_HIERARCHY"]
+        inv = _x05_safe_date(((extracted or {}).get("invoice") or {}).get("fields", {}).get("invoice_date"))
+        pl = _x05_safe_date(((extracted or {}).get("packing_list") or {}).get("fields", {}).get("packing_date")) or inv
+        tr = None
+        for slot, keys in (("bill_of_lading", ("bl_date",)),
+                           ("air_waybill", ("executed_date", "flight_date", "bl_date"))):
+            for k in keys:
+                tr = _x05_safe_date(((extracted or {}).get(slot) or {}).get("fields", {}).get(k))
+                if tr:
+                    break
+            if tr:
+                break
+        air = bool((extracted or {}).get("air_waybill")) and not (extracted or {}).get("bill_of_lading")
+        label = "AWB" if air else "B/L"
+        if tr and (inv or pl):
+            docs = [d for d in (inv, pl) if d]
+            bad = [d for d in docs if tr < d and not (air and (d - tr).days <= 21)]
+            if bad:
+                msg = f"{label} date precedes invoice/packing date (UCP 600 Art 14c risk)."
+                status = "CRITICAL_FAIL"
+            else:
+                msg = (f"Date hierarchy consistent ({label} on/after invoice/packing"
+                       + (", air <=21d window)" if air else ")."))
+                status = "PASS"
+        else:
+            msg, status = "Date hierarchy: insufficient dates (skipped).", "SKIP"
+        entry = {"rule": "X05_DATE_HIERARCHY", "rule_id": "X05_DATE_HIERARCHY",
+                 "code": "X05_DATE_HIERARCHY", "field": "Date hierarchy",
+                 "name": "X05_DATE_HIERARCHY", "status": status, "message": msg,
+                 "confidence": 1.0}
+        checks.append(entry)
+        if status == "CRITICAL_FAIL":
+            errors.append({"rule": "X05_DATE_HIERARCHY", "code": "X05_DATE_HIERARCHY",
+                           "field": "Date hierarchy", "type": "CRITICAL_FAIL",
+                           "message": msg, "confidence": 1.0})
+        failures = sum(1 for e in errors if e.get("type") == "CRITICAL_FAIL")
+        warnings = sum(1 for e in errors if e.get("type") in ("WARNING", "INFO"))
+        passed = sum(1 for c in checks if c.get("status") == "PASS")
+        skipped = sum(1 for c in checks if c.get("status") == "SKIP")
+        res = dict(res)
+        res["checks"], res["errors"] = checks, errors
+        res["executive_summary"] = {"passed": passed, "warnings": warnings,
+                                    "failures": failures, "skipped": skipped}
+        res["status"] = "FAILED" if failures else ("REVIEW" if warnings else "PASSED")
+        res["risk_score"] = min(100, failures * 30 + warnings * 10)
+        return res
+    except Exception:
+        return res
+
