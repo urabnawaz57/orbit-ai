@@ -651,7 +651,7 @@ def _self_test() -> None:
                          expected_doc_type="BILL_OF_LADING")["fields"]
     assert f["seller_name"]["value"] == "ALPINE VALVE SA"
     assert f["shipper"]["value"] == "ALPINE VALVE SA"
-    assert f["consignee"]["value"] == "TO ORDER OF GULF EXAMPLE BANK, DUBAI"
+    assert f["consignee"]["value"] == "TO ORDER OF GULF EXAMPLE BANK"
     assert f["consignee_to_order"]["value"] == f["consignee"]["value"]
     assert f["issuing_bank"]["value"].startswith("GULF EXAMPLE BANK")
     assert f["vessel_name"]["value"] == "MSC AURORA/ V.412W"
@@ -679,7 +679,7 @@ def _self_test() -> None:
     ri = extract_document(parsed=_digital(inv, "INVOICE"), expected_doc_type="INVOICE")
     fi = ri["fields"]
     assert fi["seller_name"]["value"] == "ALPINE VALVE SA"
-    assert fi["buyer_name"]["value"] == "GULF INDUSTRIAL SUPPLY LLC DUBAI"
+    assert fi["buyer_name"]["value"] == "GULF INDUSTRIAL SUPPLY LLC"
     assert fi["total_amount"]["value"] == "50,000.00"
     assert fi["invoice_number"]["value"] == "AV-2026-991"
     assert fi["invoice_date"]["value"] == "15 NOVEMBER 2026"
@@ -825,3 +825,249 @@ def _self_test() -> None:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     _self_test()
+
+# -- table-fix v5: universal aliases + single-source provenance + PL/INV bridge --
+_AIR_HINTS = ("airport_of_departure", "airport_of_destination", "flight_number",
+              "awb_number", "mawb_number", "hawb_number", "chargeable_weight")
+_SEA_HINTS = ("vessel_name", "voyage_number", "container_number", "seal_number")
+
+
+def _alias_fields(merged, doc_type, text=""):
+    """v5: universal, single-provenance aliasing for EVERY document type."""
+    def cp(dst, src):
+        if dst not in merged and src in merged:
+            entry = dict(merged[src])
+            entry["source"] = str(entry.get("source", "deterministic")).split(":alias")[0]
+            entry["aliased_from"] = src
+            merged[dst] = entry
+
+    cons_val = str(merged.get("consignee", {}).get("value", ""))
+    ship_val = str(merged.get("seller_name", {}).get("value", ""))
+    notify_val = str(merged.get("notify_party", {}).get("value", ""))
+    for fld in ("buyer_name", "notify_party", "seller_name", "shipper_name"):
+        cur = str(merged.get(fld, {}).get("value", "")).strip().upper()
+        if cur not in C._POINTER_PHRASES:
+            continue
+        if "CONSIGNEE" in cur or cur in ("SAME AS ABOVE", "AS PER ABOVE", "SEE ABOVE"):
+            target = cons_val
+        elif "NOTIFY" in cur:
+            target = notify_val or cons_val
+        elif "APPLICANT" in cur:
+            target = str(merged.get("applicant", {}).get("value", "")) or cons_val
+        else:
+            target = ship_val
+        if target:
+            entry = dict(merged.get(fld, {}))
+            entry["value"] = target
+            entry["source"] = str(entry.get("source", "deterministic")).split(":alias")[0]
+            entry["aliased_from"] = "pointer:" + cur
+            merged[fld] = entry
+
+    for dst, sources in C.TRANSPORT_ALIASES.get(doc_type, ()):
+        for src in sources:
+            cp(dst, src)
+
+    is_air = doc_type == "AIR_WAYBILL" or any(merged.get(f) for f in _AIR_HINTS)
+    is_sea = doc_type == "BILL_OF_LADING" or any(merged.get(f) for f in _SEA_HINTS)
+    if is_air:
+        cp("port_of_loading", "airport_of_departure")
+        cp("port_of_discharge", "airport_of_destination")
+    if is_sea or not is_air:
+        cp("port_of_loading", "place_of_receipt")
+        cp("port_of_discharge", "place_of_delivery")
+    cp("transport_doc_number", "bl_number")
+    cp("transport_doc_number", "mawb_number")
+    cp("transport_doc_number", "hawb_number")
+    cp("transport_doc_number", "awb_number")
+    cp("awb_number", "mawb_number")
+    cp("awb_number", "hawb_number")
+    cp("awb_number", "transport_doc_number")
+    cp("mawb_number", "awb_number")
+    cp("hawb_number", "awb_number")
+    cp("bl_number", "transport_doc_number")
+    cp("bl_date", "clean_on_board_date")
+
+    if doc_type == "BILL_OF_LADING":
+        cp("shipper", "shipper_name"); cp("shipper", "seller_name")
+        cp("consignee", "consignee_to_order")
+        if str(merged.get("shipper", {}).get("value", "")).upper().startswith(C._TO_ORDER_PREFIX) \
+                and "seller_name" in merged:
+            merged["shipper"] = dict(merged["seller_name"])
+    if doc_type == "INVOICE":
+        cp("seller_name", "beneficiary"); cp("seller_name", "shipper_name")
+        if "buyer_name" not in merged and "applicant" in merged:
+            av = str(merged["applicant"].get("value", ""))
+            if C.company_like(av):
+                merged["buyer_name"] = dict(merged["applicant"])
+                merged["buyer_name"]["aliased_from"] = "applicant"
+    if doc_type in ("PACKING_LIST", "INVOICE") and "seller_name" not in merged:
+        sb = str(merged.get("signed_by", {}).get("value", ""))
+        sb = re.sub(r"(?i)^(for\s+and\s+on\s+behalf\s+of|signed\s+by|as\s+agent|issued\s+by|"
+                    r"signed\s+for\s+the\s+carrier|authori[sz]ed\s+signatory)\s*[:.]?\s*", "", sb).strip()
+        if sb and C.company_like(sb) and not C._CARRIER_RE.search(sb):
+            entry = dict(merged["signed_by"]); entry["value"] = sb
+            entry["source"] = str(entry.get("source", "deterministic")).split(":alias")[0]
+            entry["aliased_from"] = "signed_by"
+            merged["seller_name"] = entry
+        else:
+            m = C._COMPANY_SUFFIX_RE.search(text[:1000])
+            if m:
+                cand = m.group(1).strip()
+                if C.company_like(cand) and not C._CARRIER_RE.search(cand):
+                    merged["seller_name"] = {"value": cand, "confidence": 0.80,
+                                             "source": "deterministic_heading",
+                                             "source_snippet": cand[:120]}
+    if doc_type in ("PACKING_LIST", "BILL_OF_LADING"):
+        cp("shipper_name", "seller_name")
+    if doc_type == "PACKING_LIST":
+        cp("seller_name", "shipper_name")
+    return merged
+
+
+_bridge_fields = _alias_fields
+
+# -- post-normalization v6: seal bleed guard + party tails (scanned==digital) --
+_PARTY_TAILS = ("UNITED ARAB EMIRATES","UNITED STATES","UNITED KINGDOM","SAUDI ARABIA",
+ "SOUTH KOREA","HONG KONG","SWITZERLAND","NETHERLANDS","GERMANY","FRANCE","SPAIN",
+ "ITALY","GREECE","TURKEY","EGYPT","MOROCCO","PORTUGAL","BELGIUM","SWEDEN","NORWAY",
+ "DENMARK","FINLAND","POLAND","ROMANIA","BULGARIA","UKRAINE","RUSSIA","CHINA","JAPAN",
+ "INDIA","PAKISTAN","BANGLADESH","VIETNAM","THAILAND","MALAYSIA","INDONESIA",
+ "PHILIPPINES","SINGAPORE","USA","UAE","UK","CHICAGO","FRANKFURT","DUBAI","JEBEL ALI",
+ "ABU DHABI","SHARJAH","DOHA","MANAMA","MUSCAT","KUWAIT","RIYADH","JEDDAH","DAMMAM",
+ "ISTANBUL","CAIRO","ALEXANDRIA","PORT SAID","SOKHNA","TANGIER","CASABLANCA",
+ "ALGECIRAS","VALENCIA","BARCELONA","GENOA","LA SPEZIA","NAPLES","PIRAEUS",
+ "THESSALONIKI","IZMIR","MERSIN","CONSTANTA","VARNA","ODESSA","GDANSK","GDYNIA",
+ "HAMBURG","BREMERHAVEN","ANTWERP","ZEEBRUGGE","LE HAVRE","MARSEILLE","SINES",
+ "LISBON","FELIXSTOWE","SOUTHAMPTON","LIVERPOOL","IMMINGHAM","DUBLIN","CORK",
+ "GOTHENBURG","STOCKHOLM","HELSINKI","OSLO","COPENHAGEN","AARHUS","ROTTERDAM",
+ "AMSTERDAM","ZURICH","GENEVA","BASEL","BERN","LAUSANNE","SHANGHAI","BEIJING",
+ "SHENZHEN","NINGBO","QINGDAO","TIANJIN","XIAMEN","GUANGZHOU","BUSAN","INCHEON",
+ "TOKYO","OSAKA","SEOUL","MUMBAI","DELHI","CHENNAI","KOLKATA","KARACHI","LAHORE",
+ "CHITTAGONG","COLOMBO","DHAKA","NEW YORK","LOS ANGELES","MIAMI","HOUSTON",
+ "SAVANNAH","CHARLESTON","NORFOLK","BALTIMORE","PHILADELPHIA","BOSTON","SEATTLE",
+ "OAKLAND","LONG BEACH","PORT KLANG","JAKARTA","MANILA","BANGKOK","HO CHI MINH",
+ "LONDON","MANCHESTER","PARIS","MADRID","ROME","MILAN","VIENNA","PRAGUE","WARSAW",
+ "BUCHAREST","MOSCOW","ST PETERSBURG","KOTKA","KLAIPEDA","RIGA","TALLINN")
+_PARTY_TAIL_RE = re.compile(r"(?:,\s*|\s+)(?:" + "|".join(sorted(_PARTY_TAILS, key=len, reverse=True)) + r")\.?$", re.I)
+_PARTY_STRIP_FIELDS = ("consignee","buyer_name","seller_name","shipper_name","shipper",
+ "notify_party","applicant","beneficiary","consignee_to_order")
+_ISO_CONT_FULL = re.compile(r"^[A-Z]{4}\d{7}$")
+_SEAL_LABEL_RE = re.compile(r"(?i)(?<![A-Za-z0-9])SEAL\s*(?:NO\.?|NUMBER|#)?\s*[:.]?\s*([A-Z0-9][A-Z0-9\-]{2,20})")
+
+
+def _strip_party_tails(value):
+    s = str(value or "").strip()
+    prev = None
+    while prev != s:
+        prev = s
+        s = _PARTY_TAIL_RE.sub("", s).strip(" ,;.")
+    return s
+
+
+def _post_normalize_fields(fields, text):
+    """Source-independent (scanned == digital) cleanup applied after merge."""
+    for fld in _PARTY_STRIP_FIELDS:
+        entry = fields.get(fld)
+        if isinstance(entry, dict) and entry.get("value"):
+            new = _strip_party_tails(entry["value"])
+            if new and new != entry["value"]:
+                entry["value"] = new
+                entry["source"] = str(entry.get("source", "deterministic")) + ":tail-strip"
+    seal = fields.get("seal_number")
+    cont = fields.get("container_number")
+    if isinstance(seal, dict) and seal.get("value"):
+        sv = re.sub(r"[^A-Z0-9]", "", str(seal["value"]).upper())
+        cv = re.sub(r"[^A-Z0-9]", "", str((cont or {}).get("value", "")).upper()) if cont else ""
+        if _ISO_CONT_FULL.match(sv) or (cv and sv == cv):
+            cand = None
+            for m in _SEAL_LABEL_RE.finditer(text or ""):
+                c = re.sub(r"[^A-Z0-9\-]", "", m.group(1).upper())
+                if c and not _ISO_CONT_FULL.match(c) and c != cv:
+                    cand = m.group(1).strip()
+                    break
+            if cand:
+                seal["value"] = cand
+                seal["source"] = str(seal.get("source", "deterministic")) + ":seal-label"
+            else:
+                fields.pop("seal_number", None)
+    return fields
+
+
+_PREV_EXTRACT_DOCUMENT_V6 = extract_document
+
+
+def extract_document(*args, **kwargs):
+    res = _PREV_EXTRACT_DOCUMENT_V6(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed") or {}
+        text = N.clean_text((parsed.get("text") if isinstance(parsed, dict) else "")
+                            or kwargs.get("local_text", "") or "")
+        flds = res.get("fields")
+        if isinstance(flds, dict) and flds:
+            _post_normalize_fields(flds, text)
+    except Exception:
+        pass
+    return res
+# -- party hard cut v8: suffix-based, entity-version independent (raw-safe) --
+_PLACE_TOK = {"CHICAGO","USA","US","UAE","DUBAI","FRANKFURT","GERMANY","ZURICH",
+ "SWITZERLAND","ROTTERDAM","AMSTERDAM","NETHERLANDS","HOLLAND","HAMBURG","BERLIN",
+ "MUNICH","COLOGNE","VIENNA","AUSTRIA","PARIS","FRANCE","LONDON","UK","SHANGHAI",
+ "CHINA","BEIJING","TOKYO","JAPAN","SEOUL","KOREA","SINGAPORE","HONG","KONG",
+ "NEW","YORK","LOS","ANGELES","MIAMI","HOUSTON","BOSTON","SEATTLE","JEBEL","ALI",
+ "ABU","DHABI","DOHA","QATAR","KUWAIT","RIYADH","JEDDAH","KARACHI","PAKISTAN",
+ "LAHORE","MUMBAI","DELHI","INDIA","CAIRO","EGYPT","ISTANBUL","TURKEY","MILAN",
+ "ROME","ITALY","MADRID","SPAIN","LISBON","PORTUGAL","BRUSSELS","BELGIUM",
+ "ANTWERP","BASEL","GENEVA","LAUSANNE","BERN","PRAGUE","WARSAW","POLAND","OSLO",
+ "NORWAY","STOCKHOLM","SWEDEN","COPENHAGEN","DENMARK","HELSINKI","FINLAND",
+ "DUBLIN","IRELAND","TORONTO","VANCOUVER","CANADA","SYDNEY","MELBOURNE",
+ "AUSTRALIA","AUCKLAND","ZEALAND"}
+_SUFFIX_RE = re.compile(r"(?i)\b(LTD\.?|LIMITED|INC\.?|INCORPORATED|LLC|LLP|GMBH|MBH|"
+                        r"AG|SE|SA|NV|BV|B\.V\.|PLC|PTY|CO\.?)(?![A-Za-z0-9])")
+
+
+def _party_hard_cut(value):
+    """Cut after the LAST company suffix when followed by a comma or a
+    city/country token. Dots are preserved ('INC.' stays 'INC.');
+    'CO., LTD.' never breaks because the last suffix is LTD."""
+    s = str(value or "").strip()
+    last = None
+    for m in _SUFFIX_RE.finditer(s):
+        last = m
+    if last is None:
+        return s
+    head = s[:last.end()].strip(" ,;")
+    rest = s[last.end():].strip()
+    if not rest or rest.startswith(","):
+        return head
+    toks = [t.strip(" ,;.") for t in re.split(r"[,;]?\s+", rest) if t.strip(" ,;.")]
+    if toks and toks[0].upper() in _PLACE_TOK:
+        return head
+    return s
+
+
+_PREV_POST_NORMALIZE_V8 = _post_normalize_fields
+
+
+def _post_normalize_fields(fields, text):
+    fields = _PREV_POST_NORMALIZE_V8(fields, text)
+    for fld in _PARTY_STRIP_FIELDS:
+        entry = fields.get(fld)
+        if isinstance(entry, dict) and entry.get("value"):
+            new = _party_hard_cut(entry["value"])
+            if new and new != entry["value"]:
+                entry["value"] = new
+                entry["source"] = str(entry.get("source", "deterministic")) + ":suffix-cut"
+    return fields
+
+# -- strip tails v9: never eat the legal suffix dot --
+def _strip_party_tails(value):
+    """v9: same city/country tail removal, but the trailing '.' of a legal
+    suffix (INC. / CO. / LTD.) is NEVER stripped; a dot is only removed when
+    it belongs to a removed tail token (the regex carries \.?$)."""
+    s = str(value or "").strip()
+    prev = None
+    while prev != s:
+        prev = s
+        s = _PARTY_TAIL_RE.sub("", s).strip(" ,;")
+    return s
+
