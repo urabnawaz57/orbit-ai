@@ -970,3 +970,62 @@ def _self_test() -> None:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     _self_test()
+
+# -- report sync v10: every FAIL/WARN check + internal validation reaches errors/table --
+def _sync_report(result):
+    """Guarantee: summary counts, cross_match.errors and the PDF Issues table
+    can never contradict each other. Every CRITICAL_FAIL/WARNING check gets an
+    error row; internal validation issues (e.g. container checksum invalid)
+    surface as WARNING rows instead of silently forcing status=FAILED."""
+    if not isinstance(result, dict):
+        return result
+    cm = result.get("cross_match") or {}
+    checks = list(cm.get("checks") or [])
+    errors = list(cm.get("errors") or [])
+    have = {(str(e.get("code") or e.get("rule")), str(e.get("message"))) for e in errors}
+    for c in checks:
+        st = str(c.get("status") or "")
+        if st in ("CRITICAL_FAIL", "FAIL", "WARNING"):
+            code = str(c.get("code") or c.get("rule_id") or c.get("rule") or "")
+            msg = str(c.get("message") or "")
+            if (code, msg) not in have:
+                errors.append({"rule": code, "code": code,
+                               "field": c.get("field", code),
+                               "type": "CRITICAL_FAIL" if st in ("CRITICAL_FAIL", "FAIL") else "WARNING",
+                               "message": msg, "confidence": c.get("confidence", 1.0)})
+                have.add((code, msg))
+    for slot, res in (result.get("extracted") or {}).items():
+        issues = (((res or {}).get("_pipeline") or {}).get("math") or {}).get("issues") or []
+        for issue in issues:
+            msg = f"[{slot}] internal validation: {issue}"
+            if ("INTERNAL_VALIDATION", msg) not in have:
+                errors.append({"rule": "INTERNAL_VALIDATION", "code": "INTERNAL_VALIDATION",
+                               "field": slot, "type": "WARNING", "message": msg,
+                               "confidence": 0.5})
+                have.add(("INTERNAL_VALIDATION", msg))
+    failures = sum(1 for e in errors if e.get("type") == "CRITICAL_FAIL")
+    warnings = sum(1 for e in errors if e.get("type") in ("WARNING", "INFO"))
+    passed = sum(1 for c in checks if c.get("status") == "PASS")
+    skipped = sum(1 for c in checks if c.get("status") == "SKIP")
+    overall = "FAILED" if failures else ("REVIEW" if warnings else "PASSED")
+    cm["checks"] = checks
+    cm["errors"] = errors
+    cm["executive_summary"] = {"passed": passed, "warnings": warnings,
+                               "failures": failures, "skipped": skipped}
+    cm["overall_status"] = overall
+    result["cross_match"] = cm
+    result["overall"] = overall
+    result["risk_score"] = min(100, failures * 30 + warnings * 10)
+    return result
+
+
+_PREV_ANALYZE_V10 = analyze_documents
+
+
+def analyze_documents(*args, **kwargs):
+    res = _PREV_ANALYZE_V10(*args, **kwargs)
+    try:
+        return _sync_report(res)
+    except Exception:
+        return res
+
