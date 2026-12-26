@@ -117,7 +117,7 @@ def from_type(detected: str, expected: str, confidence: float,
     expected = (expected or "").strip().upper()
     if detected not in _KNOWN:
         detected, confidence = "UNKNOWN", min(confidence, _CONF_UNKNOWN)
-    mismatch = detected != "UNKNOWN" and detected != expected
+    mismatch = bool(expected) and detected != "UNKNOWN" and detected != expected
     action = "reject" if mismatch else ("ai_verify" if detected == "UNKNOWN" else "accept")
     logger.info("[detector] source=regex confidence=%.2f decision_reason=%s | Expected: %s | Detected: %s | Match: %s",
                 confidence, reason, expected, detected, not mismatch)
@@ -278,3 +278,44 @@ def _self_test() -> None:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     _self_test()
+
+# -- detector hardening v6: carrier-letterhead titles + LC/BL body strength --
+def _titles(unique_lines):
+    """Title = any dash/paren-split segment of the first pipe-cell that equals
+    or ends with a known document title (handles 'OCEAN BILL OF LADING — MSC...'
+    and 'GULF EXAMPLE BANK — ISSUE OF A DOCUMENTARY CREDIT(SWIFT MT700)')."""
+    found = {}
+    for line in (unique_lines or [])[:20]:
+        cell = line.split("|")[0].strip(" -:—–|.#\t")
+        if not cell or len(cell) > 90:
+            continue
+        parts = [cell]
+        for sep in ("(", "—", "–"):
+            extra = []
+            for p in list(parts):
+                if sep in p:
+                    a, b = p.split(sep, 1)
+                    extra += [a.strip(), b.strip()]
+            parts += [x for x in extra if x]
+        for cand in parts:
+            up = re.sub(r"\s+", " ", cand.upper()).strip(" .,:;")
+            if not up or len(up) > 60:
+                continue
+            t = _TITLE_PHRASES.get(up)
+            if t is None:
+                t = next((tt for ph, tt in _TITLE_PHRASES.items() if up.endswith(ph)), None)
+            if t:
+                found[t] = found.get(t, 0) + 1
+                break
+    return found
+
+_BODY_RULES["BILL_OF_LADING"] = _BODY_RULES["BILL_OF_LADING"] + [
+    _r(2, r"\bB/L\s*(?:NO|NUMBER)\b"),
+    _r(2, r"\bSHIPPED\s+ON\s+BOARD\b"),
+]
+_BODY_RULES["LETTER_OF_CREDIT"] = _BODY_RULES["LETTER_OF_CREDIT"] + [
+    _r(3, r"ISSUE\s+OF\s+A?\s*DOCUMENTARY\s+CREDIT"),
+    _r(3, r"\bSWIFT\s*MT\s*700\b"),
+    _r(2, r":40A:|:46A:|:47A:|:48:"),
+]
+
