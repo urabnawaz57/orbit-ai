@@ -947,3 +947,177 @@ def _self_test() -> None:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     _self_test()
+
+# -- transport-gate post-processor v3: air-freight table fixes (9 rows) --
+import datetime as _dt
+from difflib import SequenceMatcher as _SM
+
+_ORIG_RUN_CROSS_MATCH = run_cross_match
+
+_SEA_ONLY_CODES = {
+    "PRESENCE_BILL_OF_LADING", "PRESENCE_BILL_OF_LADING_SECONDARY",
+    "X12_CONTAINER", "X13_SEAL", "X14_VESSEL", "X14_VOYAGE",
+    "X14_VESSEL_VOYAGE", "X05_PRESENTATION_PERIOD",
+}
+_PORT_ALIASES = {"port_of_loading": "airport_of_departure",
+                 "port_of_discharge": "airport_of_destination"}
+_CITY_TAILS = {"FRANKFURT","CHICAGO","DUBAI","ZURICH","HAMBURG","SHANGHAI","ROTTERDAM",
+               "AMSTERDAM","NETHERLANDS","HOLLAND","SWITZERLAND","GERMANY","USA","UAE",
+               "CHINA","ORD","FRA","LAX","JFK","DXB","DOH","SIN","HKG","MUC","BERLIN",
+               "VIENNA","AUSTRIA","MILAN","ROME","ITALY"}
+_DATE_FMTS = ("%d-%b-%Y","%d %B %Y","%d-%B-%Y","%Y-%m-%d","%d/%m/%Y","%d.%m.%Y",
+              "%b %d, %Y","%B %d, %Y")
+
+
+def _is_air_gate(d):
+    """AIR only when an AWB/flight evidence exists AND no B/L/vessel anywhere."""
+    d = d or {}
+    if "bill_of_lading" in d:
+        return False
+    for res in d.values():
+        f = (res or {}).get("fields") or {}
+        if f.get("vessel_name", {}).get("value"):
+            return False
+    if "air_waybill" in d:
+        return True
+    for res in d.values():
+        f = (res or {}).get("fields") or {}
+        if (f.get("flight_number", {}).get("value")
+                or f.get("airport_of_departure", {}).get("value")
+                or f.get("mawb_number", {}).get("value")
+                or f.get("awb_number", {}).get("value")):
+            return True
+    return False
+
+
+def _norm_entity(v):
+    words = [w for w in re.split(r"[\s,]+", str(v or "").strip()) if w.strip(".,")]
+    while words and words[-1].strip(".,").upper() in _CITY_TAILS:
+        words.pop()
+    return re.sub(r"[^A-Z0-9 ]", "", " ".join(words).upper()).strip()
+
+
+def _parse_date(v):
+    s = str(v or "").strip()
+    for fmt in _DATE_FMTS:
+        try:
+            return _dt.datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _ratio(a, b):
+    return _SM(None, a, b).ratio() * 100
+
+
+def _secondary_satisfied(msg, extracted):
+    doc = extracted.get("packing_list") if "Packing List" in msg else extracted.get("invoice")
+    fields = ((doc or {}).get("fields") or {})
+    if ":" not in msg:
+        return None, None
+    names = [n.strip().rstrip(".") for n in msg.split(":", 1)[1].split(",")]
+    remaining = [n for n in names
+                 if not (_PORT_ALIASES.get(n) and fields.get(_PORT_ALIASES[n], {}).get("value"))]
+    return names, remaining
+
+
+def _hierarchy_air_ok(extracted):
+    inv = _parse_date(((extracted.get("invoice") or {}).get("fields") or {})
+                      .get("invoice_date", {}).get("value"))
+    tr = None
+    for k in ("executed_date", "flight_date", "bl_date"):
+        tr = _parse_date(((extracted.get("air_waybill") or {}).get("fields") or {})
+                         .get(k, {}).get("value"))
+        if tr:
+            break
+    return bool(inv and tr and tr <= inv and (inv - tr).days <= 21)
+
+
+def _apply_transport_gate(res, extracted):
+    """Post-process ONLY the nine table rows; never raise; sea/LC untouched."""
+    if not isinstance(res, dict):
+        return res
+    air = _is_air_gate(extracted)
+    cons_vals = []
+    for slot in ("bill_of_lading", "air_waybill", "invoice", "packing_list"):
+        v = (((extracted or {}).get(slot) or {}).get("fields") or {}).get("consignee", {}).get("value")
+        if v:
+            cons_vals.append(v)
+    cons_ok = None
+    if len(cons_vals) >= 2:
+        ns = [_norm_entity(v) for v in cons_vals]
+        cons_ok = all(n == ns[0] for n in ns) or all(_ratio(ns[0], n) >= 85 for n in ns[1:])
+    new_checks, new_errors, seen_c, seen_e = [], [], set(), set()
+    for c in (res.get("checks") or []):
+        c = dict(c)
+        code = str(c.get("code") or c.get("rule_id") or c.get("rule") or "")
+        msg = str(c.get("message") or "")
+        if air and code in _SEA_ONLY_CODES:
+            c["status"] = "SKIP"
+            c["message"] = msg.split(" (transport_mode_mismatch")[0] + " (transport_mode_mismatch: air shipment)"
+        if air and code in ("PRESENCE_PACKING_LIST_SECONDARY", "PRESENCE_INVOICE_SECONDARY"):
+            names, remaining = _secondary_satisfied(msg, extracted)
+            if names is not None:
+                head = msg.split(":", 1)[0]
+                if not remaining:
+                    c["status"] = "PASS"
+                    c["message"] = head + ": satisfied via airport aliases (air shipment)."
+                else:
+                    c["message"] = head + ": " + ", ".join(remaining) + "."
+        if code.startswith("X02_CONSIGNEE") and cons_ok is True and c.get("status") == "CRITICAL_FAIL":
+            c["status"] = "PASS"
+            c["message"] = "Consignee consistent after city/country normalisation."
+        if air and code == "X05_DATE_HIERARCHY":
+            c["message"] = c["message"].replace("Bill of Lading", "Air Waybill").replace("B/L", "AWB")
+            if c.get("status") == "CRITICAL_FAIL" and _hierarchy_air_ok(extracted):
+                c["status"] = "PASS"
+                c["message"] = "AWB acceptance precedes invoice within normal air window (<=21 days)."
+        key = (code, c.get("status"), c.get("message"))
+        if key not in seen_c:
+            seen_c.add(key)
+            new_checks.append(c)
+    for e in (res.get("errors") or []):
+        e = dict(e)
+        code = str(e.get("code") or e.get("rule") or "")
+        msg = str(e.get("message") or "")
+        drop = False
+        if air and code in _SEA_ONLY_CODES:
+            drop = True
+        if code.startswith("X02_CONSIGNEE") and cons_ok is True:
+            drop = True
+        if air and code in ("PRESENCE_PACKING_LIST_SECONDARY", "PRESENCE_INVOICE_SECONDARY"):
+            names, remaining = _secondary_satisfied(msg, extracted)
+            if names is not None and not remaining:
+                drop = True
+        if air and code == "X05_DATE_HIERARCHY":
+            if _hierarchy_air_ok(extracted):
+                drop = True
+            else:
+                e["message"] = e["message"].replace("Bill of Lading", "Air Waybill").replace("B/L", "AWB")
+        key = (code, e.get("type"), e.get("message"))
+        if drop or key in seen_e:
+            continue
+        seen_e.add(key)
+        new_errors.append(e)
+    failures = sum(1 for e in new_errors if e.get("type") == "CRITICAL_FAIL")
+    warnings = sum(1 for e in new_errors if e.get("type") in ("WARNING", "INFO"))
+    passed = sum(1 for c in new_checks if c.get("status") == "PASS")
+    skipped = sum(1 for c in new_checks if c.get("status") == "SKIP")
+    out = dict(res)
+    out["checks"] = new_checks
+    out["errors"] = new_errors
+    out["executive_summary"] = {"passed": passed, "warnings": warnings,
+                                "failures": failures, "skipped": skipped}
+    out["status"] = "FAILED" if failures else ("REVIEW" if warnings else "PASSED")
+    out["risk_score"] = min(100, failures * 30 + warnings * 10)
+    return out
+
+
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None):
+    res = _ORIG_RUN_CROSS_MATCH(extracted, all_text, destination_country, disabled_rules)
+    try:
+        return _apply_transport_gate(res, extracted)
+    except Exception:
+        return res
+
