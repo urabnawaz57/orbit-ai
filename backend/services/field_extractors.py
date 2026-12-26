@@ -949,3 +949,129 @@ def entity_name(val: str) -> str:
     return s.strip(" ,;") or str(val or "").strip()
 _entity_name = entity_name
 
+# -- table-fix v3: goods paren + consistent entity city cut --
+def _clean_goods(val: str):
+    """v3: remove code-bearing parentheticals WHOLLY (no dangling '(')."""
+    s = str(val or "")
+    extra = {}
+    if "|" in s or C._DESC_BAD_RE.search(s):
+        return None, extra
+    m = re.search(r"(?i)\bMODEL[.:\s#]*([A-Z0-9-]{3,20})", s)
+    if m:
+        extra["model_code"] = m.group(1)
+    m = re.search(r"(?i)\bHS\s*(?:CODE)?[.:\s#]*([\d][\d.\s-]{3,14})", s)
+    if m:
+        d = clean_hs(m.group(1))
+        if d:
+            extra["hs_code"] = d
+    m = re.search(r"(?i)\bFREIGHT\s+(PREPAID|COLLECT)\b", s)
+    if m:
+        extra["freight_terms"] = m.group(1).upper()
+    s = re.sub(r"(?i)\([^)]*(?:\bHS\b|\bWT\b|\bVOL\b|\bCBM\b|\bKGS?\b|\bLBS?\b)[^)]*\)", " ", s)
+    for pat in (r"(?i)\bHS\s*(?:CODE)?[.:\s#]*[\d][\d.\s-]{3,14}",
+                r"(?i)\bFREIGHT\s+(PREPAID|COLLECT)\b",
+                r"(?i)\bIncoterms[\u00AE\u00A9@]?\s*\d{0,4}",
+                r"(?i)\bMODEL[.:\s#]*[A-Z0-9-]{3,20}",
+                r"(?i)\bSHIPPER'?S\s+LOAD,?\s+STOW\s+AND\s+COUNT\b",
+                r"(?i)\b\d+\s*X\s*\d+[^|\n]*?CONTAINER\b",
+                r"(?i)\bSAID\s+TO\s+CONTAIN\b",
+                r"(?i)\b\d+\s+WOODEN\s+CRATES?\b",
+                r"(?i)\bPACKED\s+IN\b[^|\n]*"):
+        s = re.sub(pat, " ", s)
+    s = re.sub(r"\(\s*\)", " ", s)
+    s = re.sub(r"\s{2,}", " ", s).strip(" ,;-:")
+    if len(s.split()) < 3 or len(s) < 15 or C.is_junk_value(s) or C._PKG_ONLY_RE.fullmatch(s):
+        return None, extra
+    if "|" in s or C._DESC_BAD_RE.search(s):
+        return None, extra
+    return s, extra
+
+
+def entity_name(val: str) -> str:
+    """v17: legal entity ends at the last company suffix; trailing city/country
+    tokens (incl. FRANKFURT/GERMANY) are cut on EVERY document so invoice and
+    AWB sides normalise identically. Unknown tokens (e.g. 'LLC DUBAI') stay."""
+    s = str(val or "").strip()
+    if not s:
+        return s
+    s = re.sub(r"(?i)[,;]\s*(?:[A-Za-z0-9'.\- ]*\b(?:STREET|STRASSE|STR|ROAD|RD|AVENUE|AVE|BLVD|LANE|LN|DRIVE|DR|WAY|BOULEVARD|BUILDING|BLDG|FLOOR|FL|SUITE|STE|UNIT|PO\s*BOX)\b|\d+[^,;]*)", "", s).strip(" ,;")
+    s = re.sub(r"(?i)\s+\S*(?:weg|straat|strasse|gasse|street|road|avenue|ave|blvd|lane|drive)\b.*$", "", s).strip(" ,;")
+    s = re.sub(r"(?i)\s*\bNO\.?\s*\d+.*$", "", s).strip(" ,;")
+    PLACE = {"ZURICH","SWITZERLAND","GENEVA","BASEL","LAUSANNE","BERN","ROTTERDAM",
+             "AMSTERDAM","NETHERLANDS","HOLLAND","FRANKFURT","GERMANY","MUNICH",
+             "HAMBURG","BERLIN","COLOGNE","STUTTGART","BREMEN","DUSSELDORF",
+             "LEIPZIG","HANOVER","NUREMBERG","MANNHEIM","KARLSRUHE","BONN",
+             "ESSEN","DORTMUND","DRESDEN","VIENNA","AUSTRIA","MILAN","ROME","ITALY"}
+    SUFFIX = {"LTD","LIMITED","INC","INCORPORATED","LLC","LLP","GMBH","MBH","AG","SE",
+              "SA","NV","BV","PLC","PTY","PTE","CO","CORP","CORPORATION","COMPANY",
+              "KG","OG","AB","AS","OY","SPA","SRL","SARL","KFT","ZOO","LTDA","LIMITADA",
+              "SDN","BHD","BERHAD","PRIVATE"}
+    words = [w for w in re.split(r"[,;]?\s+", s) if w.strip(" ,;.")]
+    last = -1
+    for i, w in enumerate(words):
+        if w.strip(" ,.").upper() in SUFFIX:
+            last = i
+    if last >= 0:
+        head = " ".join(words[:last + 1])
+        rest = words[last + 1:]
+        kept = []
+        for w in rest:
+            if w.strip(" ,.").upper() in PLACE:
+                continue
+            kept.append(w)
+            break
+        s = (head + " " + " ".join(kept)).strip() if kept else head
+    return s.strip(" ,;") or str(val or "").strip()
+_entity_name = entity_name
+
+# -- entity override v18: comma-cut + extended PLACE --
+def entity_name(val: str) -> str:
+    """v18 UNIVERSAL: legal entity ends at the last company suffix.
+    - comma right after the suffix  -> whole address tail is cut
+      ("...INC., CHICAGO, IL, USA" -> "...INC.")
+    - no comma                      -> only known city/country tokens are cut
+      ("...GMBH FRANKFURT, GERMANY" -> "...GMBH"), unknown tokens stay
+      ("...LLC DUBAI" -> unchanged), so every document side normalises alike."""
+    s = str(val or "").strip()
+    if not s:
+        return s
+    s = re.sub(r"(?i)[,;]\s*(?:[A-Za-z0-9'.\- ]*\b(?:STREET|STRASSE|STR|ROAD|RD|AVENUE|AVE|BLVD|LANE|LN|DRIVE|DR|WAY|BOULEVARD|BUILDING|BLDG|FLOOR|FL|SUITE|STE|UNIT|PO\s*BOX)\b|\d+[^,;]*)", "", s).strip(" ,;")
+    s = re.sub(r"(?i)\s+\S*(?:weg|straat|strasse|gasse|street|road|avenue|ave|blvd|lane|drive)\b.*$", "", s).strip(" ,;")
+    s = re.sub(r"(?i)\s*\bNO\.?\s*\d+.*$", "", s).strip(" ,;")
+    PLACE = {"ZURICH","SWITZERLAND","GENEVA","BASEL","LAUSANNE","BERN","ROTTERDAM",
+             "AMSTERDAM","NETHERLANDS","HOLLAND","FRANKFURT","GERMANY","MUNICH",
+             "HAMBURG","BERLIN","COLOGNE","STUTTGART","BREMEN","DUSSELDORF",
+             "LEIPZIG","HANOVER","NUREMBERG","MANNHEIM","KARLSRUHE","BONN",
+             "ESSEN","DORTMUND","DRESDEN","VIENNA","AUSTRIA","MILAN","ROME","ITALY"}
+    SUFFIX = {"LTD","LIMITED","INC","INCORPORATED","LLC","LLP","GMBH","MBH","AG","SE",
+              "SA","NV","BV","PLC","PTY","PTE","CO","CORP","CORPORATION","COMPANY",
+              "KG","OG","AB","AS","OY","SPA","SRL","SARL","KFT","ZOO","LTDA","LIMITADA",
+              "SDN","BHD","BERHAD","PRIVATE"}
+    words = [w for w in re.split(r"[,;]?\s+", s) if w.strip(" ,;.")]
+    last = -1
+    for i, w in enumerate(words):
+        if w.strip(" ,.").upper() in SUFFIX:
+            last = i
+    if last >= 0:
+        tok = words[last]
+        pat = re.compile(r"(?<![A-Za-z0-9])" + re.escape(tok) + r"(?![A-Za-z0-9])", re.I)
+        ms = list(pat.finditer(s))
+        end = ms[-1].end() if ms else len(s)
+        head = s[:end].strip(" ,;")
+        rest = s[end:].strip()
+        if rest.startswith(","):
+            s = head
+        else:
+            kept = []
+            for w in re.split(r"[,;]?\s+", rest):
+                w = w.strip(" ,;.")
+                if not w:
+                    continue
+                if w.upper() in PLACE:
+                    continue
+                kept.append(w)
+                break
+            s = (head + " " + " ".join(kept)).strip() if kept else head
+    return s.strip(" ,;") or str(val or "").strip()
+_entity_name = entity_name
+
