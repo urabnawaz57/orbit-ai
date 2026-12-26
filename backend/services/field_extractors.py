@@ -1112,3 +1112,14 @@ def clean_incoterms(text):
     place = re.sub(r"\s{2,}", " ", place).strip(" ,;.")
     return f"{m.group(1).upper()} {place}".strip() if place else m.group(1).upper()
 
+# -- party reference rejection v3 --
+_REF_CODE_RE = re.compile(r"^[A-Z0-9\-]{6,20}$")  # e.g., AV-2026-991, INV-001
+
+
+def _is_reference_code(value: str) -> bool:
+    """Reject alphanumeric reference codes that OCR merged into party fields."""
+    v = str(value or "").strip()
+    return bool(_REF_CODE_RE.match(v)) and not any(
+        word in v.upper() for word in ("LTD", "LLC", "GMBH", "INC", "CORP", "SA", "CO")
+    )
+
