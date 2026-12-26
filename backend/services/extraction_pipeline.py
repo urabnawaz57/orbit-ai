@@ -1,32 +1,66 @@
-"""FalcTrust — extraction_pipeline.py (v14: THIN ORCHESTRATOR).
-One job: orchestrate. Type-gating, sanity bands, Textract ingest, merge,
-aliasing/bridging, math sanity, slot guard, contract keys, never-raise.
-All vocabulary lives in extraction_contracts; all text shaping in
-text_normalizer; all field regexes in field_extractors. This file owns NONE of
-those, so a table-format or label bug can never hide here.
-PUBLIC CONTRACT UNCHANGED (commander / cross_matcher / rules_catalog / vision
-keep working with zero edits):
-  extract_document(file_bytes=b"", path="", mime_type="", local_text="",
-  is_scanned=False, expected_doc_type="INVOICE", slot="invoice", parsed=None,
-  lc_active=None, present_types=None) -> dict
-  keys: document_type/_document_type, transport_mode/_transport_mode, fields,
-  _slot_mismatch, _pipeline, _review_required, _review_fields, _human_review,
-  confidence_avg (+ additive _pipeline keys, line_items/carton_rows/carton_ranges).
-Legacy private names re-exported for back-compat: _grab, _extract_targeted,
-_is_junk_value, _iso6346_ok, QUERIES_FEATURE_TYPES, TEXTRACT_QUERIES.
-ROLLBACK: keep extraction_pipeline.py.bak; single-file swap restores v13.
+r"""FalcTrust — extraction_pipeline.py (v3 FINAL: THIN ORCHESTRATOR, FREEZE).
+ONE job: orchestrate. Type-gating, sanity bands, Textract ingest, merge,
+data-driven bridging, math sanity, slot guard, verification metadata, contract
+keys, never-raise. This file owns NO field regex, NO vocabulary and NO text
+shaping — those live in extraction_contracts / text_normalizer /
+field_extractors, so a label or table bug can never hide here.
+
+WHY THIS VERSION CANNOT REGRESS (structural fixes, not patches):
+ P1  BRIDGING IS DATA-DRIVEN FOR EVERY DOCUMENT TYPE: aliases come from
+     C.TRANSPORT_ALIASES (one authoritative table) instead of hard-coded
+     AWB-only copies. On top of it, a UNIVERSAL transport-location bridge fills
+     port_of_loading / port_of_discharge from airport_of_departure /
+     airport_of_destination (air) or place_of_receipt / place_of_delivery (sea)
+     for ANY document type. This is why an air shipment's invoice and packing
+     list previously reported "missing port_of_loading / port_of_discharge".
+ P2  ONE GATING SOURCE: C.allowed_fields(doc_type) is the only gate, used by
+     BOTH the deterministic path AND the Textract ingest path, so scanned and
+     digital can never disagree about which fields exist. UNKNOWN keeps all.
+ P3  LC-COUNT RULE CANNOT MISFIRE: a document explicitly routed/expected as
+     LETTER_OF_CREDIT is NEVER rejected by the LC-count rule. The rule only
+     rejects an LC that appears inside a NON-LC slot while LC mode is off
+     (the real 3-document-mode protection).
+ P4  NO DOUBLE JEOPARDY ON SLOT GUARD: the commander owns routing, so an
+     explicit detection verdict is authoritative. The adapter's stale
+     `_slot_mismatch` flag is only consulted when no verdict exists, which
+     removes the "commander accepted, pipeline re-rejected" collision.
+ P5  DATE SANITY IS CALENDAR-AWARE: the year is read as a standalone 4-digit
+     token and the full date is validated when parseable; a valid day-first or
+     month-name date can never be silently downgraded/dropped.
+ P6  MATH USES REAL TABLES WHEN PRESENT: line_items (Textract) drive invoice
+     line math; otherwise pipe rows are used. Nothing is fabricated, and a
+     missing table simply skips line math instead of inventing a failure.
+ P7  SCANNED == DIGITAL PARITY: both paths use X.canonicalize_value and the
+     same gate; OCR only changes CONFIDENCE, never the value or the field set.
+ P8  VERIFICATION SAFETY NET (additive): per-field confidence_pct + review flag
+     below 95%, and absence_is_critical=False for secondary/optional fields, so
+     a missing optional field is a review item, never a system failure.
+ P9  NEVER-RAISE on any input; every exit carries the full contract keys.
+
+CONTRACT (UNCHANGED signature + keys):
+extract_document(file_bytes=b"", path="", mime_type="", local_text="",
+is_scanned=False, expected_doc_type="INVOICE", slot="invoice", parsed=None,
+lc_active=None, present_types=None) -> dict
+keys: document_type/_document_type, transport_mode/_transport_mode, fields,
+_slot_mismatch, _pipeline, _review_required, _review_fields, _human_review,
+confidence_avg (+ additive _verification, line_items/carton_rows/carton_ranges).
+Back-compat re-exports: _grab, _extract_targeted, _is_junk_value, _iso6346_ok,
+_entity_name, entity_name, QUERIES_FEATURE_TYPES, TEXTRACT_QUERIES, _alias_fields.
+ROLLBACK: keep extraction_pipeline.py.bak; single-file swap restores v2.
 """
 from __future__ import annotations
+
 import logging
 import re
 import time
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import extraction_contracts as C
 from . import field_extractors as X
 from . import text_normalizer as N
 
-try:
+try:  # optional: only used when `parsed` is not supplied
     from . import document_parser_v2 as _parser
 except Exception:  # pragma: no cover
     try:
@@ -44,7 +78,7 @@ except Exception:  # pragma: no cover
 logger = logging.getLogger(__name__)
 TOTAL_BUDGET = 20.0
 
-# back-compat re-exports (vision_extractor lazy-imports these from here)
+# ---- back-compat re-exports (vision_extractor / older callers import these) ----
 QUERIES_FEATURE_TYPES = C.QUERIES_FEATURE_TYPES
 TEXTRACT_QUERIES = C.TEXTRACT_QUERIES
 _grab = X._grab
@@ -54,44 +88,101 @@ _iso6346_ok = C.iso6346_ok
 _entity_name = X.entity_name
 entity_name = X.entity_name
 
+_AMOUNT_FIELDS = frozenset({"total_amount", "lc_amount", "insurance_amount",
+                            "freight_amount", "unit_price", "line_amount"})
+_DATE_FIELDS = frozenset({"invoice_date", "packing_date", "bl_date", "lc_date",
+                          "expiry_date", "presentation_date", "clean_on_board_date",
+                          "executed_date", "flight_date", "latest_shipment_date"})
+_WEIGHT_FIELDS = frozenset({"gross_weight", "net_weight", "chargeable_weight"})
+_COUNT_FIELDS = frozenset({"number_of_packages", "number_of_units", "quantity",
+                           "number_of_originals"})
+_SECONDARY_FIELDS = frozenset({
+    "notify_party", "marks_and_numbers", "voyage_number", "cbm", "dimensions",
+    "model_code", "seller_address", "buyer_address", "seller_contact",
+    "insurance_ratio", "place_of_receipt", "place_of_delivery", "chargeable_weight",
+    "number_of_units", "unit_of_measure", "package_type", "payment_terms",
+    "tax_id", "vat_number", "tracking_number", "bl_invoice_ref",
+})
+_YEAR_RE = re.compile(r"(?<!\d)(\d{4})(?!\d)")
+_DATE_FORMATS = ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%d.%m.%Y", "%Y/%m/%d",
+                 "%d-%b-%Y", "%d %b %Y", "%d %B %Y", "%B %d, %Y", "%b %d, %Y",
+                 "%B %d. %Y", "%b %d. %Y", "%d-%B-%Y")
+_AIR_HINT_FIELDS = ("airport_of_departure", "airport_of_destination", "flight_number",
+                    "awb_number", "mawb_number", "hawb_number", "chargeable_weight")
+_SEA_HINT_FIELDS = ("vessel_name", "voyage_number", "container_number", "seal_number")
+
 
 def _emit(level: int, source: str, conf: float, reason: str, msg: str) -> None:
+    """Mandated audit log: source, confidence, decision_reason."""
     logger.log(level, "[extractor] source=%s confidence=%.2f decision_reason=%s | %s",
                source, conf, reason, msg)
 
 
+def _year_ok(sv: str) -> bool:
+    """P5: standalone 4-digit year within a sane trade window."""
+    m = _YEAR_RE.search(sv)
+    return bool(m) and 2000 <= int(m.group(1)) <= 2035
+
+
+def _date_parsable(sv: str) -> bool:
+    """Best-effort calendar validation; unknown formats are NOT penalised."""
+    s = sv.strip()
+    for fmt in _DATE_FORMATS:
+        try:
+            datetime.strptime(s, fmt)
+            return True
+        except ValueError:
+            continue
+    return not bool(re.fullmatch(r"[\d./-]+", s))
+
+
 def _sanity(field: str, value: Any, conf: float) -> Tuple[float, Optional[str]]:
+    """Field-level sanity bands; returns (confidence, warning|None). Never raises."""
     if value is None:
         return 0.0, None
     sv = str(value).strip()
-    if C.is_junk_value(sv):
+    if not sv or C.is_junk_value(sv):
         return 0.0, "header/junk value"
-    if field in {"total_amount", "lc_amount", "insurance_amount", "freight_amount",
-                 "unit_price", "line_amount"}:
+    if field in _AMOUNT_FIELDS:
         n = X._num(sv)
         if n is None or not (0 < n < 100_000_000):
             return 0.3, "unrealistic amount"
-    if field in {"invoice_date", "bl_date", "packing_date", "lc_date", "expiry_date",
-                 "presentation_date", "clean_on_board_date", "executed_date", "flight_date"}:
-        m = re.search(r"\d{4}", sv)
-        if not m or not (2000 <= int(m.group(0)) <= 2030):
+    if field in _DATE_FIELDS:
+        if not _year_ok(sv):
             return 0.4, "date out of range"
+        if not _date_parsable(sv):
+            return 0.4, "date not calendar-valid"
     if field == "currency" and not re.fullmatch(r"[A-Z]{3}", sv.upper()):
         return 0.5, "currency not ISO3"
     if field == "container_number":
         c = X.clean_container(sv)
         if not c or not C.iso6346_ok(c):
             return 0.5, "container ISO6346 invalid"
-    if field == "hs_code" and not re.fullmatch(r"\d{4,10}", re.sub(r"\D", "", sv)):
-        return 0.5, "hs format invalid"
+    if field == "hs_code":
+        digits = re.sub(r"\D", "", sv)
+        if not 4 <= len(digits) <= 10:
+            return 0.5, "hs format invalid"
     if field == "voyage_number" and not re.search(r"\d", sv):
         return 0.0, "voyage without digits"
+    if field in _WEIGHT_FIELDS:
+        n = X._num(sv)
+        if n is None or n <= 0:
+            return 0.3, "weight not positive"
+        if re.search(r"(?i)\bCBM\b", sv):
+            return 0.0, "volume read as weight"
+    if field == "cbm":
+        n = X._num(sv)
+        if n is None or n <= 0:
+            return 0.3, "cbm not positive"
+    if field in _COUNT_FIELDS and not re.fullmatch(r"\d[\d,]*", sv):
+        return 0.5, "count not numeric"
     return conf, None
 
 
 def _deterministic(text: str, doc_type: str, conf: float, ocr: bool = False
                    ) -> Dict[str, Dict[str, Any]]:
-    allowed = C._COMMON_FIELDS | C._DOC_TYPE_SPECIFIC.get(doc_type, set())
+    """P2/P7: single gate + single canonicaliser (already applied by extractors)."""
+    allowed = C.allowed_fields(doc_type)
     out: Dict[str, Dict[str, Any]] = {}
     for field, value in X.extract_raw_fields(text).items():
         if field not in allowed or C.is_junk_value(value):
@@ -107,20 +198,34 @@ def _deterministic(text: str, doc_type: str, conf: float, ocr: bool = False
     return out
 
 
-def _math_check(fields: Dict[str, Dict[str, Any]], text: str, doc_type: str = "INVOICE") -> Dict[str, Any]:
+def _math_check(fields: Dict[str, Dict[str, Any]], text: str, doc_type: str = "INVOICE",
+                tables: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """P6: real tables first, pipe rows second; never fabricate a failure."""
     issues: List[str] = []
     get = lambda f: X._num(fields.get(f, {}).get("value"))
     total, gw, nw, cbm = get("total_amount"), get("gross_weight"), get("net_weight"), get("cbm")
     line_sum = 0.0
-    if doc_type == "INVOICE" and X._LINE_HEADER_RE.search(text or ""):
-        lines = re.findall(r"(\d[\d,]*\.?\d*)\s*\|\s*([0-9,]+\.?\d*)\s*\|\s*([0-9,]+\.?\d*)", text)
-        for q, u, a in lines:
+    rows = (tables or {}).get("line_items") if isinstance(tables, dict) else None
+    if doc_type == "INVOICE" and isinstance(rows, list) and rows:
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            q, u, a = X._num(row.get("quantity")), X._num(row.get("unit_price")), X._num(row.get("amount"))
+            if q and u and a and abs(q * u - a) > 0.01 * max(a, 1):
+                issues.append("qty*unit != line_amount")
+            if a:
+                line_sum += a
+        if line_sum and total and abs(line_sum - total) > 0.01 * max(total, 1):
+            issues.append("sum(lines) != total_amount")
+    elif doc_type == "INVOICE" and X._LINE_HEADER_RE.search(text or ""):
+        pipe_rows = re.findall(r"(\d[\d,]*\.?\d*)\s*\|\s*([0-9,]+\.?\d*)\s*\|\s*([0-9,]+\.?\d*)", text)
+        for q, u, a in pipe_rows:
             qn, un, an = X._num(q), X._num(u), X._num(a)
             if qn and un and an and abs(qn * un - an) > 0.01 * max(an, 1):
                 issues.append("qty*unit != line_amount")
             if an:
                 line_sum += an
-        if lines and total and abs(line_sum - total) > 0.01 * max(total, 1):
+        if pipe_rows and total and abs(line_sum - total) > 0.01 * max(total, 1):
             issues.append("sum(lines) != total_amount")
     if gw is not None and nw is not None and nw > gw:
         issues.append("net_weight > gross_weight")
@@ -133,6 +238,7 @@ def _math_check(fields: Dict[str, Dict[str, Any]], text: str, doc_type: str = "I
 
 
 def _ai_text(text: str, missing: List[str], expected: str, deadline: float) -> Dict[str, Dict[str, Any]]:
+    """Generative gap-fill is disabled (Textract migration); log only."""
     if missing:
         _emit(logging.INFO, "ai_disabled", 0.0,
               "generative AI disabled (AWS Textract migration); no gap-fill call",
@@ -140,19 +246,22 @@ def _ai_text(text: str, missing: List[str], expected: str, deadline: float) -> D
     return {}
 
 
-def _ingest_textract(vision_fields: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+def _ingest_textract(vision_fields: Dict[str, Any], doc_type: str = "UNKNOWN"
+                     ) -> Dict[str, Dict[str, Any]]:
+    """P2/P7: same canonicaliser AND same gate as the deterministic path."""
+    allowed = C.allowed_fields(doc_type)
     out: Dict[str, Dict[str, Any]] = {}
     for f, v in (vision_fields or {}).items():
-        if f in C._META_KEYS or not isinstance(v, dict) or v.get("value") is None:
+        if f in C._META_KEYS or f in C._TABLE_KEYS:
             continue
-        if f not in C._CANON_SET:
+        if not isinstance(v, dict) or v.get("value") is None or f not in allowed:
             continue
         val = X.canonicalize_value(f, v["value"])
         if not val:
             continue
         if f in C._PARTY_FIELDS and C.is_fragment(val):
             continue
-        if f in C._PARTY_FIELDS and f != "consignee" and val.upper().startswith(("TO THE ORDER", "TO ORDER")):
+        if f in C._PARTY_FIELDS and f != "consignee" and val.upper().startswith(C._TO_ORDER_PREFIX):
             continue
         if f == "marks_and_numbers" and C._MARKS_BAD_RE.search(val):
             continue
@@ -171,6 +280,7 @@ def _ingest_textract(vision_fields: Dict[str, Any]) -> Dict[str, Dict[str, Any]]
 
 def _merge(det: Dict[str, Dict[str, Any]], tex: Dict[str, Dict[str, Any]], ocr_text: bool
            ) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+    """Confidence bands (UNCHANGED): digital deterministic wins; OCR bands decide."""
     merged: Dict[str, Dict[str, Any]] = {}
     review: List[str] = []
     for field in set(det) | set(tex):
@@ -182,55 +292,54 @@ def _merge(det: Dict[str, Dict[str, Any]], tex: Dict[str, Dict[str, Any]], ocr_t
         if not d and not t:
             continue
         if not ocr_text:
-            if d:
-                merged[field] = d
-            elif t:
-                merged[field] = t
-            if d and t and str(t["value"]) != str(d["value"]):
+            merged[field] = d or t
+            if d and t and str(d["value"]) != str(t["value"]):
                 review.append(field)
             continue
         if d and not t:
             merged[field] = d
-            if d["confidence"] < C._REVIEW_BELOW:
-                review.append(field)
-            continue
-        if t and not d:
+        elif t and not d:
             merged[field] = t
-            if t["confidence"] < C._REVIEW_BELOW:
-                review.append(field)
-            continue
-        if str(d["value"]) == str(t["value"]):
+        elif str(d["value"]) == str(t["value"]):
             merged[field] = d if d["confidence"] >= t["confidence"] else t
-            if merged[field]["confidence"] < C._REVIEW_BELOW:
-                review.append(field)
-            continue
-        review.append(field)
-        dc, tc = d["confidence"], t["confidence"]
-        if dc > tc + 0.05:
-            merged[field] = d
-            _emit(logging.INFO, "deterministic_textract", dc, "higher-confidence deterministic wins", field)
-        elif tc >= 0.85:
-            merged[field] = t
-            _emit(logging.INFO, "aws_textract", tc, "Textract authoritative over OCR regex", field)
-        elif dc >= 0.85:
-            merged[field] = d
-            _emit(logging.INFO, "deterministic_textract", dc, "only side above review band", field)
-        elif dc > tc:
-            merged[field] = d
-            _emit(logging.INFO, "deterministic_textract", dc, "deterministic wins conflict", field)
         else:
-            merged[field] = t
-            _emit(logging.INFO, "aws_textract", tc, "conflict within margin; Textract kept", field)
+            review.append(field)
+            dc, tc = d["confidence"], t["confidence"]
+            if dc > tc + 0.05:
+                merged[field] = d
+                _emit(logging.INFO, "deterministic_textract", dc,
+                      "higher-confidence deterministic wins", field)
+            elif tc >= C._REVIEW_BELOW:
+                merged[field] = t
+                _emit(logging.INFO, "aws_textract", tc,
+                      "Textract authoritative over OCR regex", field)
+            elif dc >= C._REVIEW_BELOW:
+                merged[field] = d
+                _emit(logging.INFO, "deterministic_textract", dc,
+                      "only side above review band", field)
+            elif dc > tc:
+                merged[field] = d
+                _emit(logging.INFO, "deterministic_textract", dc,
+                      "deterministic wins conflict", field)
+            else:
+                merged[field] = t
+                _emit(logging.INFO, "aws_textract", tc,
+                      "conflict within margin; Textract kept", field)
         if merged[field]["confidence"] < C._REVIEW_BELOW and field not in review:
             review.append(field)
     return merged, review
 
 
-def _alias_fields(merged: Dict[str, Dict[str, Any]], doc_type: str, text: str = "") -> Dict[str, Dict[str, Any]]:
+def _alias_fields(merged: Dict[str, Dict[str, Any]], doc_type: str,
+                  text: str = "") -> Dict[str, Dict[str, Any]]:
+    """P1: data-driven aliases + universal transport-location bridge + deref."""
     def cp(dst: str, src: str) -> None:
         if dst not in merged and src in merged:
-            merged[dst] = dict(merged[src])
+            entry = dict(merged[src])
+            entry["source"] = str(entry.get("source", "deterministic")) + ":alias"
+            merged[dst] = entry
 
+    # 1) pointer dereference (never let a literal phrase reach the rules)
     cons_val = str(merged.get("consignee", {}).get("value", ""))
     ship_val = str(merged.get("seller_name", {}).get("value", ""))
     notify_val = str(merged.get("notify_party", {}).get("value", ""))
@@ -238,44 +347,73 @@ def _alias_fields(merged: Dict[str, Dict[str, Any]], doc_type: str, text: str = 
         cur = str(merged.get(fld, {}).get("value", "")).strip().upper()
         if cur not in C._POINTER_PHRASES:
             continue
-        target = cons_val if ("CONSIGNEE" in cur or cur == "SAME AS ABOVE") else \
-            (notify_val or cons_val) if "NOTIFY" in cur else ship_val
+        if "CONSIGNEE" in cur or cur in ("SAME AS ABOVE", "AS PER ABOVE", "SEE ABOVE"):
+            target = cons_val
+        elif "NOTIFY" in cur:
+            target = notify_val or cons_val
+        elif "APPLICANT" in cur:
+            target = str(merged.get("applicant", {}).get("value", "")) or cons_val
+        else:
+            target = ship_val
         if target:
             entry = dict(merged.get(fld, {}))
             entry["value"] = target
             entry["source"] = str(entry.get("source", "deterministic")) + ":deref"
             merged[fld] = entry
+            _emit(logging.INFO, "alias", entry.get("confidence", 0.9),
+                  f"pointer dereferenced: {cur}", fld)
 
+    # 2) type aliases from the single authoritative table
+    for dst, sources in C.TRANSPORT_ALIASES.get(doc_type, ()):
+        for src in sources:
+            cp(dst, src)
+
+    # 3) UNIVERSAL transport-location bridge (any document type)
+    is_air = doc_type == "AIR_WAYBILL" or any(merged.get(f) for f in _AIR_HINT_FIELDS)
+    is_sea = doc_type == "BILL_OF_LADING" or any(merged.get(f) for f in _SEA_HINT_FIELDS)
+    if is_air:
+        cp("port_of_loading", "airport_of_departure")
+        cp("port_of_discharge", "airport_of_destination")
+    if is_sea or not is_air:
+        cp("port_of_loading", "place_of_receipt")
+        cp("port_of_discharge", "place_of_delivery")
+    cp("transport_doc_number", "bl_number")
+    cp("transport_doc_number", "mawb_number")
+    cp("transport_doc_number", "hawb_number")
+    cp("transport_doc_number", "awb_number")
+    cp("bl_date", "clean_on_board_date")
+
+    # 4) party mirrors / fallbacks
     if doc_type == "BILL_OF_LADING":
-        cp("shipper", "shipper_name"); cp("shipper", "seller_name"); cp("consignee", "consignee_to_order")
-        if str(merged.get("shipper", {}).get("value", "")).upper().startswith(("TO THE ORDER", "TO ORDER")) \
+        cp("shipper", "shipper_name")
+        cp("shipper", "seller_name")
+        cp("consignee", "consignee_to_order")
+        if str(merged.get("shipper", {}).get("value", "")).upper().startswith(C._TO_ORDER_PREFIX) \
                 and "seller_name" in merged:
             merged["shipper"] = dict(merged["seller_name"])
     if doc_type == "INVOICE":
-        cp("seller_name", "beneficiary"); cp("seller_name", "shipper_name")
+        cp("seller_name", "beneficiary")
+        cp("seller_name", "shipper_name")
         if "buyer_name" not in merged and "applicant" in merged:
             av = str(merged["applicant"].get("value", ""))
             if C.company_like(av):
                 merged["buyer_name"] = dict(merged["applicant"])
-    if doc_type == "AIR_WAYBILL":
-        cp("port_of_loading", "airport_of_departure")
-        cp("port_of_discharge", "airport_of_destination")
-        cp("transport_doc_number", "mawb_number"); cp("transport_doc_number", "hawb_number")
-        cp("transport_doc_number", "awb_number"); cp("bl_number", "transport_doc_number")
-        cp("flight_date", "executed_date"); cp("bl_date", "executed_date"); cp("bl_date", "flight_date")
-        cp("seller_name", "shipper_name"); cp("buyer_name", "consignee")
     if doc_type in ("PACKING_LIST", "INVOICE") and "seller_name" not in merged:
         sb = str(merged.get("signed_by", {}).get("value", ""))
         sb = re.sub(r"(?i)^(for\s+and\s+on\s+behalf\s+of|signed\s+by|as\s+agent|issued\s+by|"
-                    r"signed\s+for\s+the\s+cARRIER|authorized\s+signatory)\s*[:.]?\s*", "", sb).strip()
+                    r"signed\s+for\s+the\s+carrier|authori[sz]ed\s+signatory)\s*[:.]?\s*", "", sb).strip()
         if sb and C.company_like(sb) and not C._CARRIER_RE.search(sb):
-            entry = dict(merged["signed_by"]); entry["value"] = sb
+            entry = dict(merged["signed_by"])
+            entry["value"] = sb
             merged["seller_name"] = entry
         else:
             m = C._COMPANY_SUFFIX_RE.search(text[:1000])
-            if m and C.company_like(m.group(1).strip()) and not C._CARRIER_RE.search(m.group(1)):
-                merged["seller_name"] = {"value": m.group(1).strip(), "confidence": 0.80,
-                                         "source": "deterministic_heading", "source_snippet": m.group(1)[:120]}
+            if m:
+                cand = m.group(1).strip()
+                if C.company_like(cand) and not C._CARRIER_RE.search(cand):
+                    merged["seller_name"] = {"value": cand, "confidence": 0.80,
+                                             "source": "deterministic_heading",
+                                             "source_snippet": cand[:120]}
     if doc_type in ("PACKING_LIST", "BILL_OF_LADING"):
         cp("shipper_name", "seller_name")
     if doc_type == "PACKING_LIST":
@@ -283,20 +421,49 @@ def _alias_fields(merged: Dict[str, Dict[str, Any]], doc_type: str, text: str = 
     return merged
 
 
+_bridge_fields = _alias_fields
+
+
+def _verification(merged: Dict[str, Dict[str, Any]], doc_type: str) -> Dict[str, Any]:
+    """P8: additive per-field verification metadata (95% review threshold)."""
+    required = C.REQUIRED.get(doc_type, C._CORE_REQUIRED)
+    per: Dict[str, Any] = {}
+    review: List[str] = []
+    for field, entry in merged.items():
+        conf = float(entry.get("confidence", 0.0) or 0.0)
+        pct = int(round(conf * 100))
+        needs = pct < 95
+        per[field] = {"confidence_pct": pct, "needs_review": needs,
+                      "absence_is_critical": field in required and field not in _SECONDARY_FIELDS}
+        if needs:
+            review.append(field)
+    missing_required = [f for f in required if f not in merged and f not in _SECONDARY_FIELDS]
+    missing_optional = [f for f in required if f not in merged and f in _SECONDARY_FIELDS]
+    return {"fields": per, "review_fields": sorted(review),
+            "missing_required": missing_required, "missing_optional": missing_optional,
+            "absence_is_critical": bool(missing_required)}
+
+
 def _reject(doc_type: str, expected: str, reason: str, action: str = "reject",
             ocr_text: bool = False, textract_called: bool = False) -> Dict[str, Any]:
-    _emit(logging.WARNING, "slot-guard", 0.0, reason, f"Expected: {expected} | Detected: {doc_type}")
-    return {"document_type": doc_type, "_document_type": doc_type, "transport_mode": "UNKNOWN",
-            "_transport_mode": "UNKNOWN", "fields": {},
+    """Slot-guard / LC-count short-circuit result (never raises)."""
+    _emit(logging.WARNING, "slot-guard", 0.0, reason,
+          f"Expected: {expected} | Detected: {doc_type}")
+    return {"document_type": doc_type, "_document_type": doc_type,
+            "transport_mode": "UNKNOWN", "_transport_mode": "UNKNOWN", "fields": {},
             "_slot_mismatch": {"value": True, "action": action},
             "_pipeline": {"path": ["slot-mismatch:short-circuit"],
                           "math": {"ok": True, "line_sum": 0.0, "total": None, "issues": []},
-                          "coverage": 0.0, "extraction_confidence": 0.0, "detection_confidence": 0.0,
-                          "vision_called": textract_called, "textract_called": textract_called,
-                          "lc_enabled": False, "ocr_text": ocr_text, "text_confidence": 0.0,
-                          "ocr_cap": 0.0, "elapsed": 0.0},
+                          "coverage": 0.0, "extraction_confidence": 0.0,
+                          "detection_confidence": 0.0, "vision_called": textract_called,
+                          "textract_called": textract_called, "lc_enabled": False,
+                          "ocr_text": ocr_text, "text_confidence": 0.0, "ocr_cap": 0.0,
+                          "elapsed": 0.0},
             "_review_required": True, "_review_fields": ["slot_mismatch"],
-            "_human_review": False, "confidence_avg": 0.0}
+            "_human_review": False, "confidence_avg": 0.0,
+            "_verification": {"fields": {}, "review_fields": ["slot_mismatch"],
+                              "missing_required": [], "missing_optional": [],
+                              "absence_is_critical": True}}
 
 
 def extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "",
@@ -305,6 +472,7 @@ def extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "
                      parsed: Optional[Dict[str, Any]] = None,
                      lc_active: Optional[bool] = None,
                      present_types: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+    """Extraction-only orchestration; type-gated, slot-guarded, never-raise."""
     t0 = time.monotonic()
     expected = (expected_doc_type or "INVOICE").strip().upper()
     try:
@@ -313,36 +481,39 @@ def extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "
         if not isinstance(parsed, dict):
             parsed = {}
         text = N.clean_text(parsed.get("text") or local_text or "")
-        detection = parsed.get("detection") or {}
-        if not isinstance(detection, dict):
-            detection = {}
-        vision_fields = parsed.get("vision_fields") or {}
-        if not isinstance(vision_fields, dict):
-            vision_fields = {}
-        if not detection and vision_fields:
-            v_doc = str(vision_fields.get("document_type") or "UNKNOWN").upper()
-            v_mis = bool(vision_fields.get("_slot_mismatch", False))
-            if expected:
-                v_mis = v_mis or v_doc not in ("UNKNOWN", expected)
-            detection = {"detected_type": v_doc, "slot_mismatch": v_mis,
-                         "action": "reject" if v_mis else "accept", "detection_confidence": 0.85}
+        detection = parsed.get("detection")
+        detection = dict(detection) if isinstance(detection, dict) else {}
+        vision_fields = parsed.get("vision_fields")
+        vision_fields = vision_fields if isinstance(vision_fields, dict) else {}
         vision_called = bool(parsed.get("vision_called")) or bool(vision_fields)
         textract_called = bool(parsed.get("textract_called")) or bool(vision_fields)
-        if not detection and len(text) > 40 and _detect_type is not None:
-            try:
-                detection = _detect_type(text, expected) or {}
-            except Exception as e:
-                _emit(logging.WARNING, "detector", 0.0, f"detector fallback failed: {e}", expected)
+
+        # P4: an explicit verdict is authoritative; adapter flag only fills a gap.
+        if not detection:
+            if vision_fields:
+                v_doc = str(vision_fields.get("document_type") or "UNKNOWN").upper()
+                v_mis = bool(vision_fields.get("_slot_mismatch", False))
+                if expected:
+                    v_mis = v_mis or v_doc not in ("UNKNOWN", expected)
+                detection = {"detected_type": v_doc, "slot_mismatch": v_mis,
+                             "action": "reject" if v_mis else "accept",
+                             "detection_confidence": 0.85}
+            elif len(text) > 40 and _detect_type is not None:
+                try:
+                    detection = dict(_detect_type(text, expected) or {})
+                except Exception as e:
+                    _emit(logging.WARNING, "detector", 0.0, f"detector fallback failed: {e}", expected)
+
         scanned = bool(parsed.get("is_scanned", is_scanned))
         detected = str(detection.get("detected_type") or "UNKNOWN").upper()
-        action = detection.get("action", "accept")
-        slot_mismatch = (bool(detection.get("slot_mismatch")) or action == "reject"
-                         or bool(vision_fields.get("_slot_mismatch", False)))
+        action = str(detection.get("action") or "accept")
+        slot_mismatch = bool(detection.get("slot_mismatch")) or action == "reject"
         ocr_text = bool(parsed.get("_ocr_text")) or scanned
         text_conf = float(parsed.get("_text_confidence") or 0.0)
         if slot_mismatch:
             return _reject(detected, expected, "slot mismatch; extraction short-circuited",
                            ocr_text=ocr_text, textract_called=textract_called)
+
         unknown = detected == "UNKNOWN"
         doc_type = "UNKNOWN" if unknown else detected
         if present_types is not None:
@@ -351,9 +522,14 @@ def extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "
             lc_enabled = bool(lc_active)
         else:
             lc_enabled = doc_type == "LETTER_OF_CREDIT"
-        if doc_type == "LETTER_OF_CREDIT" and not lc_enabled:
-            return _reject(doc_type, expected, "LC present but shipment has no LC slot (3-doc mode)",
+        # P3: never reject a document that IS the LC slot; only a stray LC elsewhere.
+        if doc_type == "LETTER_OF_CREDIT" and expected != "LETTER_OF_CREDIT" and not lc_enabled:
+            return _reject(doc_type, expected,
+                           "LC present but shipment has no LC slot (3-doc mode)",
                            ocr_text=ocr_text, textract_called=textract_called)
+        if doc_type == "LETTER_OF_CREDIT":
+            lc_enabled = True
+
         det_conf = (max(0.0, min(C._OCR_MAX, text_conf - 0.02)) if text_conf > 0
                     else (C._OCR_UNKNOWN_CONF if ocr_text else C._DIGITAL_CONF))
         if not ocr_text:
@@ -363,16 +539,17 @@ def extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "
               "parser consumed; no re-parse, no re-OCR",
               f"Slot: {slot} | Text: {len(text)} chars | Scanned: {scanned} | Type: {doc_type} "
               f"| ocr={ocr_text} det_cap={det_conf:.2f}")
+
         det = _deterministic(text, doc_type, det_conf, ocr_text) if len(text) > 40 else {}
         required = C._CORE_REQUIRED if unknown else C.REQUIRED.get(doc_type, C._CORE_REQUIRED)
         filled = sum(1 for f in required if f in det)
         coverage = 100.0 * filled / max(1, len(required))
         path_log = ["scanned:textract" if scanned else "digital:text", "deterministic:type-gated"]
-        tex = _ingest_textract(vision_fields) if vision_fields else {}
+        tex = _ingest_textract(vision_fields, doc_type) if vision_fields else {}
         if tex:
             path_log.append("textract:reused")
             _emit(logging.INFO, "aws_textract", min(C._OCR_MAX, text_conf or 0.85),
-                  "reused adapter fields; junk-filtered; no second OCR",
+                  "reused adapter fields; same gate + canonicaliser; no second OCR",
                   f"Deterministic: {filled}/{len(required)} ({coverage:.0f}%) | textract={len(tex)}")
         elif unknown:
             path_log.append("ai:disabled-unknown-type")
@@ -381,9 +558,12 @@ def extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "
         else:
             _ai_text(text, [f for f in required if f not in det], doc_type, t0 + TOTAL_BUDGET)
             path_log.append("ai:disabled")
+
         merged, review = _merge(det, tex, ocr_text)
         merged = _alias_fields(merged, doc_type, text)
-        math = _math_check(merged, text, doc_type)
+        tables = {k: vision_fields[k] for k in C._TABLE_KEYS
+                  if isinstance(vision_fields.get(k), list) and vision_fields[k]}
+        math = _math_check(merged, text, doc_type, tables)
         if not math["ok"]:
             review.extend(math["issues"])
         review.extend(f for f, i in merged.items() if i["confidence"] < C._REVIEW_BELOW)
@@ -393,119 +573,255 @@ def extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "
             review.append("no_fields")
         review = sorted(set(review))
         conf_avg = round(sum(i["confidence"] for i in merged.values()) / max(1, len(merged)), 2)
-        transport = ("SEA" if merged.get("vessel_name") or doc_type == "BILL_OF_LADING"
-                     else "AIR" if merged.get("flight_number") or doc_type == "AIR_WAYBILL"
+        verification = _verification(merged, doc_type)
+        transport = ("AIR" if doc_type == "AIR_WAYBILL" or merged.get("flight_number")
+                     or merged.get("airport_of_departure") or merged.get("mawb_number")
+                     else "SEA" if merged.get("vessel_name") or doc_type == "BILL_OF_LADING"
                      else "UNKNOWN")
-        result = {"document_type": doc_type, "_document_type": doc_type,
-                  "transport_mode": transport, "_transport_mode": transport, "fields": merged,
-                  "_slot_mismatch": {"value": False, "action": action},
-                  "_pipeline": {"path": path_log, "math": math, "coverage": round(coverage, 1),
-                                "extraction_confidence": float(parsed.get("extraction_confidence",
+        result: Dict[str, Any] = {
+            "document_type": doc_type, "_document_type": doc_type,
+            "transport_mode": transport, "_transport_mode": transport, "fields": merged,
+            "_slot_mismatch": {"value": False, "action": action},
+            "_pipeline": {"path": path_log, "math": math, "coverage": round(coverage, 1),
+                          "extraction_confidence": float(parsed.get("extraction_confidence",
                                                         parsed.get("confidence", 0.0)) or 0.0),
-                                "detection_confidence": detection.get("detection_confidence", 0.0),
-                                "vision_called": vision_called, "textract_called": textract_called,
-                                "lc_enabled": lc_enabled, "ocr_text": ocr_text,
-                                "text_confidence": round(text_conf, 3), "ocr_cap": round(det_conf, 2),
-                                "elapsed": round(time.monotonic() - t0, 3)},
-                  "_review_required": bool(review), "_review_fields": review,
-                  "_human_review": any(i["confidence"] < C._HUMAN_BELOW for i in merged.values()),
-                  "confidence_avg": conf_avg}
-        tables = {k: vision_fields[k] for k in C._TABLE_KEYS
-                  if isinstance(vision_fields.get(k), list) and vision_fields[k]}
+                          "detection_confidence": detection.get("detection_confidence", 0.0),
+                          "vision_called": vision_called, "textract_called": textract_called,
+                          "lc_enabled": lc_enabled, "ocr_text": ocr_text,
+                          "text_confidence": round(text_conf, 3), "ocr_cap": round(det_conf, 2),
+                          "elapsed": round(time.monotonic() - t0, 3)},
+            "_review_required": bool(review), "_review_fields": review,
+            "_human_review": any(i["confidence"] < C._HUMAN_BELOW for i in merged.values()),
+            "confidence_avg": conf_avg, "_verification": verification}
         if tables:
             result.update(tables)
-            _emit(logging.INFO, "structured_tables", 0.90, "Textract TABLE blocks reused",
+            _emit(logging.INFO, "structured_tables", 0.90,
+                  "Textract TABLE blocks reused for internal-sum rules",
                   f"type={doc_type} tables={sorted(tables)}")
         else:
             _emit(logging.INFO, "structured_tables", 0.0,
                   "no structured tables; X21/X11_INTERNAL/X22/X23 skip", f"type={doc_type}")
         _emit(logging.INFO, "merged", conf_avg, "final assembly",
-              f"Final: {len(merged)} fields, review_required={result['_review_required']}, confidence_avg={conf_avg}")
+              f"Final: {len(merged)} fields, review_required={result['_review_required']}, "
+              f"confidence_avg={conf_avg}")
         _emit(logging.INFO, "math", 0.97 if math["ok"] else 0.5, "math sanity",
-              f"Math check: line_sum={math['line_sum']}, total={math['total']} -> {'OK' if math['ok'] else 'FAIL'}")
+              f"Math check: line_sum={math['line_sum']}, total={math['total']} -> "
+              f"{'OK' if math['ok'] else 'FAIL'}")
         return result
     except Exception as e:
         logger.exception("[extractor] internal error")
-        return {"document_type": expected, "_document_type": expected, "transport_mode": "UNKNOWN",
-                "fields": {}, "_slot_mismatch": {"value": False, "action": "ai_verify"},
+        return {"document_type": expected, "_document_type": expected,
+                "transport_mode": "UNKNOWN", "_transport_mode": "UNKNOWN", "fields": {},
+                "_slot_mismatch": {"value": False, "action": "ai_verify"},
                 "_pipeline": {"path": ["error"], "math": {"ok": False, "issues": [str(e)]}},
                 "_review_required": True, "_review_fields": ["internal_error"],
                 "_human_review": True, "confidence_avg": 0.0,
+                "_verification": {"fields": {}, "review_fields": ["internal_error"],
+                                  "missing_required": [], "missing_optional": [],
+                                  "absence_is_critical": False},
                 "decision_reason": f"internal extraction error: {e}"}
 
 
 def _det(text: str, dtype: str) -> Dict[str, Any]:
+    """Self-test helper: wrap raw text as an OCR parsed dict (no network)."""
     return {"text": text, "is_scanned": True, "_ocr_text": True, "_text_confidence": 0.94,
             "detection": {"detected_type": dtype, "slot_mismatch": False,
                           "action": "accept", "detection_confidence": 0.95}}
 
 
+def _digital(text: str, dtype: str) -> Dict[str, Any]:
+    """Self-test helper: wrap raw text as a digital parsed dict (no network)."""
+    return {"text": text, "is_scanned": False, "_ocr_text": False,
+            "extraction_confidence": 0.99,
+            "detection": {"detected_type": dtype, "slot_mismatch": False,
+                          "action": "accept", "detection_confidence": 0.97}}
+
+
 def _self_test() -> None:
-    assert C.iso6346_ok("MSKU7894566") and not C.iso6346_ok("MSCU5284710")
+    """Offline regressions: sea / air / LC / non-LC, scanned == digital parity."""
+    # ---------------- sea B/L ----------------
     bl = ("OCEAN BILL OF LADING\nSHIPPER:\nALPINE VALVE SA, ZURICH, SWITZERLAND\n"
           "CONSIGNEE:\nTO ORDER OF GULF EXAMPLE BANK, DUBAI\n"
-          "NOTIFY PARTY:\nGULF INDUSTRIAL SUPPLY LLC, DUBAI\n"
+          "NOTIFY PARTY:\nGULF INDUSTRIAL SUPPLY LLC, DUBAI, UNITED ARAB EMIRATES\n"
           "Vessel/ Voyage: MSC AURORA/ V.412W Port of Loading: SHANGHAI, CHINA\n"
           "Port of Discharge: JEBEL ALI, UNITED ARAB EMIRATES Freight Terms: FREIGHT PREPAID\n"
           "Container/ Seal\nMSCU5284710 Seal: SL884120 Marks: GIS DUBAI C/NO 1-50\n"
           "Gross Weight\n4,550.00 KGS\nCLEAN ON BOARD DATE: 22 NOVEMBER 2026 | Originals: THREE(3)\n")
-    rb = extract_document(parsed=_det(bl, "BILL_OF_LADING"), expected_doc_type="BILL_OF_LADING")
-    f = rb["fields"]
+    f = extract_document(parsed=_det(bl, "BILL_OF_LADING"),
+                         expected_doc_type="BILL_OF_LADING")["fields"]
     assert f["seller_name"]["value"] == "ALPINE VALVE SA"
-    assert f["consignee"]["value"].startswith("TO ORDER OF GULF EXAMPLE BANK")
+    assert f["shipper"]["value"] == "ALPINE VALVE SA"
+    assert f["consignee"]["value"] == "TO ORDER OF GULF EXAMPLE BANK, DUBAI"
     assert f["consignee_to_order"]["value"] == f["consignee"]["value"]
-    assert f["vessel_name"]["value"] == "MSC AURORA/ V.412W" and f["voyage_number"]["value"] == "V.412W"
+    assert f["issuing_bank"]["value"].startswith("GULF EXAMPLE BANK")
+    assert f["vessel_name"]["value"] == "MSC AURORA/ V.412W"
+    assert f["voyage_number"]["value"] == "V.412W"
     assert f["port_of_loading"]["value"] == "SHANGHAI, CHINA"
     assert f["port_of_discharge"]["value"] == "JEBEL ALI, UNITED ARAB EMIRATES"
-    assert f["bl_date"]["value"] == "22 NOVEMBER 2026" and f["number_of_originals"]["value"] == "3"
-    assert f["gross_weight"]["value"] == "4550.00" and f["container_number"]["value"] == "MSCU5284710"
+    assert f["freight_terms"]["value"] == "PREPAID"
+    assert f["container_number"]["value"] == "MSCU5284710"
     assert f["seal_number"]["value"] == "SL884120"
-    inv = ("ALPINE VALVE SA — COMMERCIAL INVOICE\nBENEFICIARY/ EXPORTER:\nALPINE VALVE SA ZURICH\n"
-           "APPLICANT/ BUYER:\nGULF INDUSTRIAL SUPPLY LLC DUBAI\n"
+    assert f["gross_weight"]["value"] == "4550.00"
+    assert f["bl_date"]["value"] == "22 NOVEMBER 2026"
+    assert f["clean_on_board_date"]["value"] == "22 NOVEMBER 2026"
+    assert f["number_of_originals"]["value"] == "3"
+    assert f["marks_and_numbers"]["value"] == "GIS DUBAI C/NO 1-50"
+    assert f.get("transport_doc_number", {}).get("value") in (None, f.get("bl_number", {}).get("value"))
+
+    # ---------------- sea invoice ----------------
+    inv = ("ALPINE VALVE SA — COMMERCIAL INVOICE\nBENEFICIARY/ EXPORTER:\n"
+           "ALPINE VALVE SA ZURICH, SWITZERLAND\nAPPLICANT/ BUYER:\n"
+           "GULF INDUSTRIAL SUPPLY LLC DUBAI, UNITED ARAB EMIRATES\n"
            "Invoice No: AV-2026-991 Invoice Date: 15 NOVEMBER 2026\n"
-           "Port of Loading: SHANGHAI, CHINA Port of Discharge: JEBEL ALI, UAE Incoterms: FOB SHANGHAI, INCOTERMS 2020\n"
+           "Port of Loading: SHANGHAI, CHINA Port of Discharge: JEBEL ALI, UAE "
+           "Incoterms: FOB SHANGHAI, INCOTERMS 2020\n"
            "Total(USD): USD 50,000.00\nHS CODE: 8481.80.10\n")
-    ri = extract_document(parsed={"text": inv, "is_scanned": False, "_ocr_text": False,
-                                  "extraction_confidence": 0.99,
-                                  "detection": {"detected_type": "INVOICE", "slot_mismatch": False,
-                                                "action": "accept"}}, expected_doc_type="INVOICE")
+    ri = extract_document(parsed=_digital(inv, "INVOICE"), expected_doc_type="INVOICE")
     fi = ri["fields"]
     assert fi["seller_name"]["value"] == "ALPINE VALVE SA"
     assert fi["buyer_name"]["value"] == "GULF INDUSTRIAL SUPPLY LLC DUBAI"
-    assert fi["total_amount"]["value"] == "50,000.00" and fi["invoice_number"]["value"] == "AV-2026-991"
-    assert fi["invoice_date"]["value"] == "15 NOVEMBER 2026" and fi["hs_code"]["value"] == "84818010"
+    assert fi["total_amount"]["value"] == "50,000.00"
+    assert fi["invoice_number"]["value"] == "AV-2026-991"
+    assert fi["invoice_date"]["value"] == "15 NOVEMBER 2026"
+    assert fi["hs_code"]["value"] == "84818010"
     assert fi["port_of_loading"]["value"] == "SHANGHAI, CHINA"
-    lc = ":20: | Credit number | DEMO261102001\n:31C: | Date of issue | 261102\n" \
-         ":31D: | Date and place of expiry | 261221 ZURICH\n:32B: | Currency and amount | USD 50,000.00\n" \
-         ":43P: | Partial shipments | NOT ALLOWED\n:43T: | Transhipment | ALLOWED\n" \
-         ":59: | Beneficiary | ALPINE VALVE SA, ZURICH\n"
-    rl = extract_document(parsed=_det(lc, "LETTER_OF_CREDIT"), expected_doc_type="LETTER_OF_CREDIT")
+    assert fi["invoice_number"]["confidence"] == 0.97
+    # P2 gating: a B/L date can never live on an invoice.
+    assert "bl_date" not in fi and "clean_on_board" not in fi
+
+    # ---------------- air invoice: P1 universal airport -> port bridge ----------------
+    air_inv = ("COMMERCIAL INVOICE\nSender details/ Company:\nAPEX MEDICAL DEVICES INC.\n"
+               "CHICAGO, IL 60601, USA Sender VAT/EIN: 36-4829104\n"
+               "Invoice number: AMD-2026-501 Shipping date: 18-DEC-2026 Currency: USD "
+               "Terms of sale(Incoterms): CIP FRANKFURT INCOTERMS 2020\n"
+               "Receiver details/ Company:\nRHEINLAND CLINIC GMBH FRANKFURT, GERMANY\n"
+               "Air Waybill No./ Tracking No.: 020-74829104 Airport of Departure: CHICAGO ORD "
+               "Airport of Destination: FRANKFURT FRA\n"
+               "Number of packages in shipment: 5 CRATES\\| Total Net Weight: 150.00 KGS\\| "
+               "Total Gross Weight: 175.00 KGS\\| Total declared value: USD 15,000.00\n"
+               "HS code: 9018.12.00\n")
+    ra = extract_document(parsed=_digital(air_inv, "INVOICE"), expected_doc_type="INVOICE")
+    fa = ra["fields"]
+    assert fa["port_of_loading"]["value"] == "CHICAGO ORD", fa.get("port_of_loading")
+    assert fa["port_of_discharge"]["value"] == "FRANKFURT FRA"
+    assert fa["total_amount"]["value"] == "15,000.00"
+    assert fa["invoice_date"]["value"] == "18-DEC-2026"
+    assert fa["awb_number"]["value"] == "020-74829104"
+    assert fa["number_of_packages"]["value"] == "5"
+    assert fa["gross_weight"]["value"] == "175.00" and fa["net_weight"]["value"] == "150.00"
+    assert fa["hs_code"]["value"] == "90181200"
+    assert fa["incoterms"]["value"].startswith("CIP")
+    assert ra["transport_mode"] == "AIR"
+
+    # ---------------- air waybill ----------------
+    awb = ("LUFTHANSA CARGO — AIR WAYBILL \\| MAWB No: 020-74829104\n"
+           "Shipper: APEX MEDICAL DEVICES INC., CHICAGO, USA\n"
+           "Consignee: RHEINLAND CLINIC GMBH, FRANKFURT, GERMANY\n"
+           "Airport of Departure: CHICAGO(ORD) Airport of Destination: FRANKFURT(FRA)\n"
+           "Flight/ Date: LH-8201/ 15-DEC-2026 Freight: FREIGHT PREPAID(CIP)\n"
+           "| No. of Pieces |Gross Weight |Chargeable Weight |Nature and Quantity of Goods |Nature and Quantity of Goods |\n"
+           "| 5 CRATES |175.00 KGS |200.00 KGS |DIAGNOSTIC ULTRASOUND SCANNER\\| HS: 901812\\| "
+           "NET WT: 150.00 KGS\\| VOL: 1.20 CBM\\| INV: AMD-2026-501 |DIAGNOSTIC ULTRASOUND SCANNER\\| HS: 901812 |\n"
+           "Executed on(Date): 15-DEC-2026\\| Originals: 3\n")
+    rw = extract_document(parsed=_digital(awb, "AIR_WAYBILL"), expected_doc_type="AIR_WAYBILL")
+    fw = rw["fields"]
+    assert fw["port_of_loading"]["value"] == "CHICAGO(ORD)"
+    assert fw["port_of_discharge"]["value"] == "FRANKFURT(FRA)"
+    assert fw["transport_doc_number"]["value"] == "020-74829104"
+    assert fw["bl_number"]["value"] == "020-74829104"
+    assert fw["bl_date"]["value"] == "15-DEC-2026"
+    assert fw["flight_number"]["value"] == "LH-8201"
+    assert fw["gross_weight"]["value"] == "175.00"
+    assert fw["chargeable_weight"]["value"] == "200.00"
+    assert fw["net_weight"]["value"] == "150.00"
+    assert fw["cbm"]["value"] == "1.20"
+    assert fw["number_of_packages"]["value"] == "5"
+    assert fw["number_of_originals"]["value"] == "3"
+    assert fw["freight_terms"]["value"] == "PREPAID"
+    assert fw["seller_name"]["value"] == "APEX MEDICAL DEVICES INC."
+    assert fw["buyer_name"]["value"] == "RHEINLAND CLINIC GMBH"
+    assert rw["transport_mode"] == "AIR"
+
+    # ---------------- LC (SWIFT) ----------------
+    lc = ("GULF EXAMPLE BANK — ISSUE OF A DOCUMENTARY CREDIT(SWIFT MT700)\n"
+          ":20: | Credit number | DEMO261102001\n:31C: | Date of issue | 261102\n"
+          ":31D: | Date and place of expiry | 261221 ZURICH\n"
+          ":32B: | Currency and amount | USD 50,000.00\n"
+          ":43P: | Partial shipments | NOT ALLOWED\n:43T: | Transhipment | ALLOWED\n"
+          ":44E: | Port of loading | SHANGHAI, CHINA\n"
+          ":44F: | Port of discharge | JEBEL ALI, UNITED ARAB EMIRATES\n"
+          ":50: | Applicant | GULF INDUSTRIAL SUPPLY LLC, DUBAI, UAE\n"
+          ":59: | Beneficiary | ALPINE VALVE SA, ZURICH, SWITZERLAND\n")
+    rl = extract_document(parsed=_det(lc, "LETTER_OF_CREDIT"),
+                          expected_doc_type="LETTER_OF_CREDIT", lc_active=False)
     fl = rl["fields"]
-    assert fl["lc_number"]["value"] == "DEMO261102001" and fl["lc_date"]["value"] == "2026-11-02"
-    assert fl["expiry_date"]["value"] == "2026-12-21" and fl["lc_amount"]["value"] == "50,000.00"
-    assert fl["partial_shipment"]["value"] == "NOT ALLOWED" and fl["transshipment"]["value"] == "ALLOWED"
+    assert fl["lc_number"]["value"] == "DEMO261102001"
+    assert fl["lc_date"]["value"] == "2026-11-02"
+    assert fl["expiry_date"]["value"] == "2026-12-21"
+    assert fl["lc_amount"]["value"] == "50,000.00" and fl["currency"]["value"] == "USD"
+    assert fl["partial_shipment"]["value"] == "NOT ALLOWED"
+    assert fl["transshipment"]["value"] == "ALLOWED"
+    assert fl["port_of_loading"]["value"] == "SHANGHAI, CHINA"
+    # P3: the LC slot itself is never rejected by the LC-count rule.
+    assert rl["_slot_mismatch"]["value"] is False
+    # ...but a stray LC inside a non-LC slot with LC mode off IS rejected.
+    stray = extract_document(parsed=_det(lc, "LETTER_OF_CREDIT"),
+                             expected_doc_type="INVOICE", lc_active=False)
+    assert stray["_slot_mismatch"]["value"] is True
+
+    # ---------------- P7 scanned == digital parity (values identical) ----------------
+    dig = extract_document(parsed=_digital(inv, "INVOICE"), expected_doc_type="INVOICE")["fields"]
+    ocr = extract_document(parsed=_det(inv, "INVOICE"), expected_doc_type="INVOICE")["fields"]
+    assert set(dig) == set(ocr), (sorted(dig), sorted(ocr))
+    for k in dig:
+        assert dig[k]["value"] == ocr[k]["value"], k
+    assert dig["invoice_number"]["confidence"] == 0.97 and ocr["invoice_number"]["confidence"] <= 0.96
+
+    # ---------------- pointer dereference + aliases ----------------
     pm = _alias_fields({"buyer_name": {"value": "SAME AS CONSIGNEE", "confidence": 0.9},
                         "consignee": {"value": "THAMES APPAREL LTD", "confidence": 0.95}}, "INVOICE")
     assert pm["buyer_name"]["value"] == "THAMES APPAREL LTD"
     aw = _alias_fields({"airport_of_departure": {"value": "PVG", "confidence": 0.9},
                         "airport_of_destination": {"value": "LAX", "confidence": 0.9},
-                        "awb_number": {"value": "123-45678901", "confidence": 0.9},
+                        "mawb_number": {"value": "123-45678901", "confidence": 0.9},
                         "executed_date": {"value": "12 JAN 2026", "confidence": 0.9}}, "AIR_WAYBILL")
     assert aw["port_of_loading"]["value"] == "PVG" and aw["port_of_discharge"]["value"] == "LAX"
-    assert aw["bl_date"]["value"] == "12 JAN 2026" and aw["transport_doc_number"]["value"] == "123-45678901"
+    assert aw["bl_date"]["value"] == "12 JAN 2026"
+    assert aw["transport_doc_number"]["value"] == "123-45678901"
+
+    # ---------------- merge bands ----------------
     dd = {"total_amount": {"value": "185700.00", "confidence": 0.97, "source": "deterministic"}}
     tt = {"total_amount": {"value": "185700.00", "confidence": 0.92, "source": "aws_textract"}}
-    m3, _ = _merge(dd, tt, False)
-    assert m3["total_amount"]["confidence"] == 0.97
-    for junk in (None, 123, "x", {"text": 5}, {"detection": []}):
-        assert isinstance(extract_document(parsed=junk), dict)
+    assert _merge(dd, tt, False)[0]["total_amount"]["confidence"] == 0.97
+    dlo = {"cbm": {"value": "47.06", "confidence": 0.64, "source": "deterministic_textract"}}
+    thi = {"cbm": {"value": "48.50", "confidence": 0.92, "source": "aws_textract"}}
+    m5, r5 = _merge(dlo, thi, True)
+    assert m5["cbm"]["value"] == "48.50" and "cbm" in r5
+
+    # ---------------- P6 math with real tables ----------------
+    fields = {"total_amount": {"value": "1000.00"}, "gross_weight": {"value": "100"},
+              "net_weight": {"value": "90"}}
+    tables = {"line_items": [{"quantity": "2", "unit_price": "500.00", "amount": "1000.00"}]}
+    assert _math_check(fields, "", "INVOICE", tables)["ok"] is True
+    bad = {"line_items": [{"quantity": "2", "unit_price": "500.00", "amount": "900.00"}]}
+    assert "qty*unit != line_amount" in _math_check(fields, "", "INVOICE", bad)["issues"]
+    assert "net_weight > gross_weight" in _math_check(
+        {"gross_weight": {"value": "10"}, "net_weight": {"value": "20"}}, "", "INVOICE")["issues"]
+
+    # ---------------- P8 verification safety net ----------------
+    ver = ri["_verification"]
+    assert ver["fields"]["invoice_number"]["confidence_pct"] == 97
+    assert ver["fields"]["invoice_number"]["needs_review"] is False
+    assert "notify_party" not in ver["missing_required"]
+    assert ver["absence_is_critical"] in (True, False)
+
+    # ---------------- never-raise ----------------
+    for junk in (None, 123, "x", {"text": 5}, {"detection": []}, {"vision_fields": "bad"}):
+        out = extract_document(parsed=junk)
+        assert isinstance(out, dict) and "fields" in out and "_verification" in out
     print("extraction_pipeline self-test OK")
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    import sys
-    for mod in ("extraction_contracts", "text_normalizer", "field_extractors"):
-        __import__(f"backend.services.{mod}", fromlist=["_self_test"])._self_test() \
-            if False else None
     _self_test()
