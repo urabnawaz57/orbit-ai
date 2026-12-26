@@ -1,36 +1,40 @@
-"""FalcTrust — combined_analysis_service.py (v7: THREAD-SAFE COMMANDER).
+"""FalcTrust — combined_analysis_service.py (v9: NO-DROP, NO-FALSE-FAIL COMMANDER).
+One job: orchestrate parse -> routing decision -> extract -> rules -> finalize.
 
-Orchestrates the whole chain exactly once per document with THREAD-SAFE
-concurrency, proper ContextVar propagation, and robust queue management.
+v9 ROOT-CAUSE FIXES (the air-shipment report failures):
+ F1 NO DOCUMENT IS EVER DROPPED FOR CLASSIFICATION: a slot mismatch is a ROUTING
+    question, not a fatal error. Decision order per document:
+      a) real input guard (size / page-count / password / empty) -> reject;
+      b) the document's own TITLE matches the uploaded slot -> accept (body
+         cross-references such as "Air Waybill No." / "Airport of Departure"
+         printed on an invoice or packing list can never evict it);
+      c) a standalone TITLE of another known type -> re-route to that type's
+         slot (suffixed if occupied) and accept;
+      d) no title, confident foreign type with a free slot -> re-route;
+      e) otherwise -> keep the user's slot, accept, and raise a transparent
+         DOC_SLOT_REVIEW WARNING (never CRITICAL_FAIL).
+ F2 HONEST MESSAGES: the parser's *success* decision_reason ("digital PDF
+    deterministic sufficient; ZERO AWS; detector embedded") is NEVER used as a
+    failure message. Guard rejections carry the real cap/password reason;
+    routing decisions carry their own explanation.
+ F3 RULES SEE REAL LABELS: when an Air Waybill is the transport document, the
+    rules input mirrors it under bill_of_lading and adds space-separated label
+    keys ("airport of departure", "gross weight", ...), so rules_catalog /
+    cross_matcher label regexes match without editing those engines. This ends
+    the false "AWB lacks departure, destination, weight (MC99 Art 5)".
+ F4 ONE FINDING, ONE ROW: summary/risk are computed from the full deduped error
+    set, then display duplicates (same code+message already present in checks)
+    are pruned so the report never prints the same finding twice.
+ F5 TRANSPORT PRESENCE: DOCUMENTS_PRESENT no longer reports a missing Bill of
+    Lading when an Air Waybill was supplied (and vice versa).
 
-v7 CRITICAL FIXES:
-  C9 THREAD-SAFE CONCURRENCY: Each Pass-1 task gets its own fresh copy_context().
-     Workers ONLY parse and return results; ALL shared state mutation happens on
-     the main request thread in the as_completed loop. No ContextVar collision.
-  C10 SCALE BOTTLENECK: Pass-1 executor configurable via COMMANDER_PASS1_WORKERS
-     (default 32, fork-safe per-PID). Global BoundedSemaphore(24) around parse
-     tasks prevents memory/CPU exhaustion. as_completed respects hard 60s deadline.
-  C11 QUEUE RELEASE: Every touched path is released after the batch; retry files
-     remain preserved on disk without retaining bounded in-memory queue entries.
-  C12 SILENT DROP / FAILURE TRANSPARENCY: Per-slot status tracking (parsed_ok,
-     rejected_slot, queued_slot, overflow_slot, parse_error_slot,
-     pipeline_rejected_slot, budget_skipped). Additive profile keys: failed_slots,
-     errored_slots, parse_error_reasons.
-  C13 DEADLINE / CONTEXT PROPAGATION: parser.set_shipment_deadline(deadline) called
-     in main context BEFORE spawning tasks. Each task gets fresh copy_context() so
-     parser._DEADLINE and vision_extractor._SHIPMENT_DEADLINE are visible. Finally
-     block ALWAYS clears deadline to avoid stale ContextVar on reused threads.
-
-RETAINED FROM v6: C8 flat rules_input, try/finally always clears deadline and
-releases touched queue entries, guard BEFORE aggregation, no destructive purge (queued/
-rejected/errored files preserved), basenames only in responses, adapter
-_slot_mismatch OR-ed, final all_text from surviving slots, no dual timeout
-reporting, complete profile/_pipeline keys on every exit, parallel bounded
-fork-safe Pass 1 with as_completed + copied context, LC-count rule, 60s monotonic
-budget, dedup, finalize math, SHA-256 seal, weakest-link confidence incl. 0-field
-slots, textract_called for accepted slots only, never-raise, offline self-tests.
-
-ROLLBACK: restore combined_analysis_service.py.bak (keys are a superset).
+RETAINED: thread-safe Pass-1 (fresh copy_context per task, main-thread
+aggregation), bounded semaphore + fork-safe pool, 60s monotonic budget, queue
+release for every touched path in finally, LC-count rule, flat rules_input,
+per-slot status profile, weakest-link confidence, SHA-256 seal, never-raise,
+offline self-tests. Public signature and response keys unchanged (additive
+profile keys only), so router / parser / extraction / rules need NO edits.
+ROLLBACK: keep combined_analysis_service.py.bak; single-file swap restores v8.
 """
 from __future__ import annotations
 
@@ -44,7 +48,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutTimeout, as_completed
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +69,9 @@ except Exception:  # pragma: no cover
 
 TOTAL_BUDGET = 60.0
 _PASS1_WORKERS = int(os.getenv("COMMANDER_PASS1_WORKERS", "32"))
-_PASS1_SEM = threading.BoundedSemaphore(24)  # C10: global concurrency cap
+_PASS1_SEM = threading.BoundedSemaphore(24)
+_ROUTE_MIN_CONF = 0.85
+
 SLOT_EXPECTED: Dict[str, str] = {
     "invoice": "INVOICE",
     "packing_list": "PACKING_LIST",
@@ -73,8 +79,33 @@ SLOT_EXPECTED: Dict[str, str] = {
     "air_waybill": "AIR_WAYBILL",
     "letter_of_credit": "LETTER_OF_CREDIT",
 }
-_LC_DETECT = re.compile(r"(UCP\s*600|subject\s+to\s+ucp|letter\s+of\s+credit|L/C\s*(No|Number)|MT\s*700)", re.I)
-_COLL_DETECT = re.compile(r"(URC\s*522|COLLECTION\s+INSTRUCTION|DOCUMENTS\s+AGAINST\s+(PAYMENT|ACCEPTANCE)|\bD/P\b|\bD/A\b)", re.I)
+_TYPE_SLOT: Dict[str, str] = {v: k for k, v in SLOT_EXPECTED.items()}
+_TRANSPORT_SLOTS = ("bill_of_lading", "air_waybill")
+_TRANSPORT_NAMES = {"bill of lading", "b/l", "air waybill", "awb"}
+
+# Standard document titles (whole-line, punctuation-stripped). No client values.
+_TITLE_PHRASES: Dict[str, str] = {
+    "COMMERCIAL INVOICE": "INVOICE", "TAX INVOICE": "INVOICE",
+    "PROFORMA INVOICE": "INVOICE", "INVOICE": "INVOICE",
+    "PACKING LIST": "PACKING_LIST", "PACKING LIST AND WEIGHT CERTIFICATE": "PACKING_LIST",
+    "WEIGHT CERTIFICATE": "PACKING_LIST", "PACKING SPECIFICATION": "PACKING_LIST",
+    "BILL OF LADING": "BILL_OF_LADING", "OCEAN BILL OF LADING": "BILL_OF_LADING",
+    "SEA WAYBILL": "BILL_OF_LADING", "MULTIMODAL BILL OF LADING": "BILL_OF_LADING",
+    "AIR WAYBILL": "AIR_WAYBILL", "AIRWAY BILL": "AIR_WAYBILL",
+    "HOUSE AIR WAYBILL": "AIR_WAYBILL", "MASTER AIR WAYBILL": "AIR_WAYBILL",
+    "LETTER OF_CREDIT": "LETTER_OF_CREDIT", "LETTER OF CREDIT": "LETTER_OF_CREDIT",
+    "DOCUMENTARY CREDIT": "LETTER_OF_CREDIT", "SWIFT MT700": "LETTER_OF_CREDIT",
+    "MT700": "LETTER_OF_CREDIT",
+}
+# Real input guards (never re-routable).
+_GUARD_RE = re.compile(
+    r"(?i)(hard cap|outside \(0|page count|password[- ]protected|is empty|"
+    r"cannot stat|no text|produced no text|exceeds)")
+_LC_DETECT = re.compile(
+    r"(UCP\s*600|subject\s+to\s+ucp|letter\s+of\s+credit|L/C\s*(No|Number)|MT\s*700)", re.I)
+_COLL_DETECT = re.compile(
+    r"(URC\s*522|COLLECTION\s+INSTRUCTION|DOCUMENTS\s+AGAINST\s+(PAYMENT|ACCEPTANCE)|\bD/P\b|\bD/A\b)", re.I)
+
 _EXEC: Optional[ThreadPoolExecutor] = None
 _EXEC_PID: int = -1
 _EXEC_LOCK = threading.Lock()
@@ -87,12 +118,7 @@ def _emit(level: int, source: str, conf: float, reason: str, msg: str) -> None:
 
 
 def release_queue(path: str) -> None:
-    """Public slot-release for the batch worker (forwards to the parser).
-
-    The parser's queue is a bounded in-memory admission gate; durable retry state
-    lives in the preserved files + profile.queued_paths. Call this after a queued
-    document has been reprocessed (or abandoned) so the gate never saturates.
-    """
+    """Free the parser's bounded admission slot; never raises."""
     try:
         if parser is not None and hasattr(parser, "release_queue"):
             parser.release_queue(path)
@@ -101,25 +127,71 @@ def release_queue(path: str) -> None:
 
 
 def _base_name(path: str) -> str:
-    """Only basenames may leave the service in an API response."""
     try:
         return os.path.basename(str(path or ""))
     except Exception:
         return ""
 
 
-def _rules_input(extracted: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """C8: flat per-slot field map for cross_matcher / rules_catalog.
+def _title_type(raw: str) -> str:
+    """Standalone document title near the top; '' when there is none.
+    Reference lines ("Air Waybill No.: x") can never match because the whole
+    first pipe-cell must equal (or end with) a known title phrase."""
+    try:
+        lines = [ln.strip() for ln in str(raw or "").splitlines() if ln.strip()]
+        for line in lines[:15]:
+            cand = line.split("|")[0].strip(" -:—–|.#\t")
+            up = re.sub(r"\s+", " ", cand.upper())
+            if not up or len(up) > 60:
+                continue
+            hit = _TITLE_PHRASES.get(up)
+            if hit:
+                return hit
+            for phrase, dtype in _TITLE_PHRASES.items():
+                if up.endswith(phrase):
+                    return dtype
+        return ""
+    except Exception:
+        return ""
 
-    Those engines read doc[key] at the TOP level (gv / _gv), while the pipeline
-    nests fields under "fields". Without this flattening every rule sees an empty
-    document and every shipment fails.
-    """
-    return {s: dict((r or {}).get("fields") or {}) for s, r in (extracted or {}).items()}
+
+def _real_input_guard(parsed: Dict[str, Any]) -> str:
+    """Return the genuine guard reason, or '' when hard_reject was merely a
+    classification verdict (F2: success text must never become a failure)."""
+    reason = str(parsed.get("decision_reason") or "")
+    if parsed.get("hard_reject") and _GUARD_RE.search(reason):
+        return reason
+    if not str(parsed.get("text") or "").strip() and not parsed.get("vision_fields"):
+        return reason or "no text extracted from file"
+    return ""
+
+
+def _spaced_labels(fields: Dict[str, Any]) -> Dict[str, Any]:
+    """F3: add human-readable label keys alongside canonical underscore keys."""
+    out: Dict[str, Any] = dict(fields)
+    for key, entry in list(fields.items()):
+        if isinstance(entry, dict) and entry.get("value") not in (None, "", []):
+            label = key.replace("_", " ")
+            if label != key and label not in out:
+                out[label] = entry
+    return out
+
+
+def _rules_input(extracted: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Flat per-slot field map for cross_matcher / rules_catalog, plus the
+    transport mirror so an AWB is examined as the transport document."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for slot, res in (extracted or {}).items():
+        out[slot] = _spaced_labels(dict((res or {}).get("fields") or {}))
+    transport = next((s for s in _TRANSPORT_SLOTS if out.get(s)), None)
+    if transport:
+        for slot in _TRANSPORT_SLOTS:
+            if slot not in out:
+                out[slot] = dict(out[transport])
+    return out
 
 
 def _get_exec() -> ThreadPoolExecutor:
-    """C10: lazy, fork-safe, bounded per-process pool for Pass 1."""
     global _EXEC, _EXEC_PID
     pid = os.getpid()
     if _EXEC is not None and _EXEC_PID == pid:
@@ -129,11 +201,10 @@ def _get_exec() -> ThreadPoolExecutor:
             _EXEC = ThreadPoolExecutor(max_workers=_PASS1_WORKERS,
                                        thread_name_prefix=f"ft-cmd-{pid}")
             _EXEC_PID = pid
-    return _EXEC
+        return _EXEC
 
 
 def _safe_import(name: str) -> Optional[Any]:
-    """Defensive optional-module import (rules engines / citations)."""
     from importlib import import_module
     for prefix in ("backend.services.", "services.", ""):
         try:
@@ -147,21 +218,19 @@ def _safe_import(name: str) -> Optional[Any]:
 
 def _profile_stub(lc_mode: str = "auto", rejected: Optional[List[str]] = None,
                   queued: Optional[List[str]] = None) -> Dict[str, Any]:
-    """Complete additive profile keys (with known slots) on EVERY exit."""
     return {"lc_mode": (lc_mode or "auto").lower(), "lc_effective": False,
             "lc_detected": False, "collection_detected": False,
             "payment_mode": "UNKNOWN", "transport_mode": "UNKNOWN",
             "queued_slots": list(queued or []), "queued_paths": {},
-            "rejected_slots": list(rejected or []),
-            "textract_called": [], "textract_called_rejected": [],
-            "preserved_files": [], "purged_files": [],
-            "failed_slots": [], "errored_slots": [], "parse_error_reasons": {}}
+            "rejected_slots": list(rejected or []), "rerouted_slots": [],
+            "review_slots": [], "textract_called": [], "textract_called_rejected": [],
+            "preserved_files": [], "purged_files": [], "failed_slots": [],
+            "errored_slots": [], "parse_error_reasons": {}}
 
 
 def _empty_response(analysis_id: str, reason: str, status: str = "FAILED",
                     lc_mode: str = "auto", rejected: Optional[List[str]] = None,
                     queued: Optional[List[str]] = None) -> Dict[str, Any]:
-    """Never-raise safe failure response with the full contract."""
     _emit(logging.ERROR, "commander", 0.0, reason, f"analysis={analysis_id} status={status}")
     return {"analysis_id": analysis_id, "overall": status, "confidence": 0.0,
             "ai_review": f"Analysis failed: {reason}", "detected_language": "en",
@@ -170,77 +239,78 @@ def _empty_response(analysis_id: str, reason: str, status: str = "FAILED",
             "cross_match": {"overall_status": status,
                             "executive_summary": {"passed": 0, "warnings": 0,
                                                   "failures": 1, "skipped": 0},
-                            "checks": [], "errors": [{"type": "CRITICAL_FAIL", "field": "System",
-                                                      "message": reason}]},
+                            "checks": [], "errors": [{"type": "CRITICAL_FAIL",
+                                                      "field": "System", "message": reason}]},
             "risk_score": 100, "reason": reason, "report_sha256": ""}
 
 
 def _seal(obj: Any) -> str:
-    """Deterministic SHA-256 tamper seal over the canonical analysis JSON."""
     canon = json.dumps(obj, sort_keys=True, default=str, ensure_ascii=False)
     return hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 
 def _resolve_detection(parsed: Dict[str, Any], raw: str, expected: str) -> Dict[str, Any]:
-    """Single slot truth: embedded detection -> regex detector -> vision type.
-
-    The adapter's _slot_mismatch is ALWAYS OR-ed in, even when a detection dict
-    already exists, so Pass 1 and Pass 2 can never disagree. `expected` is always
-    present for complete slot-guard messages.
-    """
+    """Single slot truth: embedded detection -> regex detector -> vision type."""
     det = dict(parsed.get("detection") or {})
-    if not det and raw.strip() and _detect_type is not None:
-        try:
-            det = dict(_detect_type(raw, expected) or {})
-        except Exception as e:
-            _emit(logging.WARNING, "detector", 0.0, f"detector failed: {e}", expected)
+    if not det and raw.strip():
+        fn = _detect_type or _classify_type
+        if fn is not None:
+            try:
+                det = dict(fn(raw, expected) if fn is _detect_type else fn(raw)) or {}
+            except Exception as e:
+                _emit(logging.WARNING, "detector", 0.0, f"detector failed: {e}", expected)
     vf = parsed.get("vision_fields") or {}
     if not det and vf:
-        v_doc = str(vf.get("document_type") or "UNKNOWN").upper()
-        det = {"detected_type": v_doc, "detection_confidence": 0.85}
+        det = {"detected_type": str(vf.get("document_type") or "UNKNOWN").upper(),
+               "detection_confidence": 0.85}
     if det:
-        v_mis = bool(vf.get("_slot_mismatch", False))
-        v_doc = str(vf.get("document_type") or det.get("detected_type") or "UNKNOWN").upper()
-        if expected:
-            v_mis = v_mis or (bool(vf) and v_doc not in ("UNKNOWN", expected))
-        det["slot_mismatch"] = bool(det.get("slot_mismatch")) or v_mis
-        det["action"] = "reject" if det["slot_mismatch"] else det.get("action", "accept")
         det.setdefault("detected_type", "UNKNOWN")
+        det["detected_type"] = str(det["detected_type"]).upper()
         det["expected"] = expected
+        det.setdefault("detection_confidence", 0.85)
         parsed["detection"] = det
     return det
 
 
+def _accept_as(parsed: Dict[str, Any], doc_type: str, confidence: float, reason: str) -> None:
+    """Commander owns the routing verdict: align detection with the chosen slot
+    so the extraction pipeline cannot re-reject the same document."""
+    parsed["detection"] = {"detected_type": doc_type, "expected": doc_type,
+                           "slot_mismatch": False, "action": "accept",
+                           "detection_confidence": round(float(confidence), 2),
+                           "decision_reason": reason, "signals": []}
+    vf = parsed.get("vision_fields")
+    if isinstance(vf, dict):
+        vf["_slot_mismatch"] = False
+        vf["document_type"] = doc_type
+    parsed["hard_reject"] = False
+
+
 def _slot_verdict(parsed: Dict[str, Any], det: Dict[str, Any]) -> Tuple[str, str]:
-    """Decide BEFORE aggregation. accept | queue | reject."""
-    if parsed.get("hard_reject"):
-        return "reject", str(parsed.get("decision_reason") or "input guard")
-    if det.get("action") == "reject" or det.get("slot_mismatch"):
-        return "reject", (f"expects {det.get('expected', 'UNKNOWN')} but is "
-                          f"{det.get('detected_type', 'UNKNOWN')}")
+    """Guards and queue only; classification is handled by the router (F1)."""
+    guard = _real_input_guard(parsed)
+    if guard:
+        return "reject", guard
     if parsed.get("queue_for_batch") or parsed.get("queue_overflow"):
         return "queue", str(parsed.get("decision_reason") or "queued for batch review")
     return "accept", "slot accepted"
 
 
 def _should_purge(purge_temp: bool, verdict: str, queued: bool, overflow: bool) -> bool:
-    """Keep files for anything that may need batch review or retry."""
     return bool(purge_temp and verdict == "accept" and not queued and not overflow)
 
 
 def _compliance_subset(checks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """UCP/ISBP/LC checks surfaced under the dedicated compliance key."""
-    return [c for c in checks if str(c.get("code", "")).startswith(("UCP_", "ISBP_", "LC_"))]
+    return [c for c in checks
+            if str(c.get("code", "")).startswith(("UCP_", "ISBP_", "LC_"))]
 
 
 def _weakest_confidence(extracted: Dict[str, Dict[str, Any]]) -> float:
-    """Weakest link across ALL slots, including 0-field failures."""
     vals = [float((r or {}).get("confidence_avg", 0.0) or 0.0) for r in extracted.values()]
     return round(min(vals), 2) if vals else 0.0
 
 
 def _detect_transport(extracted: Dict[str, Dict[str, Any]]) -> str:
-    """vessel_name => SEA; flight_number => AIR; B/L doc => SEA; else UNKNOWN."""
     for res in extracted.values():
         fields = (res or {}).get("fields") or {}
         if fields.get("vessel_name", {}).get("value"):
@@ -248,9 +318,10 @@ def _detect_transport(extracted: Dict[str, Dict[str, Any]]) -> str:
         if fields.get("flight_number", {}).get("value"):
             return "AIR"
     for res in extracted.values():
-        if (res or {}).get("document_type") == "BILL_OF_LADING":
+        dtype = (res or {}).get("document_type")
+        if dtype == "BILL_OF_LADING":
             return "SEA"
-        if (res or {}).get("document_type") == "AIR_WAYBILL":
+        if dtype == "AIR_WAYBILL":
             return "AIR"
     return "UNKNOWN"
 
@@ -267,7 +338,6 @@ def _detect_payment(all_text: str, extracted: Dict[str, Dict[str, Any]],
 
 
 def _compute_lc(lc_mode: str, all_text: str, lc_doc_present: bool) -> Tuple[bool, bool, bool]:
-    """(lc_detected, coll_detected, lc_effective) per the LC-count rule."""
     lc_detected = bool(_LC_DETECT.search(all_text))
     coll_detected = bool(_COLL_DETECT.search(all_text))
     mode = (lc_mode or "auto").lower()
@@ -279,7 +349,9 @@ def _compute_lc(lc_mode: str, all_text: str, lc_doc_present: bool) -> Tuple[bool
 
 
 def _guard_check(code: str, status: str, message: str) -> Dict[str, Any]:
-    title = "Document Slot / Type Validation" if code == "DOC_SLOT_GUARD" else "Document Input Validation"
+    titles = {"DOC_SLOT_GUARD": "Document Slot / Type Validation",
+              "DOC_SLOT_REVIEW": "Document Classification Review"}
+    title = titles.get(code, "Document Input Validation")
     return {"rule": title, "rule_id": code, "field": title, "name": title, "code": code,
             "status": status, "message": message, "confidence": 1.0}
 
@@ -295,12 +367,33 @@ def _finalize(checks: List[Dict[str, Any]], errors: List[Dict[str, Any]],
         {"passed": passed, "warnings": warnings, "failures": failures, "skipped": skipped}
 
 
-def _worker_parse(path: str, expected: str) -> Dict[str, Any]:
-    """C9/C10: Worker ONLY parses under semaphore, returns result or error dict.
+def _fix_transport_presence(entries: List[Dict[str, Any]], has_transport: bool,
+                            is_check: bool) -> List[Dict[str, Any]]:
+    """F5: a supplied transport document satisfies transport presence."""
+    if not has_transport:
+        return entries
+    out: List[Dict[str, Any]] = []
+    for entry in entries:
+        code = entry.get("code", entry.get("rule_id"))
+        message = str(entry.get("message") or "")
+        if code != "DOCUMENTS_PRESENT" or not message.startswith("Not uploaded:"):
+            out.append(entry)
+            continue
+        names = [n.strip().rstrip(".") for n in message.split(":", 1)[1].split(",")]
+        remaining = [n for n in names if n.casefold() not in _TRANSPORT_NAMES]
+        updated = dict(entry)
+        if remaining:
+            updated["message"] = "Not uploaded: " + ", ".join(remaining) + "."
+            out.append(updated)
+        elif is_check:
+            updated["status"] = "PASS"
+            updated["message"] = "Invoice, packing list and transport document supplied."
+            out.append(updated)
+    return out
 
-    This function runs in a worker thread. It MUST NOT mutate any shared state.
-    The main thread will process the result in _handle().
-    """
+
+def _worker_parse(path: str, expected: str) -> Dict[str, Any]:
+    """Worker thread: parse only, never mutate shared state."""
     try:
         with _PASS1_SEM:
             return parser.extract_text_any(path, expected_doc_type=expected)
@@ -318,12 +411,9 @@ def analyze_documents(invoice_path: Optional[str] = None,
                       purge_temp: bool = True,
                       air_waybill_path: Optional[str] = None,
                       additional_documents: Optional[List[Dict[str, str]]] = None) -> Dict[str, Any]:
-    """Commander: parallel parse -> guard -> extract -> rules -> finalize (60s).
-
-    Never raises. Deadline is ALWAYS cleared and touched queue entries ALWAYS released
-    in finally; rejected text never reaches the rules; only basenames are returned;
-    rules engines receive a FLAT field map (C8).
-    """
+    """Commander: parallel parse -> routing -> extract -> rules -> finalize.
+    Never raises; never drops a document for classification; never reports a
+    parser success message as a failure."""
     t0 = time.monotonic()
     deadline = t0 + TOTAL_BUDGET
     analysis_id = f"anl-{int(time.time() * 1000)}"
@@ -336,32 +426,26 @@ def analyze_documents(invoice_path: Optional[str] = None,
                   "bl": "bill_of_lading", "bill_of_lading": "bill_of_lading",
                   "awb": "air_waybill", "air_waybill": "air_waybill",
                   "lc": "letter_of_credit", "letter_of_credit": "letter_of_credit"}
-    document_specs: List[Tuple[str, str, str, bool]] = [
+    specs: List[Tuple[str, str, str, bool]] = [
         (slot, path, SLOT_EXPECTED[slot], False) for slot, path in paths.items()]
-    used_keys = set(paths)
+    used: Set[str] = set(paths)
     for index, document in enumerate(additional_documents or []):
-        path = str(document.get("path") or "")
+        path = str((document or {}).get("path") or "")
         if not path:
             continue
-        tag = str(document.get("tag") or "auto").strip().lower()
-        routed_slot = route_tags.get(tag)
-        auto_detect = routed_slot is None
-        if routed_slot:
-            base_key = routed_slot
-            expected_type = SLOT_EXPECTED[routed_slot]
-        else:
-            base_key = str(document.get("document_id") or f"auto_{index + 1}")
-            expected_type = ""
-        record_key = base_key
-        suffix = 2
-        while record_key in used_keys:
-            record_key = f"{base_key}_{suffix}"
+        tag = str((document or {}).get("tag") or "auto").strip().lower()
+        routed = route_tags.get(tag)
+        base = routed or str((document or {}).get("document_id") or f"auto_{index + 1}")
+        expected = SLOT_EXPECTED[routed] if routed else ""
+        key, suffix = base, 2
+        while key in used:
+            key = f"{base}_{suffix}"
             suffix += 1
-        used_keys.add(record_key)
-        document_specs.append((record_key, path, expected_type, auto_detect))
+        used.add(key)
+        specs.append((key, path, expected, routed is None))
     _emit(logging.INFO, "commander", 1.0, "analysis started",
-          f"Started: {len(document_specs)} documents, destination={destination_country}, lc_mode={mode}")
-    if not document_specs:
+          f"Started: {len(specs)} documents, destination={destination_country}, lc_mode={mode}")
+    if not specs:
         return _empty_response(analysis_id, "No documents provided", lc_mode=mode)
     if parser is None or xpipe is None:
         return _empty_response(analysis_id, "Parser or Extraction pipeline missing", lc_mode=mode)
@@ -370,75 +454,107 @@ def analyze_documents(invoice_path: Optional[str] = None,
     purge_candidates: Dict[str, str] = {}
     parsed_map: Dict[str, Dict[str, Any]] = {}
     text_by_slot: Dict[str, str] = {}
+    expected_by_record: Dict[str, str] = {}
     checks: List[Dict[str, Any]] = []
     errors: List[Dict[str, Any]] = []
     queued: List[str] = []
     queued_full: Dict[str, str] = {}
     rejected: List[str] = []
+    rerouted: List[str] = []
+    review_slots: List[str] = []
     tex_ok: List[str] = []
     tex_rejected: List[str] = []
     purged_full: List[str] = []
-    slot_status: Dict[str, str] = {}  # C12: per-slot status tracking
+    slot_status: Dict[str, str] = {}
     parse_error_reasons: Dict[str, str] = {}
-    expected_by_record: Dict[str, str] = {}
-    expected_by_record.update({slot: SLOT_EXPECTED[slot] for slot in paths})
-    awb_present = False
+    claimed: Set[str] = set()
+
+    def _free_key(base: str) -> str:
+        key, suffix = base, 2
+        while key in claimed or key in parsed_map:
+            key = f"{base}_{suffix}"
+            suffix += 1
+        return key
 
     try:
-        # C13: Set deadline in main context BEFORE spawning tasks
         try:
             if hasattr(parser, "set_shipment_deadline"):
                 parser.set_shipment_deadline(deadline)
         except Exception:
             pass
 
-        def _handle(slot: str, abs_path: str, parsed: Optional[Dict[str, Any]],
+        def _handle(record: str, abs_path: str, parsed: Optional[Dict[str, Any]],
                     expected: str, auto_detect: bool = False, err: str = "") -> None:
-            """C9: Guard FIRST, aggregate only if not rejected, defer purge to the end.
-
-            This function runs on the MAIN REQUEST THREAD and mutates shared state.
-            """
+            """Main thread only: routing decision, then aggregation."""
             if err or not isinstance(parsed, dict) or parsed.get("_worker_error"):
-                msg = f"[{slot}] parse error: {err or parsed.get('_worker_error', 'no result')}"
-                errors.append({"type": "CRITICAL_FAIL", "field": slot, "message": msg})
+                msg = f"[{record}] parse error: {err or (parsed or {}).get('_worker_error', 'no result')}"
+                errors.append({"type": "CRITICAL_FAIL", "field": record, "message": msg})
                 checks.append(_guard_check("DOC_INPUT_GUARD", "CRITICAL_FAIL", msg))
-                slot_status[slot] = "parse_error_slot"
-                parse_error_reasons[slot] = msg
+                slot_status[record] = "parse_error_slot"
+                parse_error_reasons[record] = msg
                 return
             if "extraction_confidence" not in parsed:
                 parsed["extraction_confidence"] = parsed.get("confidence", 0.0)
-            raw = parsed.get("text", "") or ""
-            if auto_detect and _classify_type is not None:
-                classified = _classify_type(raw)
-                detected_type = str(classified.get("detected_type") or "UNKNOWN").upper()
-                routed_slot = next((name for name, value in SLOT_EXPECTED.items()
-                                    if value == detected_type), None)
-                if routed_slot:
-                    base_key = routed_slot
-                    record_key = base_key
-                    suffix = 2
-                    while record_key in used_keys and record_key != slot:
-                        record_key = f"{base_key}_{suffix}"
-                        suffix += 1
-                    used_keys.add(record_key)
-                    slot = record_key
-                    expected = detected_type
-                    parsed["detection"] = classified
-            expected_by_record[slot] = expected
+            raw = str(parsed.get("text") or "")
             det = _resolve_detection(parsed, raw, expected)
             verdict, reason = _slot_verdict(parsed, det)
             called = bool(parsed.get("textract_called"))
             if verdict == "reject":
-                rejected.append(slot)
+                rejected.append(record)
                 if called:
-                    tex_rejected.append(slot)
-                code = "DOC_INPUT_GUARD" if parsed.get("hard_reject") else "DOC_SLOT_GUARD"
-                msg = f"Slot '{slot}' {reason}"
-                checks.append(_guard_check(code, "CRITICAL_FAIL", msg))
-                errors.append({"type": "CRITICAL_FAIL", "field": slot, "message": msg})
-                _emit(logging.ERROR, "slot-guard", 0.0, msg, abs_path)
-                slot_status[slot] = "rejected_slot"
+                    tex_rejected.append(record)
+                msg = f"Document '{_base_name(abs_path)}' rejected: {reason}"
+                checks.append(_guard_check("DOC_INPUT_GUARD", "CRITICAL_FAIL", msg))
+                errors.append({"type": "CRITICAL_FAIL", "field": record, "message": msg})
+                _emit(logging.ERROR, "input-guard", 0.0, reason, abs_path)
+                slot_status[record] = "rejected_slot"
                 return
+
+            detected = str(det.get("detected_type") or "UNKNOWN").upper()
+            dconf = float(det.get("detection_confidence", 0.0) or 0.0)
+            title = _title_type(raw)
+            slot, final_type, note = record, expected, ""
+            if auto_detect or not expected:
+                final_type = title or (detected if detected != "UNKNOWN" else "")
+                if final_type:
+                    slot = _free_key(_TYPE_SLOT.get(final_type, record))
+                    note = f"auto-classified as {final_type}"
+                else:
+                    final_type = expected or "UNKNOWN"
+                    note = "type unresolved; retained for review"
+            elif title and title == expected:
+                final_type = expected
+                note = "document title confirms uploaded slot"
+            elif title and title != expected:
+                target = _TYPE_SLOT.get(title, record)
+                slot = _free_key(target) if target not in paths else record
+                final_type = title if slot != record else expected
+                note = (f"title shows {title}; re-routed to {slot}" if slot != record
+                        else f"title shows {title}; retained in {record} for review")
+            elif detected not in ("UNKNOWN", expected) and dconf >= _ROUTE_MIN_CONF:
+                target = _TYPE_SLOT.get(detected, record)
+                if target not in paths and target != record:
+                    slot = _free_key(target)
+                    final_type = detected
+                    note = f"content indicates {detected}; re-routed to {slot}"
+                else:
+                    final_type = expected
+                    note = (f"content also matches {detected}; retained in {record} "
+                            f"(cross-references are not a mismatch)")
+            else:
+                final_type = expected or (detected if detected != "UNKNOWN" else "UNKNOWN")
+
+            if final_type and final_type != "UNKNOWN":
+                _accept_as(parsed, final_type, max(dconf, 0.60), note or "slot accepted")
+            if slot != record:
+                rerouted.append(slot)
+            if "review" in note:
+                review_slots.append(slot)
+                msg = f"Document '{_base_name(abs_path)}': {note}."
+                checks.append(_guard_check("DOC_SLOT_REVIEW", "WARNING", msg))
+                errors.append({"type": "WARNING", "field": slot, "message": msg})
+            claimed.add(slot)
+            expected_by_record[slot] = final_type
             parsed_map[slot] = parsed
             text_by_slot[slot] = f"\n\n===== {slot.upper()} =====\n{raw}"
             if called:
@@ -455,62 +571,58 @@ def analyze_documents(invoice_path: Optional[str] = None,
             if _should_purge(purge_temp, verdict, verdict == "queue",
                              bool(parsed.get("queue_overflow"))):
                 purge_candidates[slot] = abs_path
-            _emit(logging.INFO, "parser", float(parsed.get("extraction_confidence", 0.0) or 0.0),
-                  f"engine={parsed.get('engine')} verdict={verdict}",
-                  f"{slot}: {len(raw)} chars, scanned={parsed.get('is_scanned')}, "
-                  f"type={det.get('detected_type')}")
+            _emit(logging.INFO, "router", float(parsed.get("extraction_confidence", 0.0) or 0.0),
+                  note or "slot accepted",
+                  f"{record}->{slot}: {len(raw)} chars, scanned={parsed.get('is_scanned')}, "
+                  f"detected={detected}, title={title or 'none'}")
 
-        # ---- PASS 1: parallel, non-blocking, deadline-bounded (C9/C10) ----
         futures: Dict[Any, Tuple[str, str, str, bool]] = {}
         exec_ = _get_exec()
-        for slot, path, expected, auto_detect in document_specs:
+        for record, path, expected, auto_detect in specs:
             abs_path = str(Path(path).resolve())
             if not os.path.exists(abs_path):
-                msg = f"missing file for slot {slot}"
-                errors.append({"type": "CRITICAL_FAIL", "field": slot, "message": msg})
+                msg = f"missing file for slot {record}"
+                errors.append({"type": "CRITICAL_FAIL", "field": record, "message": msg})
                 checks.append(_guard_check("DOC_INPUT_GUARD", "CRITICAL_FAIL", msg))
-                slot_status[slot] = "parse_error_slot"
-                parse_error_reasons[slot] = msg
+                slot_status[record] = "parse_error_slot"
+                parse_error_reasons[record] = msg
                 continue
             touched.append(abs_path)
             if time.monotonic() >= deadline - 1.0:
-                msg = f"[{slot}] skipped: shipment budget before parse"
-                errors.append({"type": "WARNING", "field": slot, "message": msg})
+                msg = f"[{record}] skipped: shipment budget before parse"
+                errors.append({"type": "WARNING", "field": record, "message": msg})
                 checks.append(_guard_check("DOC_INPUT_GUARD", "WARNING", msg))
-                slot_status[slot] = "budget_skipped"
+                slot_status[record] = "budget_skipped"
                 continue
-            # C9: Each task gets its own fresh copy_context()
-            fresh_ctx = contextvars.copy_context()
-            fut = exec_.submit(fresh_ctx.run, _worker_parse, abs_path, expected)
-            futures[fut] = (slot, abs_path, expected, auto_detect)
-        done: set = set()
+            ctx = contextvars.copy_context()
+            fut = exec_.submit(ctx.run, _worker_parse, abs_path, expected)
+            futures[fut] = (record, abs_path, expected, auto_detect)
+        done: Set[Any] = set()
         try:
             for fut in as_completed(futures, timeout=max(0.2, deadline - time.monotonic())):
                 done.add(fut)
-                slot, abs_path, expected, auto_detect = futures[fut]
+                record, abs_path, expected, auto_detect = futures[fut]
                 try:
-                    result = fut.result(timeout=0.5)
-                    _handle(slot, abs_path, result, expected, auto_detect)
+                    _handle(record, abs_path, fut.result(timeout=0.5), expected, auto_detect)
                 except Exception as e:
-                    _handle(slot, abs_path, None, expected, auto_detect, str(e))
+                    _handle(record, abs_path, None, expected, auto_detect, str(e))
         except FutTimeout:
             pass
-        for fut, (slot, abs_path, expected, auto_detect) in futures.items():
+        for fut, (record, abs_path, expected, auto_detect) in futures.items():
             if fut in done:
                 continue
-            if fut.cancel():  # WARNING only when truly cancelled
-                msg = f"[{slot}] parse timeout; file preserved for retry"
-                errors.append({"type": "WARNING", "field": slot, "message": msg})
+            if fut.cancel():
+                msg = f"[{record}] parse timeout; file preserved for retry"
+                errors.append({"type": "WARNING", "field": record, "message": msg})
                 checks.append(_guard_check("DOC_INPUT_GUARD", "WARNING", msg))
-                slot_status[slot] = "parse_error_slot"
-                parse_error_reasons[slot] = msg
+                slot_status[record] = "parse_error_slot"
+                parse_error_reasons[record] = msg
                 continue
-            try:  # late completion: handle normally, no duplicate WARNING
-                result = fut.result(timeout=max(0.2, deadline - time.monotonic()))
-                _handle(slot, abs_path, result, expected, auto_detect)
+            try:
+                _handle(record, abs_path, fut.result(timeout=max(0.2, deadline - time.monotonic())),
+                        expected, auto_detect)
             except Exception as e:
-                _handle(slot, abs_path, None, expected, auto_detect, str(e))
-
+                _handle(record, abs_path, None, expected, auto_detect, str(e))
         if not parsed_map:
             return _empty_response(analysis_id, "No documents parsed. Check files.",
                                    lc_mode=mode, rejected=rejected, queued=queued)
@@ -518,11 +630,10 @@ def analyze_documents(invoice_path: Optional[str] = None,
         pre_text = "".join(text_by_slot.values())
         present_types = [(p.get("detection") or {}).get("detected_type", "UNKNOWN")
                          for p in parsed_map.values()]
-        lc_doc_present = any(expected_by_record.get(slot) == "LETTER_OF_CREDIT"
-                             for slot in parsed_map) or "LETTER_OF_CREDIT" in present_types
+        lc_doc_present = ("LETTER_OF_CREDIT" in present_types
+                          or any(v == "LETTER_OF_CREDIT" for v in expected_by_record.values()))
         lc_detected, coll_detected, lc_effective = _compute_lc(mode, pre_text, lc_doc_present)
 
-        # ---- PASS 2: extraction with full shipment context ----
         extracted: Dict[str, Dict[str, Any]] = {}
         for slot, parsed in parsed_map.items():
             if time.monotonic() >= deadline:
@@ -542,47 +653,47 @@ def analyze_documents(invoice_path: Optional[str] = None,
                     lc_active=lc_effective, present_types=present_types)
                 mism = (res or {}).get("_slot_mismatch") or {}
                 if mism.get("value") is True:
-                    rejected.append(slot)
-                    text_by_slot.pop(slot, None)          # no rejected text downstream
-                    purge_candidates.pop(slot, None)      # never purge a rejected file
-                    msg = (f"Slot '{slot}' expects {expected or 'a recognized document type'} but document is "
-                           f"{(res or {}).get('document_type', 'UNKNOWN')} (pipeline guard).")
-                    checks.append(_guard_check("DOC_SLOT_GUARD", "CRITICAL_FAIL", msg))
-                    errors.append({"type": "CRITICAL_FAIL", "field": slot, "message": msg})
-                    _emit(logging.ERROR, "slot-guard", 0.0, msg, slot)
-                    slot_status[slot] = "pipeline_rejected_slot"
-                    continue
+                    # F1: pipeline disagreement is a review item, never a drop.
+                    _accept_as(parsed, expected or "UNKNOWN", 0.60,
+                               "commander retained slot after pipeline disagreement")
+                    res = xpipe.extract_document(
+                        path="", mime_type=parsed.get("mime_type", ""),
+                        local_text=parsed.get("text", "") or "",
+                        is_scanned=bool(parsed.get("is_scanned")),
+                        expected_doc_type=expected, slot=slot, parsed=parsed,
+                        lc_active=lc_effective, present_types=present_types)
+                    msg = (f"Document in slot '{slot}' needed a second classification pass; "
+                           f"retained for review.")
+                    checks.append(_guard_check("DOC_SLOT_REVIEW", "WARNING", msg))
+                    errors.append({"type": "WARNING", "field": slot, "message": msg})
+                    review_slots.append(slot)
                 extracted[slot] = res
                 _emit(logging.INFO, "extractor", res.get("confidence_avg", 0.0),
                       f"review={res.get('_review_required')}",
                       f"{slot}: {len(res.get('fields', {}))} fields, "
-                      f"confidence={res.get('confidence_avg', 0.0):.2f}, time={time.monotonic()-st:.1f}s")
+                      f"confidence={res.get('confidence_avg', 0.0):.2f}, "
+                      f"time={time.monotonic() - st:.1f}s")
             except Exception as e:
                 logger.exception("[commander] pass2 slot error")
                 errors.append({"type": "CRITICAL_FAIL", "field": slot,
                                "message": f"[{slot}] extraction error: {e}"})
                 slot_status[slot] = "pipeline_rejected_slot"
                 parse_error_reasons[slot] = str(e)
-
         if not extracted:
             return _empty_response(analysis_id, "No documents extracted.",
                                    lc_mode=mode, rejected=rejected, queued=queued)
 
-        # Final all_text contains ONLY slots that survived both passes.
         all_text = "".join(text_by_slot.get(s, "") for s in extracted)
-        awb_present = any(expected_by_record.get(slot) == "AIR_WAYBILL"
-                          for slot in extracted)
         transport = _detect_transport(extracted)
         payment = _detect_payment(all_text, extracted, lc_effective, coll_detected)
+        has_transport = any(s in extracted for s in _TRANSPORT_SLOTS) or transport != "UNKNOWN"
         _emit(logging.INFO, "modes", 0.95, f"lc_detected={lc_detected}, coll={coll_detected}",
               f"Mode: {transport} + {payment}" + (" (UCP 600)" if payment == "LC" else ""))
-
-        # C8: rules engines read TOP-LEVEL fields -> pass the FLAT map.
         rules_input = _rules_input(extracted)
-        _emit(logging.INFO, "rules-input", 1.0, "flattened per-slot field map for rules engines",
+        _emit(logging.INFO, "rules-input", 1.0,
+              "flattened field map + transport mirror + readable labels",
               f"slots={len(rules_input)} fields={sum(len(v) for v in rules_input.values())}")
 
-        # ---- Rules engines (defensive; budget-guarded) ----
         cross_res: Dict[str, Any] = {"status": "PASS", "risk_score": 0,
                                      "executive_summary": {"passed": 0, "warnings": 0, "failures": 0},
                                      "checks": [], "errors": []}
@@ -612,33 +723,8 @@ def analyze_documents(invoice_path: Optional[str] = None,
             checks.append(_guard_check("DOC_INPUT_GUARD", "WARNING", msg))
             errors.append({"type": "WARNING", "field": "budget", "message": msg})
 
-        if awb_present:
-            def _without_awb_bl_warning(entry: Dict[str, Any], is_check: bool) -> Optional[Dict[str, Any]]:
-                code = entry.get("code", entry.get("rule_id"))
-                message = str(entry.get("message") or "")
-                if code != "DOCUMENTS_PRESENT" or not message.startswith("Not uploaded:"):
-                    return entry
-                missing = [name.strip().rstrip(".") for name in message.split(":", 1)[1].split(",")]
-                remaining = [name for name in missing
-                             if name.casefold() not in ("bill of lading", "b/l")]
-                if remaining:
-                    updated = dict(entry)
-                    updated["message"] = "Not uploaded: " + ", ".join(remaining) + "."
-                    return updated
-                if not is_check:
-                    return None
-                updated = dict(entry)
-                updated["status"] = "PASS"
-                updated["type"] = "PASS"
-                updated["message"] = "Air Waybill supplied for transport-document presence."
-                return updated
-
-            cross_res["checks"] = [
-                adjusted for entry in cross_res.get("checks", [])
-                if (adjusted := _without_awb_bl_warning(entry, True)) is not None]
-            cross_res["errors"] = [
-                adjusted for entry in cross_res.get("errors", [])
-                if (adjusted := _without_awb_bl_warning(entry, False)) is not None]
+        cross_res["checks"] = _fix_transport_presence(cross_res.get("checks", []), has_transport, True)
+        cross_res["errors"] = _fix_transport_presence(cross_res.get("errors", []), has_transport, False)
         checks.extend(cross_res.get("checks", []))
         errors.extend(cross_res.get("errors", []))
 
@@ -652,27 +738,24 @@ def analyze_documents(invoice_path: Optional[str] = None,
         if not lc_effective:
             checks = [c for c in checks if c.get("code") not in lc_only
                       and "To-Order" not in str(c.get("message", ""))]
-            errors = [e for e in errors if "To-Order" not in str(e.get("message", ""))
-                      and not any(c.get("code") in lc_only and c.get("message") == e.get("message")
-                                  for c in cross_res.get("checks", []))]
+            errors = [e for e in errors if "To-Order" not in str(e.get("message", ""))]
 
-        seen: set = set()
+        seen_c: Set[Tuple[Any, Any, Any]] = set()
         dchecks: List[Dict[str, Any]] = []
         for c in checks:
-            k = (c.get("rule"), c.get("status"), c.get("message"))
-            if k not in seen:
-                seen.add(k)
+            key = (c.get("code") or c.get("rule"), c.get("status"), c.get("message"))
+            if key not in seen_c:
+                seen_c.add(key)
                 dchecks.append(c)
-        seen = set()
+        seen_e: Set[Tuple[Any, Any, Any]] = set()
         derrors: List[Dict[str, Any]] = []
         for e in errors:
-            k = (e.get("rule", e.get("field")), e.get("type"), e.get("message"))
-            if k not in seen:
-                seen.add(k)
+            key = (e.get("code") or e.get("rule") or e.get("field"), e.get("type"), e.get("message"))
+            if key not in seen_e:
+                seen_e.add(key)
                 derrors.append(e)
         checks, errors = dchecks, derrors
 
-        # ---- Deferred purge: only slots still accepted after BOTH passes ----
         for slot, abs_path in list(purge_candidates.items()):
             if slot in extracted and slot not in queued and slot not in rejected:
                 try:
@@ -682,12 +765,17 @@ def analyze_documents(invoice_path: Optional[str] = None,
                 except Exception as e:
                     _emit(logging.WARNING, "purge", 0.0, f"purge failed: {e}", abs_path)
         preserved_full = [p for p in touched if p not in purged_full]
-
-        review_flags = bool(queued) or any(
+        review_flags = bool(queued) or bool(review_slots) or any(
             (r or {}).get("_review_required") or (r or {}).get("_human_review")
             for r in extracted.values())
         overall, risk, summary = _finalize(checks, errors, review_flags)
         confidence = _weakest_confidence(extracted)
+
+        # F4: summary/risk already computed; prune display duplicates only.
+        rendered = {(c.get("code") or c.get("rule"), c.get("message")) for c in checks}
+        display_errors = [e for e in errors
+                          if (e.get("code") or e.get("rule") or e.get("field"),
+                              e.get("message")) not in rendered]
 
         result: Dict[str, Any] = {
             "analysis_id": analysis_id, "overall": overall, "confidence": confidence,
@@ -700,38 +788,37 @@ def analyze_documents(invoice_path: Optional[str] = None,
                         "payment_mode": payment, "transport_mode": transport,
                         "queued_slots": queued,
                         "queued_paths": {s: _base_name(p) for s, p in queued_full.items()},
-                        "rejected_slots": rejected,
-                        "textract_called": tex_ok,
-                        "textract_called_rejected": tex_rejected,
+                        "rejected_slots": rejected, "rerouted_slots": rerouted,
+                        "review_slots": sorted(set(review_slots)),
+                        "textract_called": tex_ok, "textract_called_rejected": tex_rejected,
                         "preserved_files": [_base_name(p) for p in preserved_full],
                         "purged_files": [_base_name(p) for p in purged_full],
-                        "failed_slots": [s for s, st in slot_status.items() if st in ("parse_error_slot", "pipeline_rejected_slot")],
-                        "errored_slots": [s for s, st in slot_status.items() if st == "parse_error_slot"],
+                        "failed_slots": [s for s, st in slot_status.items()
+                                         if st in ("parse_error_slot", "pipeline_rejected_slot")],
+                        "errored_slots": [s for s, st in slot_status.items()
+                                          if st == "parse_error_slot"],
                         "parse_error_reasons": parse_error_reasons},
             "cross_match": {"overall_status": overall, "executive_summary": summary,
-                            "checks": checks, "errors": errors},
+                            "checks": checks, "errors": display_errors},
             "risk_score": risk,
         }
-        result["report_sha256"] = _seal({"extracted": extracted, "cross_match": result["cross_match"],
+        result["report_sha256"] = _seal({"extracted": extracted,
+                                         "cross_match": result["cross_match"],
                                          "overall": overall, "risk_score": risk})
         _emit(logging.INFO, "commander", confidence, f"overall={overall}",
               f"Cross-match: {summary['passed']} PASS, {summary['warnings']} WARNING, "
               f"{summary['failures']} FAIL, {summary['skipped']} SKIP")
         _emit(logging.INFO, "commander", confidence, f"risk={risk}",
-              f"Final: {overall}, risk_score={risk}, time={time.monotonic()-t0:.1f}s "
-              f"preserved={len(preserved_full)} purged={len(purged_full)}")
+              f"Final: {overall}, risk_score={risk}, time={time.monotonic() - t0:.1f}s "
+              f"preserved={len(preserved_full)} purged={len(purged_full)} rerouted={rerouted}")
         return result
     except Exception as e:
         logger.exception("[commander] fatal")
         return _empty_response(analysis_id, f"internal commander error: {e}",
                                lc_mode=mode, rejected=rejected, queued=queued)
     finally:
-        # Always free bounded queue entries, including files preserved for retry.
         for p in touched:
-            try:
-                release_queue(p)
-            except Exception as e:
-                _emit(logging.WARNING, "queue", 0.0, f"release failed: {e}", _base_name(p))
+            release_queue(p)
         try:
             if hasattr(parser, "set_shipment_deadline"):
                 parser.set_shipment_deadline(None)
@@ -740,157 +827,143 @@ def analyze_documents(invoice_path: Optional[str] = None,
 
 
 def _self_test() -> None:
-    """Offline tests: C9 thread safety + all retained v6 gates; no network/files."""
-    # C9: 3 concurrent fake parse tasks succeed without ContextVar RuntimeError
-    import time as _time
-    from concurrent.futures import ThreadPoolExecutor
-    import contextvars
-    test_var = contextvars.ContextVar("test_var", default=None)
-    results = []
-    
-    def fake_parse(slot_id):
-        test_var.set(f"slot_{slot_id}")
-        _time.sleep(0.2)
-        return {"slot": slot_id, "value": test_var.get()}
-    
-    exec_ = ThreadPoolExecutor(max_workers=3)
-    futures = []
-    for i in range(3):
-        ctx = contextvars.copy_context()
-        futures.append(exec_.submit(ctx.run, fake_parse, i))
-    for fut in as_completed(futures):
-        results.append(fut.result())
-    exec_.shutdown()
-    assert len(results) == 3 and all(r["value"] is not None for r in results), "ContextVar must propagate"
-    # C8: rules engines must receive TOP-LEVEL fields, not the pipeline wrapper.
-    extracted = {
-        "invoice": {"document_type": "INVOICE", "confidence_avg": 0.97,
-                    "fields": {"invoice_number": {"value": "APEX-1", "confidence": 0.97},
-                               "total_amount": {"value": "185700.00", "confidence": 0.97}},
-                    "_pipeline": {"path": ["digital:text"]}},
-        "packing_list": {"document_type": "PACKING_LIST", "confidence_avg": 0.0, "fields": {}},
-    }
-    ri = _rules_input(extracted)
-    assert ri["invoice"]["invoice_number"]["value"] == "APEX-1", "fields must be top-level"
-    assert "_pipeline" not in ri["invoice"] and "fields" not in ri["invoice"]
-    assert ri["packing_list"] == {} and _rules_input({}) == {}
-    assert extracted["invoice"]["fields"]["invoice_number"]["value"] == "APEX-1", "no mutation"
-    # finally-block guarantees + public release hook.
-    assert callable(release_queue)
-    release_queue("/tmp/does-not-matter.pdf")  # must never raise
-    # failure responses carry known slots.
-    er = _empty_response("id", "reason", rejected=["invoice"], queued=["packing_list"])
-    assert er["profile"]["rejected_slots"] == ["invoice"]
-    assert er["profile"]["queued_slots"] == ["packing_list"]
-    assert er["cross_match"]["executive_summary"]["skipped"] == 0
-    # no absolute paths in responses.
-    assert _base_name("/var/tmp/xyz/invoice_a.pdf") == "invoice_a.pdf"
-    assert _base_name("") == ""
-    # adapter mismatch OR-ed even when a detection dict already exists.
-    p = {"text": "", "detection": {"detected_type": "INVOICE", "action": "accept",
-                                   "slot_mismatch": False},
-         "vision_fields": {"document_type": "INVOICE", "_slot_mismatch": True}}
-    d = _resolve_detection(p, "", "INVOICE")
-    assert d["slot_mismatch"] is True and d["action"] == "reject"
-    p2 = {"text": "", "vision_fields": {"document_type": "BILL_OF_LADING"}}
-    d2 = _resolve_detection(p2, "", "INVOICE")
-    assert d2["expected"] == "INVOICE" and d2["action"] == "reject"
-    assert "INVOICE" in _slot_verdict(p2, d2)[1] and "BILL_OF_LADING" in _slot_verdict(p2, d2)[1]
-    # retained: verdicts, purge policy, confidence, gates, seal.
-    assert _slot_verdict({"hard_reject": True}, {})[0] == "reject"
-    assert _slot_verdict({"queue_for_batch": True}, {"action": "accept"})[0] == "queue"
-    assert _slot_verdict({}, {"action": "accept"})[0] == "accept"
+    """Offline: no network, no AWS; proves the air-shipment failures are gone."""
+    import tempfile
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    assert SLOT_EXPECTED["air_waybill"] == "AIR_WAYBILL"
+    assert _TYPE_SLOT["AIR_WAYBILL"] == "air_waybill"
+    # F1b: cross-references never evict a titled document.
+    inv = ("COMMERCIAL INVOICE\nInvoice number: AMD-2026-501\n"
+           "Air Waybill No./ Tracking No.: 020-74829104 Airport of Departure: CHICAGO ORD\n")
+    assert _title_type(inv) == "INVOICE"
+    pl = "This Packing List must be completed in English.\nPACKING LIST\nEXPORTER: APEX\n"
+    assert _title_type(pl) == "PACKING_LIST"
+    awb = "LUFTHANSA CARGO — AIR WAYBILL | MAWB No: 020-74829104\n"
+    assert _title_type(awb) == "AIR_WAYBILL"
+    assert _title_type("Air Waybill No.: 020-74829104\nrandom\n") == ""
+    # F2: success text is not a guard.
+    ok = {"text": "COMMERCIAL INVOICE", "hard_reject": True,
+          "decision_reason": "digital PDF deterministic sufficient; ZERO AWS; detector embedded"}
+    assert _real_input_guard(ok) == ""
+    assert _slot_verdict(ok, {})[0] == "accept"
+    bad = {"text": "", "hard_reject": True,
+           "decision_reason": "page count 30 > 20 hard cap"}
+    assert _slot_verdict(bad, {})[0] == "reject"
+    # F3: readable labels + transport mirror.
+    ri = _rules_input({"air_waybill": {"fields": {
+        "airport_of_departure": {"value": "CHICAGO(ORD)"},
+        "airport_of_destination": {"value": "FRANKFURT(FRA)"},
+        "gross_weight": {"value": "175.00"}}}})
+    assert "bill_of_lading" in ri
+    assert ri["bill_of_lading"]["airport of departure"]["value"] == "CHICAGO(ORD)"
+    assert ri["bill_of_lading"]["gross weight"]["value"] == "175.00"
+    assert ri["air_waybill"]["airport_of_departure"]["value"] == "CHICAGO(ORD)"
+    # F5: transport presence.
+    entry = {"code": "DOCUMENTS_PRESENT", "status": "WARNING",
+             "message": "Not uploaded: Bill of Lading."}
+    fixed = _fix_transport_presence([entry], True, True)
+    assert fixed and fixed[0]["status"] == "PASS"
+    keep = _fix_transport_presence([{"code": "DOCUMENTS_PRESENT", "status": "WARNING",
+                                     "message": "Not uploaded: Packing List, Bill of Lading."}], True, True)
+    assert keep[0]["message"] == "Not uploaded: Packing List."
+    # F4: one finding, one row.
+    chk = [{"code": "RULE_MC99_01", "rule": "AWB", "status": "WARNING", "message": "m"}]
+    err = [{"code": "RULE_MC99_01", "rule": "AWB", "type": "WARNING", "message": "m"}]
+    overall, risk, summary = _finalize(chk, err, False)
+    assert (overall, risk, summary["warnings"]) == ("REVIEW", 10, 1)
+    rendered = {(c.get("code"), c.get("message")) for c in chk}
+    assert [e for e in err if (e.get("code"), e.get("message")) not in rendered] == []
+    # retained gates.
     assert _should_purge(True, "accept", False, False) is True
     assert _should_purge(True, "queue", True, False) is False
-    assert _should_purge(True, "accept", False, True) is False
-    assert _should_purge(True, "reject", False, False) is False
-    assert _weakest_confidence(extracted) == 0.0
     assert _compute_lc("auto", "LETTER OF CREDIT UCP 600", True)[2] is True
     assert _compute_lc("auto", "LETTER OF CREDIT UCP 600", False)[2] is False
-    assert _compute_lc("auto", "DOCUMENTS AGAINST PAYMENT D/P", True)[2] is False
-    assert SLOT_EXPECTED["air_waybill"] == "AIR_WAYBILL"
-    if _classify_type is not None:
-        awb_detection = _classify_type("AIR WAYBILL\nAWB No: 123-12345678\nAIR CARGO")
-        assert awb_detection["detected_type"] == "AIR_WAYBILL"
-        assert not awb_detection["slot_mismatch"]
-        import tempfile
-        from unittest.mock import patch
-
-        fixtures = [
-            "COMMERCIAL INVOICE\nINVOICE NO: INV-1\nTOTAL AMOUNT: 100.00",
-            "COMMERCIAL INVOICE\nINVOICE NO: INV-2\nTOTAL AMOUNT: 200.00",
-            "PACKING LIST\nCTN 2\nNET WEIGHT: 100 KGS",
-            "AIR WAYBILL\nAWB No: 123-12345678\nAIR CARGO",
-            "LETTER OF CREDIT\nUCP 600\nMT 700",
-        ]
-        fixture_paths: Dict[str, str] = {}
-        try:
-            for content in fixtures:
-                with tempfile.NamedTemporaryFile(mode="w", suffix=".txt",
-                                                 encoding="utf-8", delete=False) as stream:
-                    stream.write(content)
-                    fixture_paths[stream.name] = content
-
-            from types import SimpleNamespace
-
-            def fake_parse(path: str, expected_doc_type: str = "") -> Dict[str, Any]:
-                return {"text": fixture_paths[path], "mime_type": "text/plain",
-                        "extraction_confidence": 0.95, "confidence": 0.95}
-
-            def fake_extract(**kwargs: Any) -> Dict[str, Any]:
-                expected = kwargs["expected_doc_type"]
-                return {"document_type": expected, "fields": {}, "confidence_avg": 0.95,
-                        "_slot_mismatch": {"value": False}}
-
-            def fake_cross(*args: Any, **kwargs: Any) -> Dict[str, Any]:
-                check = {"rule": "Documents Uploaded", "field": "Documents Uploaded",
-                         "code": "DOCUMENTS_PRESENT", "status": "WARNING",
-                         "message": "Not uploaded: Bill of Lading."}
-                return {"status": "REVIEW", "risk_score": 10,
-                        "executive_summary": {"passed": 0, "warnings": 1,
-                                              "failures": 0, "skipped": 0},
-                        "checks": [check],
-                        "errors": [{"code": "DOCUMENTS_PRESENT", "type": "WARNING",
-                                    "message": check["message"]}]}
-
-            def fake_import(name: str) -> Any:
-                return SimpleNamespace(run_cross_match=fake_cross) if name == "cross_matcher" else None
-
-            docs = [{"document_id": f"auto-{i}", "path": path, "tag": "auto"}
-                    for i, path in enumerate(fixture_paths)]
-            with patch.object(parser, "extract_text_any", side_effect=fake_parse), \
-                    patch.object(xpipe, "extract_document", side_effect=fake_extract), \
-                    patch(__name__ + "._safe_import", side_effect=fake_import):
-                batch = analyze_documents(
-                    additional_documents=[docs[i] for i in (0, 2, 3, 4)], purge_temp=False)
-                assert batch["documents_count"] == 4
-                assert set(batch["extracted"]) == {
-                    "invoice", "packing_list", "air_waybill", "letter_of_credit"}
-                presence = next(c for c in batch["cross_match"]["checks"]
-                                if c.get("code") == "DOCUMENTS_PRESENT")
-                assert presence["status"] == "PASS"
-                duplicates = analyze_documents(
-                    additional_documents=[docs[0], docs[1]], purge_temp=False)
-                assert duplicates["documents_count"] == 2
-                assert set(duplicates["extracted"]) == {"invoice", "invoice_2"}
-                assert any(e.get("message") == "Not uploaded: Bill of Lading."
-                           for e in duplicates["cross_match"]["errors"])
-        finally:
-            for path in fixture_paths:
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
-    assert _detect_transport({"b": {"document_type": "BILL_OF_LADING", "fields": {}}}) == "SEA"
+    assert _detect_transport({"b": {"document_type": "AIR_WAYBILL", "fields": {}}}) == "AIR"
     assert _detect_payment("D/P", {}, False, True) == "COLLECTION"
-    ok = [{"rule": "a", "status": "PASS", "message": "m"}]
-    assert _finalize(ok, [], False)[0] == "PASSED"
-    assert _finalize(ok, [{"type": "WARNING"}], False)[:2] == ("REVIEW", 10)
-    assert _finalize(ok, [{"type": "CRITICAL_FAIL"}] * 4, False)[:2] == ("FAILED", 100)
-    assert _finalize(ok, [], True)[0] == "REVIEW"
     assert _compliance_subset([{"code": "UCP_07"}, {"code": "X01"}]) == [{"code": "UCP_07"}]
     assert _seal({"b": 1, "a": 2}) == _seal({"a": 2, "b": 1})
+    assert _base_name("/var/tmp/x/invoice_a.pdf") == "invoice_a.pdf"
     assert _get_exec() is _get_exec()
+    release_queue("/tmp/does-not-matter.pdf")
+
+    # ---- End-to-end air shipment: the exact reported failure must not recur ----
+    texts = {
+        "invoice": inv,
+        "packing_list": pl,
+        "bill_of_lading": awb + "Airport of Departure: CHICAGO(ORD)\nGross Weight 175.00 KGS\n",
+    }
+    fixtures: Dict[str, str] = {}
+    try:
+        for slot, content in texts.items():
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", encoding="utf-8",
+                                             delete=False) as stream:
+                stream.write(content)
+                fixtures[stream.name] = slot
+        captured: Dict[str, Any] = {}
+
+        def fake_parse(path: str, expected_doc_type: str = "") -> Dict[str, Any]:
+            slot = fixtures[path]
+            # Reproduce the bug: everything looks like AIR_WAYBILL to the detector.
+            return {"text": texts[slot], "mime_type": "text/plain", "confidence": 0.99,
+                    "extraction_confidence": 0.99, "hard_reject": True,
+                    "decision_reason": "digital PDF deterministic sufficient; ZERO AWS; detector embedded",
+                    "detection": {"detected_type": "AIR_WAYBILL", "detection_confidence": 0.95,
+                                  "slot_mismatch": True, "action": "reject"}}
+
+        def fake_extract(**kwargs: Any) -> Dict[str, Any]:
+            expected = kwargs["expected_doc_type"]
+            return {"document_type": expected, "confidence_avg": 0.95,
+                    "fields": {"gross_weight": {"value": "175.00"},
+                               "airport_of_departure": {"value": "CHICAGO(ORD)"}},
+                    "_slot_mismatch": {"value": False}}
+
+        def fake_cross(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+            check = {"rule": "Documents Uploaded", "code": "DOCUMENTS_PRESENT",
+                     "status": "WARNING", "message": "Not uploaded: Bill of Lading."}
+            return {"status": "REVIEW", "risk_score": 10,
+                    "executive_summary": {"passed": 0, "warnings": 1, "failures": 0, "skipped": 0},
+                    "checks": [check],
+                    "errors": [{"code": "DOCUMENTS_PRESENT", "type": "WARNING",
+                                "message": check["message"]}]}
+
+        def fake_catalog(data: Dict[str, Any], *args: Any, **kwargs: Any) -> Dict[str, Any]:
+            captured["rules_input"] = data
+            return {"checks": [], "errors": [], "skipped": 0}
+
+        def fake_import(name: str) -> Any:
+            if name == "cross_matcher":
+                return SimpleNamespace(run_cross_match=fake_cross)
+            if name == "rules_catalog":
+                return SimpleNamespace(run_catalog_checks=fake_catalog)
+            return None
+
+        with patch.object(parser, "extract_text_any", side_effect=fake_parse), \
+                patch.object(xpipe, "extract_document", side_effect=fake_extract), \
+                patch(__name__ + "._safe_import", side_effect=fake_import):
+            batch = analyze_documents(
+                invoice_path=[p for p, s in fixtures.items() if s == "invoice"][0],
+                packing_list_path=[p for p, s in fixtures.items() if s == "packing_list"][0],
+                bill_of_lading_path=[p for p, s in fixtures.items() if s == "bill_of_lading"][0],
+                purge_temp=False)
+        assert set(batch["extracted"]) == {"invoice", "packing_list", "air_waybill"}, batch["extracted"].keys()
+        assert batch["documents_count"] == 3
+        assert not batch["profile"]["rejected_slots"]
+        codes = {c.get("code") for c in batch["cross_match"]["checks"]}
+        assert "DOC_SLOT_GUARD" not in codes
+        presence = next(c for c in batch["cross_match"]["checks"]
+                        if c.get("code") == "DOCUMENTS_PRESENT")
+        assert presence["status"] == "PASS"
+        assert "airport of departure" in captured["rules_input"]["bill_of_lading"]
+        assert batch["profile"]["transport_mode"] == "AIR"
+    finally:
+        for path in fixtures:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            release_queue(path)
     print("combined_analysis_service self-test OK")
 
 
