@@ -693,3 +693,95 @@ def _header_kind(header: str) -> str:
         return "count"
     return "text"
 
+# -- header detection v5 --
+def _is_label_cell(cell: str) -> bool:
+    """Header cell = letters, no digits, no colon. Unit words (CBM/KGS/UNITS)
+    are legitimate COLUMN NAMES, so they are accepted here; a row made only of
+    unit words is rejected at row level instead."""
+    c = (cell or "").strip()
+    return bool(c) and ":" not in c and not re.search(r"\d", c) \
+        and bool(_LABEL_CELL_RE.match(c))
+
+
+def expand_pipes(lines: Any) -> List[str]:
+    """Markdown/pipe/table -> clean label-per-line text (idempotent)."""
+    if lines is None:
+        return []
+    if isinstance(lines, str):
+        lines = lines.splitlines()
+    src: List[str] = [str(x) for x in lines][:_MAX_LINES]
+    out: List[str] = []
+    headers: Dict[int, List[str]] = {}
+    for raw in src:
+        line = raw.rstrip()
+        if not line.strip():
+            headers.clear()
+            if out and out[-1] != "":
+                out.append("")
+            continue
+        if "-" in line and _MD_SEP_RE.fullmatch(line):
+            continue
+        if line.count("\t") >= 2:
+            line = line.replace("\t", " | ")
+        cells = _cells_of(line)
+        if not cells:
+            continue
+        if len(cells) == 1:
+            for piece in _cell_sublines(cells[0]):
+                out.extend(_split_kv(piece))
+            continue
+        if all(":" in c for c in cells):
+            for c in cells:
+                for piece in _cell_sublines(c):
+                    out.extend(_split_kv(piece))
+            continue
+        unit_only = sum(1 for c in cells if c.upper() in _NOT_HEADER)
+        if (len(cells) >= 2 and len(set(cells)) > 1
+                and unit_only <= max(0, len(cells) - 2)
+                and all(_is_label_cell(c) for c in cells)
+                and any(_COL_HINT_RE.search(c) for c in cells)):
+            headers[len(cells)] = cells
+            continue
+        hdr = headers.get(len(cells))
+        offset = 0
+        if hdr is None:
+            hdr = headers.get(len(cells) - 1)
+            offset = 1 if hdr is not None else 0
+        if hdr is not None:
+            pairs: List[Tuple[str, str]] = []
+            for i, h in enumerate(hdr):
+                idx = i + offset
+                if idx < len(cells) and _pair_ok(h, cells[idx]):
+                    pairs.append((h, cells[idx]))
+            if pairs:
+                if offset == 1:
+                    for piece in _cell_sublines(cells[0]):
+                        out.extend(_split_kv(piece))
+                for h, v in pairs:
+                    _emit_value(out, h, v)
+                continue
+        if len(cells) == 2 and _is_label_cell(cells[0]):
+            out.extend(_split_kv(f"{cells[0].rstrip(':')}: {cells[1]}"))
+            continue
+        if (len(cells) == 3 and re.fullmatch(r":?\d{2}[A-Z]?", cells[0])
+                and _is_label_cell(cells[1])):
+            out.extend(_split_kv(f"{cells[1].rstrip(':')}: {cells[2]}"))
+            continue
+        for c in cells:
+            for piece in _cell_sublines(c):
+                out.extend(_split_kv(piece))
+    dedup: List[str] = []
+    seen: set = set()
+    for ln in out:
+        if not ln:
+            if dedup and dedup[-1] != "":
+                dedup.append("")
+            continue
+        if ln in seen:
+            continue
+        seen.add(ln)
+        dedup.append(ln)
+    while dedup and dedup[-1] == "":
+        dedup.pop()
+    return dedup
+
