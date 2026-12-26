@@ -54,14 +54,17 @@ _GENERIC_DATE = re.compile(
 
 
 def clean_text(t: str) -> str:
+    t = "" if t is None else str(t)
     return re.sub(r"[ \t]+", " ", unicodedata.normalize("NFKC", str(t or "")))
 
 
 def strip_clause(val: str) -> str:
+    val = "" if val is None else str(val)
     return _CLAUSE_PAREN_RE.sub(" ", str(val or "")).strip(" ,;")
 
 
 def swift_date(val: str) -> Optional[str]:
+    val = "" if val is None else str(val)
     m = _DATE6.search(str(val or ""))
     if m:
         s = m.group(1)
@@ -84,6 +87,7 @@ def _is_label_cell(cell: str) -> bool:
 
 
 def parse_mt700(text: str) -> Tuple[Dict[str, str], str]:
+    text = "" if text is None else str(text)
     fields: Dict[str, str] = {}
     if not text or not _SWIFT_TAG_RE.search(text):
         return fields, text
@@ -122,6 +126,7 @@ def parse_mt700(text: str) -> Tuple[Dict[str, str], str]:
 
 
 def swift_to_canonical(fields: Dict[str, str]) -> Dict[str, str]:
+    fields = fields if isinstance(fields, dict) else {}
     out: Dict[str, str] = {}
     for tag, val in (fields or {}).items():
         if tag in ("31C", "31D"):
@@ -151,6 +156,7 @@ def swift_to_canonical(fields: Dict[str, str]) -> Dict[str, str]:
 
 
 def _is_valueish(cell: str) -> bool:
+    cell = "" if cell is None else str(cell)
     c = (cell or "").strip()
     if not c:
         return False
@@ -162,6 +168,7 @@ def _is_valueish(cell: str) -> bool:
 
 
 def _pair_ok(header: str, cell: str) -> bool:
+    header = "" if header is None else str(header); cell = "" if cell is None else str(cell)
     if not cell or not cell.strip():
         return False
     if _NUM_HEADER_RE.search(header or ""):
@@ -170,6 +177,7 @@ def _pair_ok(header: str, cell: str) -> bool:
 
 
 def expand_pipes(lines: List[str]) -> List[str]:
+    lines = [str(x) for x in (lines or [])]
     out: List[str] = []
     header: List[str] = []
     for ln in lines:
@@ -218,6 +226,7 @@ def expand_pipes(lines: List[str]) -> List[str]:
 
 
 def normalize_text(text: str) -> Tuple[str, Dict[str, str]]:
+    text = "" if text is None else str(text)
     swift_raw, rest = parse_mt700(text or "")
     return "\n".join(expand_pipes(rest.splitlines())), swift_to_canonical(swift_raw)
 
