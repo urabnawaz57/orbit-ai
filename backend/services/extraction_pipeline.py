@@ -3272,7 +3272,7 @@ def _fix_multiline_invoice(fields, text):
 
 
 def _fix_incoterms_place(fields, text):
-    """'Terms of Delivery & Payment: CIF LONDON / CAD' -> 'CIF LONDON'."""
+    """'Terms of Delivery & Payment: <example> / CAD' -> '<example>'."""
     e = fields.get("incoterms")
     if not isinstance(e, dict) or not e.get("value"):
         return fields
@@ -3293,7 +3293,7 @@ def _fix_incoterms_place(fields, text):
 
 
 def _fix_marks_remnant(fields, text):
-    """Wrapped header remnant 'No.' -> real marks row (TAI LONDON BALE 1-80)."""
+    """Wrapped header remnant 'No.' -> real marks row (<example>)."""
     e = fields.get("marks_and_numbers")
     if not isinstance(e, dict):
         return fields
@@ -3826,4 +3826,137 @@ def extract_document(*args, **kwargs):
     except Exception as exc:
         logger.warning("[extractor] source=fa confidence=0.00 decision_reason=%s | skipped", exc)
     return res
+
+# -- digital-flatten normalization v1 (DIGITAL ONLY; OCR untouched) --
+_DF_CONT = {"no.", "no", "num.", "num", "number", "ref.", "ref", "code", "(s)", "(s)."}
+_DF_HEADER_HINT = re.compile(
+    r"(?i)\b(marks?|numbers?|container|invoice|weight|description|quantity|packages?|"
+    r"cartons?|gross|net|cbm|measurement|hs|origin|port|airport|flight|vessel|voyage|"
+    r"seal|terms|delivery|payment|exporter|reference|shipper|consignee)\b")
+_DF_DATE = re.compile(
+    r"^\s*(\d{1,2}[-/ ]?[A-Za-z]{3,9}[-/ ]?\d{2,4}|\d{4}-\d{1,2}-\d{1,2}|"
+    r"\d{1,2}[./]\d{1,2}[./]\d{2,4}|[A-Za-z]{3,9}\s+\d{1,2},?\s*\d{4})\s*$")
+_DF_MAP = (
+    (re.compile(r"(?i)invoice\s*(?:no|number|num|#)"), "invoice_number", "Invoice No"),
+    (re.compile(r"(?i)invoice\s*date"), "invoice_date", "Invoice Date"),
+    (re.compile(r"(?i)^\s*date\s*$"), "invoice_date", "Invoice Date"),
+    (re.compile(r"(?i)packing\s*date"), "packing_date", "Packing Date"),
+    (re.compile(r"(?i)marks?\s*(?:&|and)\s*numbers?"), "marks_and_numbers", "Marks & Numbers"),
+    (re.compile(r"(?i)container"), "container_number", "Container No"),
+    (re.compile(r"(?i)gross\s*weight"), "gross_weight", "Gross Weight"),
+    (re.compile(r"(?i)net\s*weight"), "net_weight", "Net Weight"),
+    (re.compile(r"(?i)exporter\s*(?:ref|reference)"), None, None),
+    (re.compile(r"(?i)^\s*(?:ref|reference)\s*$"), None, None),
+)
+
+
+def _df_segments(line):
+    segs, pos = [], 0
+    for m in re.finditer(r"([^:]+):", line):
+        segs.append(m.group(1).strip())
+        pos = m.end()
+    return segs, line[pos:].strip()
+
+
+def _digital_flatten_fix(text):
+    """Generic repair of pdfplumber's horizontal flattening of bordered tables.
+    No document-specific values: only header geometry and label vocabulary."""
+    lines = str(text or "").splitlines()
+    out, extra = [], []
+    i = 0
+    while i < len(lines):
+        raw = lines[i]
+        s = raw.strip()
+        if s.lower().rstrip(":") in _DF_CONT and out:
+            prev = out[-1].strip()
+            if prev and ":" not in prev and _DF_HEADER_HINT.search(prev):
+                i += 1
+                continue
+        segs, tail = _df_segments(s)
+        if len(segs) >= 2 and not tail:
+            slots = []
+            for seg in segs:
+                cur = []
+                for comp in re.split(r"\s*(?:&|and)\s*", seg):
+                    for rx, field, label in _DF_MAP:
+                        if rx.search(comp):
+                            if field:
+                                cur.append((field, label))
+                            break
+                slots.append(cur)
+            out.append(raw)
+            j, taken, filled = i + 1, 0, {}
+            while j < len(lines) and taken < 4:
+                v = lines[j].strip()
+                if not v:
+                    j += 1
+                    continue
+                if ":" in v:
+                    break
+                taken += 1
+                toks = re.split(r"\s{2,}", v)
+                if len(toks) < len(segs):
+                    toks = v.split()
+                if len(toks) == len(segs):
+                    for k, cur in enumerate(slots):
+                        if not cur:
+                            continue
+                        val = toks[k].strip()
+                        f, lab = cur[0]
+                        filled.setdefault(f, (lab, val))
+                        if len(cur) > 1 and _DF_DATE.match(val):
+                            f2, lab2 = cur[1]
+                            filled.setdefault(f2, (lab2, val))
+                elif _DF_DATE.match(v):
+                    for cur in slots:
+                        for f, lab in cur:
+                            if f.endswith("_date") and f not in filled:
+                                filled[f] = (lab, v)
+                elif len(toks) == 1:
+                    done = False
+                    for cur in slots:
+                        for f, lab in cur:
+                            if f not in filled:
+                                filled[f] = (lab, v)
+                                done = True
+                                break
+                        if done:
+                            break
+                j += 1
+            out.extend(lines[i + 1:j])
+            for f, (lab, val) in filled.items():
+                extra.append(f"{lab}: {val}")
+            i = j
+            continue
+        out.append(raw)
+        i += 1
+    res = "\n".join(out)
+    return res + "\n" + "\n".join(extra) if extra else res
+
+
+_DF_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    """DIGITAL-ONLY text pre-pass. Scanned/OCR payloads pass through byte-identical."""
+    try:
+        parsed = kwargs.get("parsed")
+        if isinstance(parsed, dict):
+            if not (parsed.get("is_scanned") or parsed.get("_ocr_text")):
+                txt = parsed.get("text") or kwargs.get("local_text") or ""
+                if txt:
+                    fixed = _digital_flatten_fix(txt)
+                    if fixed != txt:
+                        p2 = dict(parsed)
+                        p2["text"] = fixed
+                        kwargs = dict(kwargs)
+                        kwargs["parsed"] = p2
+        elif not kwargs.get("is_scanned") and kwargs.get("local_text"):
+            fixed = _digital_flatten_fix(kwargs["local_text"])
+            if fixed != kwargs["local_text"]:
+                kwargs = dict(kwargs)
+                kwargs["local_text"] = fixed
+    except Exception as exc:
+        logger.warning("[extractor] source=digital-flatten confidence=0.00 decision_reason=%s | skipped", exc)
+    return _DF_PREV_EXTRACT(*args, **kwargs)
 
