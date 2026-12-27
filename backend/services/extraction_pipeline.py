@@ -2951,3 +2951,275 @@ def _s5_fix_total(fields, text):
                                       "source_snippet": m.group(0)[:120]}
         return
 # ===== END SAFE APPEND v6 =====
+
+# ===== SAFE APPEND v7: report eb0f3f66 (two-column invoice, buyer pointer,
+#       marks bleed, country→port, incoterms strip, strict SEA lock)
+# Air / AWB / LC flows untouched: SEA lock only activates when B/L or sea
+# markers are present AND no real-Air field is present.
+import re as _s7re
+
+_S7_BL_MARKERS = ("bl_number", "container_number", "seal_number", "vessel_name",
+                  "voyage_number", "bl_date", "clean_on_board_date")
+_S7_AWB_MARKERS = ("awb_number", "mawb_number", "hawb_number", "flight_number",
+                   "airport_of_departure", "airport_of_destination", "chargeable_weight")
+_S7_AWB_TEXT_RE = _s7re.compile(
+    r"(?i)\bAIR\s*WAYBILL\b|\bAIRWAY\s+BILL\b|\bMAWB\b|\bHAWB\b|"
+    r"\bAIRPORT\s+OF\s+(?:DEPARTURE|DESTINATION)\b|\bCHARGEABLE\s+WEIGHT\b"
+)
+
+_S7_INV_LABEL_RE = _s7re.compile(
+    r"(?im)^[ \t]*INVOICE\s*(?:NO\.?|NUMBER|#)?\s*(?:&|AND)\s*DATE\b.*$"
+)
+_S7_DATE_RE = _s7re.compile(
+    r"\b(?:\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{1,2}[-/][A-Za-z]{3,9}[-/]\d{2,4}|"
+    r"[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{2,4}|\d{4}[-/]\d{1,2}[-/]\d{1,2})\b"
+)
+_S7_SEC_LABEL_RE = _s7re.compile(
+    r"(?i)^\s*(?:EXPORTER['’]?S?\s*REF(?:ERENCE)?|OUR\s*REF|YOUR\s*REF|IEC|GSTIN|PAN|"
+    r"LUT|BIN|CIN|TIN|L/C\s*NO\.?|LC\s*NO\.?|BUYER['’]?S?\s*ORDER(?:\s*NO\.?)?|"
+    r"P\.?O\.?\s*NO\.?|PO\s*NO\.?)[\s:.\-]*$"
+)
+_S7_SECTION_END_RE = _s7re.compile(
+    r"(?i)^\s*(?:BUYER|CONSIGNEE|NOTIFY|TERMS\s+OF|INCOTERMS|PORT\s+OF|PLACE\s+OF|"
+    r"VESSEL|CONTAINER|SEAL|TOTAL|GRAND\s+TOTAL|HS\s*CODE|MARKS|DESCRIPTION|"
+    r"QUANTITY|CURRENCY|AMOUNT|BENEFICIARY|APPLICANT|SHIPPER|EXPORTER|SENDER|RECEIVER)\b[^:]*:\s*\S"
+)
+
+_S7_BUYER_LABEL_RE = _s7re.compile(
+    r"(?im)^[ \t]*BUYER\s*\([^)\n]*OTHER\s+THAN\s+CONSIGNEE[^)\n]*\)\s*[:\-|]?[ \t]*(.*)$"
+)
+_S7_POINTER_RE = _s7re.compile(
+    r"(?i)^\s*(?:SAME\s+AS\s+(?:CONSIGNEE|ABOVE)|AS\s+PER\s+(?:CONSIGNEE|ABOVE)|"
+    r"SEE\s+(?:CONSIGNEE|ABOVE)|SAME\s+AS\s+BUYER)\s*[.,;:]*\s*$"
+)
+_S7_CONS_LINE_RE = _s7re.compile(
+    r"(?im)^[ \t]*CONSIGNEE(?:\s*\([^)]*\))?\s*[:\-|]?[ \t]*([^\n]+)$"
+)
+
+_S7_MARKS_BLEED_RE = _s7re.compile(
+    r"(?i)\s+\d{1,6}\s+(?:BALES?|CARTONS?|PACKAGES?|UNITS?|PCS|PIECES|BOXES?|CRATES?|"
+    r"DRUMS?|BAGS?|PALLETS?|ROLLS?)\b.*$"
+)
+_S7_MARKS_PIPE_RE = _s7re.compile(r"\s*\|.*$")
+
+_S7_INCO_SLASH_RE = _s7re.compile(
+    r"(?i)\s*/\s*(?:CAD|LC|L/C|TT|T/T|DP|D/P|DA|D/A|COLLECTION|OPEN\s+ACCOUNT|"
+    r"CREDIT|CASH|ADVANCE|PREPAID)\b.*$"
+)
+
+_S7_COUNTRIES = frozenset({
+    "UNITED KINGDOM", "UK", "UNITED STATES", "USA", "US", "INDIA", "CHINA",
+    "JAPAN", "KOREA", "SOUTH KOREA", "GERMANY", "FRANCE", "ITALY", "SPAIN",
+    "PORTUGAL", "NETHERLANDS", "HOLLAND", "BELGIUM", "SWITZERLAND", "AUSTRIA",
+    "POLAND", "TURKEY", "EGYPT", "UAE", "UNITED ARAB EMIRATES", "SAUDI ARABIA",
+    "KUWAIT", "QATAR", "OMAN", "BAHRAIN", "PAKISTAN", "BANGLADESH", "SINGAPORE",
+    "MALAYSIA", "THAILAND", "VIETNAM", "INDONESIA", "PHILIPPINES", "HONG KONG",
+    "TAIWAN", "AUSTRALIA", "CANADA", "MEXICO", "BRAZIL", "ARGENTINA", "CHILE",
+    "SOUTH AFRICA", "RUSSIA", "IRELAND", "NORWAY", "SWEDEN", "DENMARK", "FINLAND",
+})
+
+
+def _s7_has_any(fields, markers):
+    if not isinstance(fields, dict):
+        return False
+    for k in markers:
+        e = fields.get(k)
+        if isinstance(e, dict) and e.get("value"):
+            return True
+        if e not in (None, "", []):
+            return True
+    return False
+
+
+def _s7_detect_transport(doc_type, fields, text):
+    dt = str(doc_type or "").upper()
+    if dt == "BILL_OF_LADING":
+        return "SEA"
+    if dt == "AIR_WAYBILL":
+        return "AIR"
+    if _s7_has_any(fields, _S7_AWB_MARKERS):
+        return "AIR"
+    if _s7_has_any(fields, _S7_BL_MARKERS):
+        return "SEA"
+    if _S7_AWB_TEXT_RE.search(text or ""):
+        return "AIR"
+    return "UNKNOWN"
+
+
+def _s7_fix_invoice_no_date(fields, text):
+    """Two-column box invoice: skip 'Exporter Ref:' style secondary labels
+    (do NOT stop on them) and pull invoice_number + invoice_date."""
+    if not isinstance(fields, dict):
+        return
+    has_no = isinstance(fields.get("invoice_number"), dict) and fields["invoice_number"].get("value")
+    has_dt = isinstance(fields.get("invoice_date"), dict) and fields["invoice_date"].get("value")
+    if has_no and has_dt:
+        return
+    t = text or ""
+    m = _S7_INV_LABEL_RE.search(t)
+    if not m:
+        return
+    lines = t.splitlines()
+    start = t.count("\n", 0, m.start()) + 1
+    candidates = []
+    for nxt in lines[start:start + 10]:
+        s = nxt.strip()
+        if not s:
+            continue
+        if _S7_SEC_LABEL_RE.match(s):
+            continue
+        if _S7_SECTION_END_RE.match(s):
+            break
+        candidates.append(s)
+        if len(candidates) >= 6:
+            break
+    date_val = None
+    inv_no = None
+    for s in candidates:
+        if not date_val:
+            dm = _S7_DATE_RE.search(s)
+            if dm:
+                date_val = dm.group(0).strip()
+                s = (s[:dm.start()] + " " + s[dm.end():]).strip()
+        if not inv_no:
+            for tok in _s7re.findall(r"[A-Za-z0-9][A-Za-z0-9\-_/]{2,}", s):
+                if not _s7re.search(r"\d", tok):
+                    continue
+                if _s7re.fullmatch(r"(?i)USD|EUR|GBP|AED|SAR|CNY|JPY|PKR|INR|CAD|AUD|CHF", tok):
+                    continue
+                if _s7re.match(r"(?i)^IEC[-\s]?\d", tok):
+                    continue
+                if _S7_DATE_RE.fullmatch(tok):
+                    continue
+                inv_no = tok
+                break
+        if inv_no and date_val:
+            break
+    if inv_no and not has_no:
+        fields["invoice_number"] = {"value": inv_no, "confidence": 0.97,
+                                    "source": "deterministic:s7-inv-no",
+                                    "source_snippet": inv_no[:120]}
+    if date_val and not has_dt:
+        fields["invoice_date"] = {"value": date_val, "confidence": 0.97,
+                                  "source": "deterministic:s7-inv-date",
+                                  "source_snippet": date_val[:120]}
+
+
+def _s7_fix_buyer(fields, text):
+    """Resolve buyer pointer (SAME AS CONSIGNEE) into buyer_name; search text
+    for CONSIGNEE if not in fields."""
+    if not isinstance(fields, dict):
+        return
+    bn = fields.get("buyer_name")
+    bn_val = str(bn.get("value", "")) if isinstance(bn, dict) else ""
+    needs_fix = (not bn_val) or _S7_POINTER_RE.match(bn_val) or "SAME AS CONSIGNEE" in bn_val.upper()
+    if not needs_fix:
+        return
+    target = None
+    for k in ("consignee_name", "consignee"):
+        e = fields.get(k)
+        if isinstance(e, dict) and e.get("value"):
+            target = dict(e)
+            break
+    if not target:
+        cm = _S7_CONS_LINE_RE.search(text or "")
+        if cm:
+            tv = cm.group(1).strip(" ,;")
+            if tv and "SAME AS" not in tv.upper() and len(tv) >= 3:
+                target = {"value": tv, "confidence": 0.95,
+                          "source": "deterministic:s7-consignee",
+                          "source_snippet": tv[:120]}
+                fields.setdefault("consignee_name", dict(target))
+                fields.setdefault("consignee", dict(target))
+    if target:
+        fields["buyer_name"] = target
+
+
+def _s7_clean_marks(fields, text):
+    """Strip pipe/quantity bleed from existing marks_and_numbers."""
+    if not isinstance(fields, dict):
+        return
+    e = fields.get("marks_and_numbers")
+    if not isinstance(e, dict) or not e.get("value"):
+        return
+    old = str(e["value"]).strip()
+    new = old
+    if "|" in new:
+        new = _S7_MARKS_PIPE_RE.sub("", new).strip(" ,;|")
+    nb = _S7_MARKS_BLEED_RE.sub("", new).strip(" ,;|")
+    if nb and len(nb) >= 3:
+        new = nb
+    if new and new != old:
+        e["value"] = new
+        e["source"] = str(e.get("source", "deterministic")) + ":s7-marks-clean"
+
+
+def _s7_fix_incoterms(fields, text):
+    if not isinstance(fields, dict):
+        return
+    e = fields.get("incoterms")
+    if isinstance(e, dict) and e.get("value"):
+        old = str(e["value"]).strip()
+        new = _S7_INCO_SLASH_RE.sub("", old).strip(" ,;/-")
+        if new and new != old:
+            e["value"] = new
+            e["source"] = str(e.get("source", "deterministic")) + ":s7-inco-clean"
+
+
+def _s7_country_port_guard(fields, text):
+    """Never keep a country name in port_of_discharge/loading; replace with
+    real port if present, else drop."""
+    if not isinstance(fields, dict):
+        return
+    for fld, pat in (
+        ("port_of_discharge",
+         r"(?i)\b(?:PORT\s+OF\s+DISCHARGE|PORT\s+OF\s+UNLOADING|DISCHARGE\s+PORT|POD)\s*[:\-|]?\s*([A-Z][A-Z \t,\.\-]{2,60}?)(?:[.,;|\n]|$)"),
+        ("port_of_loading",
+         r"(?i)\b(?:PORT\s+OF\s+LOADING|PORT\s+OF\s+EMBARKATION|LOADING\s+PORT|POL)\s*[:\-|]?\s*([A-Z][A-Z \t,\.\-]{2,60}?)(?:[.,;|\n]|$)"),
+    ):
+        e = fields.get(fld)
+        if not isinstance(e, dict) or not e.get("value"):
+            continue
+        val = str(e["value"]).strip().upper().strip(" ,;.")
+        if val not in _S7_COUNTRIES:
+            continue
+        m = _s7re.search(pat, text or "")
+        real = None
+        if m:
+            c = m.group(1).strip(" ,;.")
+            if c and c.upper() not in _S7_COUNTRIES and c.upper() != val:
+                real = c
+        if real:
+            e["value"] = real
+            e["source"] = str(e.get("source", "deterministic")) + ":s7-port-fix"
+        else:
+            fields.pop(fld, None)
+
+
+_S7_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    res = _S7_PREV_EXTRACT(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        dt = str(res.get("document_type") or "").upper()
+        if isinstance(f, dict):
+            tm = _s7_detect_transport(dt, f, txt)
+            if tm == "SEA" and isinstance(f.get("flight_number"), dict):
+                f.pop("flight_number", None)
+            if tm in ("SEA", "AIR"):
+                res["transport_mode"] = tm
+                res["_transport_mode"] = tm
+            _s7_fix_invoice_no_date(f, txt)
+            _s7_fix_buyer(f, txt)
+            _s7_clean_marks(f, txt)
+            _s7_fix_incoterms(f, txt)
+            _s7_country_port_guard(f, txt)
+    except Exception as exc:
+        logger.warning("[extractor] source=s7 confidence=0.00 decision_reason=%s | skipped", exc)
+    return res
+# ===== END SAFE APPEND v7 =====

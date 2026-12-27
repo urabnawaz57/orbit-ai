@@ -1843,3 +1843,149 @@ def run_cross_match(extracted_data, all_text="", *args, **kwargs):
         logger.warning("[cross] source=s5cm-prep confidence=0.00 decision_reason=%s | skipped", exc)
     return _S5CM_PREV_RUN_CROSS(extracted_data, all_text, *args, **kwargs)
 # ===== END SAFE APPEND v5 =====
+
+# ===== SAFE APPEND v7: strict doc-driven transport lock + port-warning soften =====
+import re as _s7cm_re
+
+_S7CM_BL_MARKERS = ("bl_number", "container_number", "seal_number",
+                    "vessel_name", "voyage_number", "bl_date")
+_S7CM_AWB_MARKERS = ("awb_number", "mawb_number", "hawb_number", "flight_number",
+                     "airport_of_departure", "airport_of_destination",
+                     "chargeable_weight")
+
+_S7CM_AIR_CODES = frozenset({
+    "PRESENCE_AIR_WAYBILL", "PRESENCE_AIR_WAYBILL_SECONDARY", "PRESENCE_AIRWAY_BILL",
+})
+_S7CM_AIR_PREFIXES = ("AWB_", "MC99_", "MAWB_", "HAWB_", "AIRPORT_", "CHARGEABLE_", "AIR_")
+_S7CM_SEA_CODES = frozenset({
+    "PRESENCE_BILL_OF_LADING", "PRESENCE_BILL_OF_LADING_SECONDARY",
+    "X12_CONTAINER", "X13_SEAL", "X14_VESSEL", "X14_VOYAGE", "X05_PRESENTATION_PERIOD",
+})
+
+
+def _s7cm_get_fields(doc):
+    if not isinstance(doc, dict):
+        return None
+    f = doc.get("fields")
+    return f if isinstance(f, dict) else doc
+
+
+def _s7cm_has_any(fields, markers):
+    if not isinstance(fields, dict):
+        return False
+    for k in markers:
+        e = fields.get(k)
+        if isinstance(e, dict) and e.get("value"):
+            return True
+        if e not in (None, "", []):
+            return True
+    return False
+
+
+def _s7cm_detect_transport(data):
+    if not isinstance(data, dict):
+        return "UNKNOWN"
+    bl = data.get("bill_of_lading")
+    if isinstance(bl, dict):
+        if str(bl.get("document_type") or "").upper() == "BILL_OF_LADING":
+            return "SEA"
+        f = _s7cm_get_fields(bl)
+        if _s7cm_has_any(f, _S7CM_BL_MARKERS):
+            return "SEA"
+    awb = data.get("air_waybill")
+    if isinstance(awb, dict):
+        if str(awb.get("document_type") or "").upper() == "AIR_WAYBILL":
+            return "AIR"
+        f = _s7cm_get_fields(awb)
+        if _s7cm_has_any(f, _S7CM_AWB_MARKERS):
+            return "AIR"
+    return "UNKNOWN"
+
+
+def _s7cm_is_air_code(code):
+    cu = str(code or "").upper()
+    if cu in _S7CM_AIR_CODES:
+        return True
+    for p in _S7CM_AIR_PREFIXES:
+        if cu.startswith(p):
+            return True
+    return False
+
+
+def _s7cm_filter_transport(checks, data):
+    tm = _s7cm_detect_transport(data)
+    if tm == "SEA":
+        for c in checks:
+            if _s7cm_is_air_code(c.get("code")) and c.get("status") != "SKIP":
+                c["status"] = "SKIP"
+                c["message"] = "transport_mode_mismatch: SEA shipment (B/L present) - air rule skipped."
+    elif tm == "AIR":
+        for c in checks:
+            if c.get("code") in _S7CM_SEA_CODES and c.get("status") != "SKIP":
+                c["status"] = "SKIP"
+                c["message"] = "transport_mode_mismatch: AIR shipment (AWB present) - ocean rule skipped."
+    return checks
+
+
+def _s7cm_fix_presence(checks, data):
+    inv = data.get("invoice") if isinstance(data, dict) else None
+    if not isinstance(inv, dict):
+        return checks
+    f = _s7cm_get_fields(inv)
+    if not isinstance(f, dict):
+        return checks
+    has_country_dest = False
+    for k in ("country_of_final_destination", "destination_country", "country_of_destination"):
+        e = f.get(k)
+        if isinstance(e, dict) and e.get("value"):
+            has_country_dest = True
+            break
+    if not has_country_dest:
+        return checks
+    for c in checks:
+        if c.get("code") == "PRESENCE_INVOICE_SECONDARY" and c.get("status") == "WARNING":
+            msg = str(c.get("message", ""))
+            if "port_of_discharge" in msg:
+                new_msg = _s7cm_re.sub(r"(?:,\s*)?port_of_discharge(?:,\s*)?", ", ", msg)
+                new_msg = _s7cm_re.sub(r"missing:\s*,", "missing: ", new_msg)
+                new_msg = _s7cm_re.sub(r",\s*\.", ".", new_msg).strip()
+                if "missing:" in new_msg:
+                    after = new_msg.split("missing:", 1)[1].strip(" .;,")
+                    if not after:
+                        c["status"] = "PASS"
+                        c["message"] = "Commercial Invoice mandatory fields present (country of destination specified)."
+                    else:
+                        c["message"] = new_msg
+                else:
+                    c["status"] = "PASS"
+                    c["message"] = "Commercial Invoice mandatory fields present."
+    return checks
+
+
+_S7CM_PREV_RUN_CROSS = run_cross_match
+
+
+def run_cross_match(extracted_data, all_text="", *args, **kwargs):
+    result = _S7CM_PREV_RUN_CROSS(extracted_data, all_text, *args, **kwargs)
+    try:
+        if isinstance(result, dict) and isinstance(result.get("checks"), list):
+            result["checks"] = _s7cm_filter_transport(result["checks"], extracted_data)
+            result["checks"] = _s7cm_fix_presence(result["checks"], extracted_data)
+            if "_derive" in globals():
+                try:
+                    status, risk, summary = _derive(result["checks"])
+                    result["status"] = status
+                    result["risk_score"] = risk
+                    result["executive_summary"] = summary
+                    result["errors"] = [
+                        {"rule": c["rule"], "code": c["code"], "field": c["field"],
+                         "type": c["status"], "message": c["message"],
+                         "confidence": c.get("confidence", 1.0)}
+                        for c in result["checks"] if c["status"] not in ("PASS", "SKIP")
+                    ]
+                except Exception:
+                    pass
+    except Exception as exc:
+        logger.warning("[cross] source=s7cm confidence=0.00 decision_reason=%s | skipped", exc)
+    return result
+# ===== END SAFE APPEND v7 =====

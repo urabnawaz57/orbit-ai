@@ -420,12 +420,19 @@ def _base_run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
             rule("RULE_MC99_02", mc02)
 
             def mc03():
-                aw = re.search(r"(?i)\bgross\s+w(?:t|eight)?[:\s]*([\d.]+)", awb_text)
-                iv = _gv(data.get("invoice"), "gross_weight")
-                if eng("RULE_MC99_03", aw.group(1) if aw else "", iv):
+                # MC99_03 gross-weight anchor v2
+                awv = _gv(data.get("air_waybill"), "gross_weight")
+                if not awv:
+                    mm = re.search(r"(?i)\bgross[\s_]+w(?:t|eight)?\s*[:=]?\s*([\d][\d,]*\.?\d*)", awb_text)
+                    if mm:
+                        awv = mm.group(1).replace(",", "")
+                if not awv:
+                    awv = _gv(data.get("bill_of_lading"), "gross_weight")
+                iv = _gv(data.get("invoice"), "gross_weight") or _gv(data.get("packing_list"), "gross_weight")
+                if eng("RULE_MC99_03", awv, iv):
                     return
-                if aw and iv and abs(float(aw.group(1)) - _num(iv)) > 0.1:
-                    add("RULE_MC99_03", "CRITICAL_FAIL", "AWB weight conflicts with commercial docs (MC99 Art 10).")
+                if awv and iv and abs(_num(awv) - _num(iv)) > 0.1:
+                    add("RULE_MC99_03", "CRITICAL_FAIL", "AWB gross weight conflicts with commercial docs (MC99 Art 10).")
             rule("RULE_MC99_03", mc03)
 
             def mc04():
@@ -1814,3 +1821,70 @@ def run_catalog_checks(data, all_text="", lc_on=True, disabled=None, **kwargs):
         pass
     return res
 
+
+# ===== SAFE APPEND v7: strict B/L gate for MC99/Air rules in catalog =====
+
+def _s7rc_has_bl_doc(data):
+    if not isinstance(data, dict):
+        return False
+    bl = data.get("bill_of_lading")
+    if not isinstance(bl, dict):
+        return False
+    if str(bl.get("document_type") or "").upper() == "BILL_OF_LADING":
+        return True
+    f = bl.get("fields") if isinstance(bl.get("fields"), dict) else bl
+    if not isinstance(f, dict):
+        return False
+    for k in ("bl_number", "container_number", "seal_number", "vessel_name", "voyage_number"):
+        e = f.get(k)
+        if isinstance(e, dict) and e.get("value"):
+            return True
+    return False
+
+
+def _s7rc_is_air_code(code):
+    cu = str(code or "").upper()
+    if "MC99" in cu:
+        return True
+    if "AWB" in cu or "MAWB" in cu or "HAWB" in cu:
+        return True
+    if "AIR_WAYBILL" in cu or "AIRWAY" in cu:
+        return True
+    if "AIRPORT_OF" in cu or "CHARGEABLE_WEIGHT" in cu:
+        return True
+    return False
+
+
+_S7RC_PREV_RUN_CATALOG = run_catalog_checks
+
+
+def run_catalog_checks(extracted, all_text="", *args, **kwargs):
+    result = _S7RC_PREV_RUN_CATALOG(extracted, all_text, *args, **kwargs)
+    try:
+        if isinstance(result, dict) and isinstance(result.get("checks"), list):
+            if _s7rc_has_bl_doc(extracted):
+                for c in result["checks"]:
+                    rid = c.get("rule_id") or c.get("code")
+                    if _s7rc_is_air_code(rid) and c.get("status") not in ("PASS", "SKIP"):
+                        c["status"] = "SKIP"
+                        c["message"] = ("transport_mode_mismatch: SEA shipment "
+                                        "(B/L present) - MC99/Air rule skipped.")
+                passed = sum(1 for c in result["checks"] if c["status"] == "PASS")
+                warnings = sum(1 for c in result["checks"] if c["status"] == "WARNING")
+                failures = sum(1 for c in result["checks"] if c["status"] == "CRITICAL_FAIL")
+                skipped = sum(1 for c in result["checks"] if c["status"] == "SKIP")
+                result["skipped"] = skipped
+                result["executive_summary"] = {"passed": passed, "warnings": warnings,
+                                                "failures": failures, "skipped": skipped}
+                result["errors"] = [
+                    {"rule": c.get("rule", rid), "field": c.get("field", rid),
+                     "type": c["status"], "message": c["message"], "confidence": 1.0,
+                     "cite": c.get("cite", {})}
+                    for c in result["checks"]
+                    if c["status"] in ("WARNING", "CRITICAL_FAIL")
+                    for rid in [c.get("rule_id") or c.get("code")]
+                ]
+    except Exception as exc:
+        logger.warning("[catalog] source=s7rc confidence=0.00 decision_reason=%s | skipped", exc)
+    return result
+# ===== END SAFE APPEND v7 =====
