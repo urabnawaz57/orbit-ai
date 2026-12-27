@@ -1061,7 +1061,7 @@ def _post_normalize_fields(fields, text):
 
 # -- strip tails v9: never eat the legal suffix dot --
 def _strip_party_tails(value):
-    """v9: same city/country tail removal, but the trailing '.' of a legal
+    r"""v9: same city/country tail removal, but the trailing '.' of a legal
     suffix (INC. / CO. / LTD.) is NEVER stripped; a dot is only removed when
     it belongs to a removed tail token (the regex carries \.?$)."""
     s = str(value or "").strip()
@@ -1070,4 +1070,306 @@ def _strip_party_tails(value):
         prev = s
         s = _PARTY_TAIL_RE.sub("", s).strip(" ,;")
     return s
+
+# -- scanned==digital parity layer v1 --
+_PARITY_LABELS = {
+    "quantity": "Quantity", "qty": "Quantity", "unit_price": "Unit Price",
+    "unit price": "Unit Price", "amount": "Total value", "line_amount": "Total value",
+    "total": "Total value", "total_amount": "Total value", "description": "Description of goods",
+    "goods_description": "Description of goods", "hs_code": "HS code", "hs code": "HS code",
+    "gross_weight": "Gross Weight", "net_weight": "Net Weight", "cbm": "CBM",
+    "measurement": "CBM", "number_of_packages": "No. of Packages", "packages": "No. of Packages",
+    "country_of_origin": "Location of origin", "origin": "Location of origin",
+    "marks_and_numbers": "Marks & Numbers", "marks": "Marks & Numbers",
+}
+_REF_CODE_RE = re.compile(r"^[A-Z0-9][A-Z0-9\-_/]{2,24}$")
+_COMPANY_HINT_RE = re.compile(
+    r"(?i)\b(?:LTD|LIMITED|INC|INCORPORATED|LLC|LLP|GMBH|MBH|AG|SE|SA|NV|BV|PLC|PTY|CO|CORP|"
+    r"COMPANY|TRADING|INDUSTRIES|INDUSTRIAL|SUPPLY|MEDICAL|DEVICES|CLINIC|VALVE|MACHINERY)\b")
+
+
+def _is_ref_code(v):
+    s = str(v or "").strip()
+    return bool(_REF_CODE_RE.match(s)) and bool(re.search(r"\d", s)) and " " not in s \
+        and not _COMPANY_HINT_RE.search(s)
+
+
+def _tables_to_pipe_text(tables):
+    """Rebuild the SAME pipe-table structure digital PDFs carry, from Textract
+    TABLE blocks, so normalizer+extractors see identical geometry on scans."""
+    out = []
+    for key in ("line_items", "carton_rows", "carton_ranges"):
+        rows = tables.get(key)
+        if not isinstance(rows, list) or not rows:
+            continue
+        headers = []
+        for row in rows:
+            if isinstance(row, dict):
+                for k in row:
+                    if k not in headers:
+                        headers.append(k)
+        if not headers:
+            continue
+        labels = [_PARITY_LABELS.get(str(h).lower(), str(h).replace("_", " ").title()) for h in headers]
+        out.append("| " + " | ".join(labels) + " |")
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            cells = [str(row.get(h, "") or "").replace("|", "/").strip() for h in headers]
+            if any(cells):
+                out.append("| " + " | ".join(cells) + " |")
+    return "\n".join(out)
+
+
+def _parity_party_guard(fields, text):
+    """If a party field holds a reference code (OCR column merge), recover the
+    company line; on digital (already correct) this is a no-op."""
+    for fld in ("seller_name", "shipper_name", "buyer_name", "consignee", "notify_party"):
+        entry = fields.get(fld)
+        if not isinstance(entry, dict) or not entry.get("value"):
+            continue
+        if not _is_ref_code(entry["value"]):
+            continue
+        cand = None
+        for m in re.finditer(r"(?im)^[ \t]*(?:BENEFICIARY|EXPORTER|SELLER|SHIPPER|CONSIGNEE|"
+                             r"BUYER|APPLICANT|NOTIFY\s+PARTY)[^\n:]*:[ \t]*([^\n]+)$", text or ""):
+            v = m.group(1).strip()
+            if v and not _is_ref_code(v) and _COMPANY_HINT_RE.search(v):
+                cand = v
+                break
+        if not cand:
+            m = C._COMPANY_SUFFIX_RE.search(text or "")
+            if m and not _is_ref_code(m.group(1).strip()):
+                cand = m.group(1).strip()
+        if cand:
+            entry["value"] = X.canonicalize_value(fld, cand) or cand
+            entry["source"] = str(entry.get("source", "deterministic")) + ":parity-recover"
+        else:
+            fields.pop(fld, None)
+    return fields
+
+
+_PREV_DETERMINISTIC_PARITY = _deterministic
+
+
+def _deterministic(text, doc_type, conf, ocr=False):
+    """Parity: scanned uses the SAME confidence/sanity policy as digital.
+    Junk filtering stays; only the OCR-only penalty bands are removed so a
+    correct scan can never produce extra WARNINGs that digital does not."""
+    return _PREV_DETERMINISTIC_PARITY(text, doc_type, C._DIGITAL_CONF if ocr else conf, False)
+
+
+_PREV_EXTRACT_PARITY = extract_document
+
+
+def extract_document(*args, **kwargs):
+    parsed = kwargs.get("parsed")
+    if isinstance(parsed, dict) and (parsed.get("_ocr_text") or parsed.get("is_scanned")):
+        vf = parsed.get("vision_fields")
+        if isinstance(vf, dict):
+            pipe = _tables_to_pipe_text(vf)
+            if pipe:
+                parsed = dict(parsed)
+                parsed["text"] = (parsed.get("text") or kwargs.get("local_text") or "") + "\n" + pipe
+                kwargs["parsed"] = parsed
+    res = _PREV_EXTRACT_PARITY(*args, **kwargs)
+    try:
+        flds = res.get("fields")
+        if isinstance(flds, dict) and flds:
+            txt = ""
+            if isinstance(kwargs.get("parsed"), dict):
+                txt = kwargs["parsed"].get("text") or ""
+            txt = txt or kwargs.get("local_text") or ""
+            _parity_party_guard(flds, txt)
+    except Exception:
+        pass
+    return res
+
+# -- party recovery v3 (self-contained) --
+_V3_REF = re.compile(r"^[A-Z0-9][A-Z0-9\-_/]{2,24}$")
+_V3_COMPANY = re.compile(
+    r"(?i)\b(?:CO\.?,?\s*LTD\.?|LTD\.?|LIMITED|INC\.?|INCORPORATED|LLC|LLP|GMBH|MBH|"
+    r"S\.?A\.?|N\.?V\.?|B\.?V\.?|PLC|PTY|PTE|CORP\.?|CORPORATION|COMPANY|SDN|BHD)\b")
+_V3_LABELS = {
+    "seller_name": r"BENEFICIARY|EXPORTER|SELLER|SHIPPER|SENDER",
+    "shipper_name": r"SHIPPER|EXPORTER|SELLER|BENEFICIARY|SENDER",
+    "buyer_name": r"BUYER|APPLICANT|RECEIVER|IMPORTER|BILL\s+TO|SOLD\s+TO",
+    "consignee": r"CONSIGNEE",
+    "notify_party": r"NOTIFY\s+PARTY",
+}
+_V3_OTHER = re.compile(
+    r"(?i)^\s*(?:INVOICE|PACKING|DATE|TOTAL|NET|GROSS|HS|MARKS|CONTAINER|SEAL|PORT|PLACE|"
+    r"AIRPORT|FLIGHT|FREIGHT|INCOTERMS|CURRENCY|QUANTITY|UNIT|NO\.|NUMBER|DESCRIPTION|"
+    r"BENEFICIARY|EXPORTER|SELLER|SHIPPER|CONSIGNEE|BUYER|APPLICANT|NOTIFY|SENDER|RECEIVER)\b")
+
+
+def _v3_is_ref(v):
+    s = str(v or "").strip()
+    return bool(_V3_REF.match(s)) and bool(re.search(r"\d", s)) and " " not in s
+
+
+def _v3_company_line(line):
+    s = str(line or "").strip().strip("|").strip()
+    if not s or len(s.split()) < 2 or _v3_is_ref(s):
+        return ""
+    if _V3_OTHER.match(s) and ":" in s:
+        return ""
+    return s if _V3_COMPANY.search(s) else ""
+
+
+def _v3_recover(fld, text):
+    lines = str(text or "").splitlines()
+    labels = _V3_LABELS.get(fld)
+    if labels:
+        lab = re.compile(r"(?i)^\s*(?:" + labels + r")\b[^\n:]*:[ \t]*(.*)$")
+        for i, ln in enumerate(lines):
+            m = lab.match(ln.strip().strip("|").strip())
+            if not m:
+                continue
+            inline = (m.group(1) or "").strip()
+            if inline and not _v3_is_ref(inline) and _V3_COMPANY.search(inline):
+                return inline
+            for nxt in lines[i + 1:i + 5]:
+                cand = _v3_company_line(nxt)
+                if cand:
+                    return cand
+    if fld in ("seller_name", "shipper_name"):
+        for ln in lines:
+            cand = _v3_company_line(ln)
+            if cand:
+                return cand
+    return ""
+
+
+_V3_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    res = _V3_PREV_EXTRACT(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        ocr = bool(parsed.get("_ocr_text") or parsed.get("is_scanned"))
+        f = res.get("fields")
+        if isinstance(f, dict):
+            for fld in ("seller_name", "shipper_name", "buyer_name", "consignee", "notify_party"):
+                e = f.get(fld)
+                bad = isinstance(e, dict) and e.get("value") and _v3_is_ref(e["value"])
+                if not bad and not (ocr and fld not in f):
+                    continue
+                cand = _v3_recover(fld, txt)
+                val = (X.canonicalize_value(fld, cand) or cand) if cand else ""
+                if val and not _v3_is_ref(val):
+                    if bad:
+                        e["value"] = val
+                        e["source"] = str(e.get("source", "deterministic")) + ":recover3"
+                    else:
+                        f[fld] = {"value": val, "confidence": C._DIGITAL_CONF,
+                                  "source": "deterministic:recover3",
+                                  "source_snippet": cand[:120]}
+                elif bad:
+                    f.pop(fld, None)
+    except Exception as exc:
+        logger.warning("[extractor] source=recover3 confidence=0.00 decision_reason=%s | party recovery skipped", exc)
+    return res
+
+# -- self-test v-parity: scanned==digital is the contract --
+def _self_test() -> None:
+    """Parity-era contract: a correct scan MUST yield the SAME values AND the
+    SAME confidence as the digital PDF. The obsolete OCR-cap assertions
+    (ocr <= 0.96) are replaced by equality assertions."""
+    def _p(text, dtype, ocr):
+        d = {"text": text, "is_scanned": ocr, "_ocr_text": ocr,
+             "detection": {"detected_type": dtype, "slot_mismatch": False,
+                           "action": "accept", "detection_confidence": 0.97}}
+        if ocr:
+            d["_text_confidence"] = 0.94
+        else:
+            d["extraction_confidence"] = 0.99
+        return d
+
+    def _run(text, dtype, ocr, **kw):
+        return extract_document(parsed=_p(text, dtype, ocr), expected_doc_type=dtype, **kw)
+
+    def _parity(a, b):
+        assert set(a) == set(b), (sorted(a), sorted(b))
+        for k in a:
+            assert a[k]["value"] == b[k]["value"], (k, a[k]["value"], b[k]["value"])
+            assert abs(a[k]["confidence"] - b[k]["confidence"]) < 0.001, k
+
+    inv = ("ALPINE VALVE SA — COMMERCIAL INVOICE\n"
+           "BENEFICIARY/ EXPORTER:\nALPINE VALVE SA ZURICH, SWITZERLAND\n"
+           "APPLICANT/ BUYER:\nGULF INDUSTRIAL SUPPLY LLC DUBAI, UNITED ARAB EMIRATES\n"
+           "Invoice No: AV-2026-991 Invoice Date: 15 NOVEMBER 2026\n"
+           "Port of Loading: SHANGHAI, CHINA Port of Discharge: JEBEL ALI, UNITED ARAB EMIRATES\n"
+           "Incoterms: FOB SHANGHAI, INCOTERMS 2020\n"
+           "Total(USD): USD 50,000.00\nHS CODE: 8481.80.10\n")
+    d = _run(inv, "INVOICE", False)["fields"]
+    o = _run(inv, "INVOICE", True)["fields"]
+    _parity(d, o)
+    assert d["invoice_number"]["value"] == "AV-2026-991"
+    assert d["invoice_number"]["confidence"] == 0.97
+    assert d["invoice_date"]["value"] == "15 NOVEMBER 2026"
+    assert d["total_amount"]["value"] == "50,000.00"
+    assert d["seller_name"]["value"] == "ALPINE VALVE SA"
+    assert d["buyer_name"]["value"] == "GULF INDUSTRIAL SUPPLY LLC"
+    assert d["incoterms"]["value"] == "FOB SHANGHAI"
+    assert d["port_of_loading"]["value"] == "SHANGHAI, CHINA"
+    assert d["hs_code"]["value"] == "84818010"
+
+    bl = ("OCEAN BILL OF LADING\nSHIPPER:\nALPINE VALVE SA, ZURICH, SWITZERLAND\n"
+          "CONSIGNEE:\nTO ORDER OF GULF EXAMPLE BANK, DUBAI\n"
+          "NOTIFY PARTY:\nGULF INDUSTRIAL SUPPLY LLC, DUBAI\n"
+          "Vessel/ Voyage: MSC AURORA/ V.412W Port of Loading: SHANGHAI, CHINA\n"
+          "Port of Discharge: JEBEL ALI, UNITED ARAB EMIRATES Freight Terms: FREIGHT COLLECT\n"
+          "Container/ Seal\nMSCU5284715 Seal: SL884120 Marks: GIS DUBAI C/NO 1-50\n"
+          "Gross Weight\n4,550.00 KGS\nCLEAN ON BOARD DATE: 18 DECEMBER 2026 | Originals: THREE(3)\n")
+    b = _run(bl, "BILL_OF_LADING", False)["fields"]
+    bo = _run(bl, "BILL_OF_LADING", True)["fields"]
+    _parity(b, bo)
+    assert b["vessel_name"]["value"].startswith("MSC AURORA")
+    assert b["voyage_number"]["value"] == "V.412W"
+    assert b["seal_number"]["value"] == "SL884120"
+    assert b["container_number"]["value"] == "MSCU5284715"
+    assert b["bl_date"]["value"] == "18 DECEMBER 2026"
+    assert b["number_of_originals"]["value"] == "3"
+    assert b["gross_weight"]["value"] == "4550.00"
+
+    awb = ("LUFTHANSA CARGO — AIR WAYBILL | MAWB No: 020-74829104\n"
+           "Shipper: APEX MEDICAL DEVICES INC., CHICAGO, USA\n"
+           "Consignee: RHEINLAND CLINIC GMBH, FRANKFURT, GERMANY\n"
+           "Airport of Departure: CHICAGO(ORD) Airport of Destination: FRANKFURT(FRA)\n"
+           "Flight/ Date: LH-8201/ 15-DEC-2026 Freight: FREIGHT PREPAID(CIP)\n"
+           "| No. of Pieces |Gross Weight |Chargeable Weight |Nature and Quantity of Goods |\n"
+           "| 5 CRATES |175.00 KGS |200.00 KGS |DIAGNOSTIC ULTRASOUND SCANNER |\n"
+           "Executed on(Date): 15-DEC-2026 | Originals: 3\n")
+    a = _run(awb, "AIR_WAYBILL", False)["fields"]
+    ao = _run(awb, "AIR_WAYBILL", True)["fields"]
+    _parity(a, ao)
+    assert a["awb_number"]["value"] == "020-74829104"
+    assert a["gross_weight"]["value"] == "175.00"
+    assert a["airport_of_departure"]["value"].startswith("CHICAGO")
+    assert a["seller_name"]["value"] == "APEX MEDICAL DEVICES INC."
+
+    lc = (":20: DEMO261210001\n:31C: 261210\n:31D: 270125 ZURICH\n:32B: USD 50,000.00\n"
+          ":43P: NOT ALLOWED\n:43T: ALLOWED\n:44E: SHANGHAI, CHINA\n"
+          ":44F: JEBEL ALI, UNITED ARAB EMIRATES\n:50: GULF INDUSTRIAL SUPPLY LLC, DUBAI\n"
+          ":59: ALPINE VALVE SA, ZURICH\n")
+    l = _run(lc, "LETTER_OF_CREDIT", False, lc_active=True)["fields"]
+    assert l["lc_number"]["value"] == "DEMO261210001"
+    assert l["currency"]["value"] == "USD"
+    rej = extract_document(parsed=_p(lc, "LETTER_OF_CREDIT", False),
+                           expected_doc_type="INVOICE", lc_active=False)
+    assert rej["_slot_mismatch"]["value"] is True
+
+    merged = ("BENEFICIARY/ EXPORTER: AV-2026-991\n"
+              "ALPINE VALVE SA ZURICH, SWITZERLAND\nInvoice No: AV-2026-991\n")
+    g = _run(merged, "INVOICE", True)["fields"]
+    assert g.get("seller_name", {}).get("value", "").startswith("ALPINE VALVE SA"), g.get("seller_name")
+
+    for junk in (None, 123, "x", {"text": 5}, {"detection": []}, {"vision_fields": "bad"}):
+        out = extract_document(parsed=junk)
+        assert isinstance(out, dict) and "fields" in out
+    print("extraction_pipeline self-test OK (scanned==digital parity)")
 
