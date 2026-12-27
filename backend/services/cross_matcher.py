@@ -1197,3 +1197,423 @@ def run_cross_match(extracted, all_text="", destination_country="", disabled_rul
     except Exception:
         return res
 
+
+# -- air transport gate v1: sea-only rules never fire on an AIR shipment --
+_AIR_SEA_CODES = {
+    "PRESENCE_BILL_OF_LADING", "PRESENCE_BILL_OF_LADING_SECONDARY",
+    "X12_CONTAINER", "X13_SEAL", "UCP_05_BL_SIGNED", "UCP_06_SHIPPED_ON_BOARD",
+    "ISBP_12_CLEAN_ON_BOARD", "ISBP_13_NO_CHARTER_PARTY",
+}
+_AIR_SEA_RE = re.compile(r"(?i)(VESSEL|VOYAGE|CHARTER|ON_BOARD|_SEAL\b|_CONTAINER\b|BILL_OF_LADING|^BL_)")
+_AIR_NEVER = re.compile(r"(?i)^(RULE_)?MC99")
+
+
+def _ag_fields(res):
+    if not isinstance(res, dict):
+        return {}
+    f = res.get("fields")
+    return f if isinstance(f, dict) else res
+
+
+def _ag_val(f, k):
+    v = f.get(k)
+    return str(v.get("value") or "") if isinstance(v, dict) else (str(v) if v else "")
+
+
+def _ag_is_air(data):
+    d = data or {}
+    bl = _ag_fields(d.get("bill_of_lading"))
+    if bl:
+        return False
+    for res in d.values():
+        if _ag_val(_ag_fields(res), "vessel_name"):
+            return False
+    if "air_waybill" in d:
+        return True
+    for res in d.values():
+        f = _ag_fields(res)
+        if any(_ag_val(f, k) for k in ("airport_of_departure", "airport_of_destination",
+                                       "flight_number", "mawb_number", "awb_number",
+                                       "chargeable_weight")):
+            return True
+    return False
+
+
+def _ag_sea_only(code):
+    c = str(code or "").upper()
+    if _AIR_NEVER.match(c):
+        return False
+    return c in _AIR_SEA_CODES or bool(_AIR_SEA_RE.search(c))
+
+
+def _air_gate_result(res, data):
+    """Post-filter: on AIR, sea-only findings become SKIP; PL/invoice port
+    requirements accept airports; an AWB presence check is added. Sea/LC
+    shipments (B/L present) pass through completely unchanged."""
+    if not isinstance(res, dict) or not _ag_is_air(data):
+        return res
+    d = data or {}
+    awb = _ag_fields(d.get("air_waybill"))
+    checks, errors = list(res.get("checks") or []), list(res.get("errors") or [])
+    out_c, out_e = [], []
+    for c in checks:
+        code = str(c.get("code") or c.get("rule_id") or c.get("rule") or "")
+        msg = str(c.get("message") or "")
+        if _ag_sea_only(code):
+            c = dict(c)
+            c["status"] = "SKIP"
+            c["message"] = "Not applicable: air shipment (transport_mode_mismatch)."
+            out_c.append(c)
+            continue
+        if code.upper().startswith("PRESENCE_") and "missing:" in msg:
+            slot = "packing_list" if "packing list" in msg.lower() else (
+                "invoice" if "invoice" in msg.lower() else "")
+            f = _ag_fields(d.get(slot)) if slot else {}
+            names = [n.strip().rstrip(".") for n in msg.split("missing:", 1)[1].split(",")]
+            keep = []
+            for n in names:
+                if n == "port_of_loading" and (_ag_val(f, "airport_of_departure")
+                                               or _ag_val(awb, "airport_of_departure")):
+                    continue
+                if n == "port_of_discharge" and (_ag_val(f, "airport_of_destination")
+                                                 or _ag_val(awb, "airport_of_destination")):
+                    continue
+                keep.append(n)
+            c = dict(c)
+            if keep:
+                c["message"] = msg.split("missing:", 1)[0] + "missing: " + ", ".join(keep) + "."
+            else:
+                c["status"] = "PASS"
+                c["message"] = msg.split("missing:", 1)[0].strip() + ": satisfied (airports on air shipment)."
+            out_c.append(c)
+            continue
+        out_c.append(c)
+    for e in errors:
+        code = str(e.get("code") or e.get("rule") or "")
+        if _ag_sea_only(code):
+            continue
+        msg = str(e.get("message") or "")
+        if code.upper().startswith("PRESENCE_") and "missing:" in msg:
+            slot = "packing_list" if "packing list" in msg.lower() else (
+                "invoice" if "invoice" in msg.lower() else "")
+            f = _ag_fields(d.get(slot)) if slot else {}
+            names = [n.strip().rstrip(".") for n in msg.split("missing:", 1)[1].split(",")]
+            keep = [n for n in names
+                    if not (n == "port_of_loading" and (_ag_val(f, "airport_of_departure")
+                                                        or _ag_val(awb, "airport_of_departure")))
+                    and not (n == "port_of_discharge" and (_ag_val(f, "airport_of_destination")
+                                                           or _ag_val(awb, "airport_of_destination")))]
+            if not keep:
+                continue
+            e = dict(e)
+            e["message"] = msg.split("missing:", 1)[0] + "missing: " + ", ".join(keep) + "."
+        out_e.append(e)
+    if awb and not any(str(c.get("code", "")).upper() == "PRESENCE_AIR_WAYBILL" for c in out_c):
+        need = [("awb_number", ("awb_number", "mawb_number", "hawb_number")),
+                ("airport_of_departure", ("airport_of_departure",)),
+                ("airport_of_destination", ("airport_of_destination",)),
+                ("gross_weight", ("gross_weight",)),
+                ("shipper_name", ("shipper_name", "seller_name")),
+                ("consignee", ("consignee",))]
+        miss = [label for label, keys in need if not any(_ag_val(awb, k) for k in keys)]
+        out_c.append({"rule": "PRESENCE_AIR_WAYBILL", "rule_id": "PRESENCE_AIR_WAYBILL",
+                      "code": "PRESENCE_AIR_WAYBILL", "field": "Air Waybill",
+                      "name": "Air Waybill mandatory particulars",
+                      "status": "WARNING" if miss else "PASS",
+                      "message": ("Air Waybill missing: " + ", ".join(miss) + ".") if miss
+                      else "Air Waybill mandatory particulars present.",
+                      "confidence": 1.0})
+        if miss:
+            out_e.append({"rule": "PRESENCE_AIR_WAYBILL", "code": "PRESENCE_AIR_WAYBILL",
+                          "field": "Air Waybill", "type": "WARNING",
+                          "message": "Air Waybill missing: " + ", ".join(miss) + ".",
+                          "confidence": 1.0})
+    fails = sum(1 for e in out_e if e.get("type") == "CRITICAL_FAIL")
+    warns = sum(1 for e in out_e if e.get("type") in ("WARNING", "INFO"))
+    res = dict(res)
+    res["checks"], res["errors"] = out_c, out_e
+    res["executive_summary"] = {"passed": sum(1 for c in out_c if c.get("status") == "PASS"),
+                                "warnings": warns, "failures": fails,
+                                "skipped": sum(1 for c in out_c if c.get("status") == "SKIP")}
+    if "status" in res:
+        res["status"] = "FAILED" if fails else ("REVIEW" if warns else "PASSED")
+    if "risk_score" in res:
+        res["risk_score"] = min(100, fails * 30 + warns * 10)
+    return res
+
+_AIRGATE_PREV_RUN = run_cross_match
+
+
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None):
+    res = _AIRGATE_PREV_RUN(extracted, all_text, destination_country, disabled_rules)
+    try:
+        return _air_gate_result(res, extracted)
+    except Exception:
+        return res
+
+
+# -- date parse normalization v2: always (date, meta); period/day-first formats --
+import datetime as _dt2
+
+_DP_MONTHS = {m.lower(): i for i, m in enumerate(
+    ["January", "February", "March", "April", "May", "June", "July",
+     "August", "September", "October", "November", "December"], 1)}
+for _i, _m in enumerate(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul",
+                         "Aug", "Sep", "Sept", "Oct", "Nov", "Dec"], 1):
+    _DP_MONTHS.setdefault(_m.lower(), _i)
+_DP_FORMATS = ("%B %d. %Y", "%B %d, %Y", "%B %d %Y", "%b %d. %Y", "%b %d, %Y",
+               "%b %d %Y", "%d %B %Y", "%d %b %Y", "%d %B. %Y", "%d %b. %Y",
+               "%d-%B-%Y", "%d-%b-%Y", "%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y",
+               "%d.%m.%Y", "%d-%m-%Y", "%m/%d/%Y")
+
+
+def _dp_make(mon, day, year):
+    n = _DP_MONTHS.get(str(mon).lower().rstrip("."))
+    if not n:
+        return None
+    try:
+        return _dt2.date(int(year), n, int(day))
+    except (TypeError, ValueError):
+        return None
+
+
+_DP_PREV_PARSE = _parse_date
+
+
+def _parse_date(value):
+    """Contract: SUCCESS -> tuple (datetime.date, meta); FAILURE -> None.
+    Legacy bare-date returns are wrapped, so tuple-unpacking callers can never
+    crash; month-name-with-period and day-first wording now parse on both
+    scanned and digital text."""
+    try:
+        res = _DP_PREV_PARSE(value)
+    except Exception:
+        res = None
+    if isinstance(res, (tuple, list)) and res:
+        first = res[0]
+        if isinstance(first, _dt2.datetime):
+            first = first.date()
+        if isinstance(first, _dt2.date):
+            return (first, res[1] if len(res) > 1 else "legacy")
+    elif isinstance(res, _dt2.datetime):
+        return (res.date(), "legacy-datetime")
+    elif isinstance(res, _dt2.date):
+        return (res, "legacy-date")
+    s = re.sub(r"\s{2,}", " ", str(value or "").strip())
+    if not s:
+        return None
+    for f in _DP_FORMATS:
+        try:
+            return (_dt2.datetime.strptime(s, f).date(), f)
+        except ValueError:
+            continue
+    m = re.match(r"(?i)^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?[.,]?\s*(\d{4})$", s)
+    if m:
+        d = _dp_make(m.group(1), m.group(2), m.group(3))
+        if d:
+            return (d, "month-first")
+    m = re.match(r"(?i)^(\d{1,2})(?:st|nd|rd|th)?[\s\-/.]+([A-Za-z]{3,9})\.?[\s\-/.]*(\d{4})$", s)
+    if m:
+        d = _dp_make(m.group(2), m.group(1), m.group(3))
+        if d:
+            return (d, "day-first")
+    return None
+
+
+# -- universal date tokenizer v3: separator/order agnostic, calendar-validated --
+import datetime as _dt3
+
+_DP_MON = {}
+for _i, _n in enumerate(["January","February","March","April","May","June","July",
+                         "August","September","October","November","December"], 1):
+    _DP_MON[_n.lower()] = _i
+    _DP_MON[_n[:3].lower()] = _i
+_DP_MON["sept"] = 9
+
+
+def _dp_month(name):
+    return _DP_MON.get(str(name or "").strip().rstrip(".").lower())
+
+
+def _dp_mk(y, m, d):
+    try:
+        return _dt3.date(int(y), int(m), int(d))
+    except (TypeError, ValueError):
+        return None
+
+
+def _dp_year(y):
+    y = int(y)
+    if y < 100:
+        return 2000 + y if y <= 69 else 1900 + y
+    return y
+
+
+def _dp_universal(value):
+    """Any separator, any order, month names or numbers; None if not a real date."""
+    t = re.sub(r"\s+", " ", str(value or "").strip())
+    if not t:
+        return None
+    t = re.sub(r"(?i)\b(\d{1,2})(?:st|nd|rd|th)\b", r"\1", t)
+    t = re.sub(r"\s*,\s*", ", ", t)
+    t = re.sub(r"\s{2,}", " ", t).strip()
+    m = re.fullmatch(r"(\d{4})(\d{2})(\d{2})", t)
+    if m:
+        return _dp_mk(m[1], m[2], m[3])
+    m = re.fullmatch(r"(\d{4})[-/. ](\d{1,2})[-/. ](\d{1,2})", t)
+    if m:
+        return _dp_mk(m[1], m[2], m[3])
+    m = re.fullmatch(r"(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{2,4})", t)
+    if m:
+        a, b, y = int(m[1]), int(m[2]), _dp_year(m[3])
+        if a > 12 and b <= 12:
+            return _dp_mk(y, b, a)
+        if b > 12 and a <= 12:
+            return _dp_mk(y, a, b)
+        return _dp_mk(y, b, a)
+    m = re.fullmatch(r"(?i)([A-Za-z]{3,9})\.?,?\s*(\d{1,2})[.,]?\s*(\d{4})", t)
+    if m:
+        mo = _dp_month(m[1])
+        if mo:
+            return _dp_mk(m[3], mo, m[2])
+    m = re.fullmatch(r"(?i)(\d{1,2})[\s\-/.]*([A-Za-z]{3,9})\.?[\s\-/.]*(\d{2,4})", t)
+    if m:
+        mo = _dp_month(m[2])
+        if mo:
+            return _dp_mk(_dp_year(m[3]), mo, m[1])
+    return None
+
+
+_DP_PREV_V3 = _parse_date
+
+
+def _parse_date(value):
+    """Contract: success -> (datetime.date, numeric_confidence); failure -> None.
+    Legacy results are honoured first; otherwise the universal tokenizer runs."""
+    try:
+        res = _DP_PREV_V3(value)
+    except Exception:
+        res = None
+    d, meta = None, 0.97
+    if isinstance(res, (tuple, list)) and res:
+        d = res[0]
+        if len(res) > 1 and isinstance(res[1], (int, float)):
+            meta = float(res[1])
+    elif isinstance(res, (_dt3.datetime, _dt3.date)):
+        d = res
+    if isinstance(d, _dt3.datetime):
+        d = d.date()
+    if isinstance(d, _dt3.date):
+        return (d, meta)
+    u = _dp_universal(value)
+    return (u, 0.97) if u else None
+
+
+# -- date contract v4: legacy datetime type preserved + flat/nested X05 --
+import datetime as _dt4
+
+_DP_PREV_V4 = _parse_date
+
+
+def _parse_date(value):
+    """SUCCESS -> (datetime.datetime, numeric_confidence); FAILURE -> None.
+    datetime is a subclass of date, so isinstance checks and date arithmetic
+    both keep working exactly as the original rules expect."""
+    try:
+        res = _DP_PREV_V4(value)
+    except Exception:
+        res = None
+    d, meta = None, 0.97
+    if isinstance(res, (tuple, list)) and res:
+        d = res[0]
+        if len(res) > 1 and isinstance(res[1], (int, float)):
+            meta = float(res[1])
+    elif isinstance(res, (_dt4.datetime, _dt4.date)):
+        d = res
+    if isinstance(d, _dt4.datetime):
+        return (d, meta)
+    if isinstance(d, _dt4.date):
+        return (_dt4.datetime(d.year, d.month, d.day), meta)
+    u = _dp_universal(value)
+    if u:
+        return (_dt4.datetime(u.year, u.month, u.day), 0.97)
+    return None
+
+
+def _x5_fields(res):
+    """cross_matcher/rules_catalog receive FLAT maps; pipeline nests 'fields'."""
+    if not isinstance(res, dict):
+        return {}
+    f = res.get("fields")
+    return f if isinstance(f, dict) else res
+
+
+def _x5_date(v):
+    if isinstance(v, dict):
+        v = v.get("value")
+    if isinstance(v, _dt4.datetime):
+        return v
+    if isinstance(v, _dt4.date):
+        return _dt4.datetime(v.year, v.month, v.day)
+    r = _parse_date(v)
+    return r[0] if r else None
+
+
+_X5_PREV_RUN = run_cross_match
+
+
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None):
+    res = _X5_PREV_RUN(extracted, all_text, destination_country, disabled_rules)
+    try:
+        d = extracted or {}
+        checks = [c for c in (res.get("checks") or [])
+                  if str(c.get("code") or c.get("rule_id") or "") != "X05_DATE_HIERARCHY"]
+        errors = [e for e in (res.get("errors") or [])
+                  if str(e.get("code") or e.get("rule") or "") != "X05_DATE_HIERARCHY"]
+        inv = _x5_date(_x5_fields(d.get("invoice")).get("invoice_date"))
+        pl = _x5_date(_x5_fields(d.get("packing_list")).get("packing_date")) or inv
+        tr = None
+        for slot, keys in (("bill_of_lading", ("bl_date", "clean_on_board_date")),
+                           ("air_waybill", ("executed_date", "flight_date", "bl_date"))):
+            for k in keys:
+                tr = _x5_date(_x5_fields(d.get(slot)).get(k))
+                if tr:
+                    break
+            if tr:
+                break
+        air = bool(d.get("air_waybill")) and not d.get("bill_of_lading")
+        label = "AWB" if air else "B/L"
+        if tr and (inv or pl):
+            docs = [x for x in (inv, pl) if x]
+            bad = [x for x in docs if tr < x and not (air and (x - tr).days <= 21)]
+            if bad:
+                status = "CRITICAL_FAIL"
+                msg = f"{label} date precedes invoice/packing date (UCP 600 Art 14c risk)."
+            else:
+                status = "PASS"
+                msg = f"Date hierarchy consistent ({label} on/after invoice/packing)."
+        else:
+            status, msg = "SKIP", "Date hierarchy: insufficient dates (skipped)."
+        checks.append({"rule": "X05_DATE_HIERARCHY", "rule_id": "X05_DATE_HIERARCHY",
+                       "code": "X05_DATE_HIERARCHY", "field": "Date hierarchy",
+                       "name": "X05_DATE_HIERARCHY", "status": status,
+                       "message": msg, "confidence": 1.0})
+        if status == "CRITICAL_FAIL":
+            errors.append({"rule": "X05_DATE_HIERARCHY", "code": "X05_DATE_HIERARCHY",
+                           "field": "Date hierarchy", "type": "CRITICAL_FAIL",
+                           "message": msg, "confidence": 1.0})
+        fails = sum(1 for e in errors if e.get("type") == "CRITICAL_FAIL")
+        warns = sum(1 for e in errors if e.get("type") in ("WARNING", "INFO"))
+        out = dict(res)
+        out["checks"], out["errors"] = checks, errors
+        out["executive_summary"] = {"passed": sum(1 for c in checks if c.get("status") == "PASS"),
+                                    "warnings": warns, "failures": fails,
+                                    "skipped": sum(1 for c in checks if c.get("status") == "SKIP")}
+        if "status" in out:
+            out["status"] = "FAILED" if fails else ("REVIEW" if warns else "PASSED")
+        if "risk_score" in out:
+            out["risk_score"] = min(100, fails * 30 + warns * 10)
+        return out
+    except Exception:
+        return res
+

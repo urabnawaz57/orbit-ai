@@ -466,7 +466,7 @@ def _reject(doc_type: str, expected: str, reason: str, action: str = "reject",
                               "absence_is_critical": True}}
 
 
-def extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "",
+def _base_extract_document(file_bytes: bytes = b"", path: str = "", mime_type: str = "",
                      local_text: str = "", is_scanned: bool = False,
                      expected_doc_type: str = "INVOICE", slot: str = "invoice",
                      parsed: Optional[Dict[str, Any]] = None,
@@ -993,10 +993,10 @@ def _post_normalize_fields(fields, text):
     return fields
 
 
-_PREV_EXTRACT_DOCUMENT_V6 = extract_document
+# [disabled-recursive] _PREV_EXTRACT_DOCUMENT_V6 = extract_document
 
 
-def extract_document(*args, **kwargs):
+def _dead_extract_1(*args, **kwargs):
     res = _PREV_EXTRACT_DOCUMENT_V6(*args, **kwargs)
     try:
         parsed = kwargs.get("parsed") or {}
@@ -1159,10 +1159,10 @@ def _deterministic(text, doc_type, conf, ocr=False):
     return _PREV_DETERMINISTIC_PARITY(text, doc_type, C._DIGITAL_CONF if ocr else conf, False)
 
 
-_PREV_EXTRACT_PARITY = extract_document
+# [disabled-recursive] _PREV_EXTRACT_PARITY = extract_document
 
 
-def extract_document(*args, **kwargs):
+def _dead_extract_2(*args, **kwargs):
     parsed = kwargs.get("parsed")
     if isinstance(parsed, dict) and (parsed.get("_ocr_text") or parsed.get("is_scanned")):
         vf = parsed.get("vision_fields")
@@ -1241,10 +1241,10 @@ def _v3_recover(fld, text):
     return ""
 
 
-_V3_PREV_EXTRACT = extract_document
+# [disabled-recursive] _V3_PREV_EXTRACT = extract_document
 
 
-def extract_document(*args, **kwargs):
+def _dead_extract_3(*args, **kwargs):
     res = _V3_PREV_EXTRACT(*args, **kwargs)
     try:
         parsed = kwargs.get("parsed")
@@ -1372,4 +1372,452 @@ def _self_test() -> None:
         out = extract_document(parsed=junk)
         assert isinstance(out, dict) and "fields" in out
     print("extraction_pipeline self-test OK (scanned==digital parity)")
+
+
+# -- air-fix v1: party header fragments + strict gross/chargeable anchor --
+C._HEADER_JUNK.update({
+    "details/ company", "details/company", "details company", "details",
+    "sender details", "receiver details", "sender details/ company",
+    "receiver details/ company", "company name/address", "company name / address",
+    "company name", "company", "name/address", "name / address",
+})
+_PFRAG_RE = re.compile(
+    r"(?i)^(?:sender\s+|receiver\s+)?(?:details?\s*/?\s*company|company\s*name\s*/?\s*address|"
+    r"company\s*name|sender\s*details?|receiver\s*details?|details?|company|name\s*/?\s*address)\s*:?$")
+_PLAB = {
+    "seller_name": r"BENEFICIARY|EXPORTER|SELLER|SHIPPER|SENDER",
+    "shipper_name": r"SHIPPER|EXPORTER|SELLER|BENEFICIARY|SENDER",
+    "buyer_name": r"BUYER|APPLICANT|RECEIVER|IMPORTER|BILL\s+TO|SOLD\s+TO",
+    "consignee": r"CONSIGNEE",
+    "notify_party": r"NOTIFY\s+PARTY",
+}
+_PCMP = re.compile(
+    r"(?i)\b(?:CO\.?,?\s*LTD\.?|LTD\.?|LIMITED|INC\.?|INCORPORATED|LLC|LLP|GMBH|MBH|"
+    r"S\.?A\.?|N\.?V\.?|B\.?V\.?|PLC|PTY|PTE|CORP\.?|CORPORATION|COMPANY|SDN|BHD|"
+    r"MEDICAL|DEVICES|CLINIC|VALVE|MACHINERY|INDUSTRIAL|SUPPLY|TRADING)\b")
+_POTHER = re.compile(
+    r"(?i)^\s*(?:INVOICE|PACKING|DATE|TOTAL|NET|GROSS|HS|MARKS|CONTAINER|SEAL|PORT|PLACE|"
+    r"AIRPORT|FLIGHT|FREIGHT|INCOTERMS|CURRENCY|QUANTITY|UNIT|NO\.|NUMBER|DESCRIPTION)\b")
+
+
+def _pfrag(v):
+    return bool(_PFRAG_RE.match(str(v or "").strip()))
+
+
+def _pcompany_line(line):
+    s = str(line or "").strip().strip("|").strip()
+    if not s or len(s.split()) < 2 or _pfrag(s):
+        return ""
+    if _POTHER.match(s) and ":" in s:
+        return ""
+    return s if _PCMP.search(s) else ""
+
+
+def _precover(fld, text):
+    lines = str(text or "").splitlines()
+    lab = _PLAB.get(fld)
+    if lab:
+        rx = re.compile(r"(?i)^\s*(?:" + lab + r")\b[^\n:]*:[ \t]*(.*)$")
+        for i, ln in enumerate(lines):
+            m = rx.match(ln.strip().strip("|").strip())
+            if not m:
+                continue
+            inl = (m.group(1) or "").strip()
+            if inl and not _pfrag(inl) and _PCMP.search(inl):
+                return inl
+            for nxt in lines[i + 1:i + 5]:
+                c = _pcompany_line(nxt)
+                if c:
+                    return c
+    if fld in ("seller_name", "shipper_name"):
+        for ln in lines:
+            c = _pcompany_line(ln)
+            if c:
+                return c
+    return ""
+
+
+def _pipe_rows(text):
+    rows = []
+    for line in str(text or "").splitlines():
+        if "|" not in line:
+            continue
+        prot = line.replace("\\|", "\x00")
+        cells = [c.replace("\x00", "|").strip() for c in prot.split("|")]
+        cells = [c for c in cells if c]
+        if cells:
+            rows.append(cells)
+    return rows
+
+
+_WNUM = re.compile(r"(-?\d[\d,]*\.?\d*)\s*(KGS?|KG|LBS?|LB|MT|TONS?)?", re.I)
+
+
+def _wkg(cell):
+    m = _WNUM.search(str(cell or ""))
+    if not m:
+        return None
+    n = float(m.group(1).replace(",", ""))
+    u = (m.group(2) or "").upper()
+    if u in ("MT", "TON", "TONS"):
+        n *= 1000.0
+    elif u in ("LB", "LBS"):
+        n *= 0.45359237
+    return f"{n:.2f}"
+
+
+def _anchor_air_weights(fields, text):
+    """Only when BOTH 'Gross Weight' and 'Chargeable Weight' columns exist
+    (i.e. an Air Waybill). Sea tables have no chargeable column -> untouched."""
+    rows = _pipe_rows(text)
+    hi = gi = ci = None
+    for k, r in enumerate(rows):
+        low = [c.lower() for c in r]
+        g = next((i for i, c in enumerate(low) if "gross weight" in c), None)
+        ch = next((i for i, c in enumerate(low) if "chargeable weight" in c), None)
+        if g is not None and ch is not None:
+            hi, gi, ci = k, g, ch
+            break
+    if hi is None:
+        return fields
+    n = len(rows[hi])
+    for r in rows[hi + 1:]:
+        if len(r) != n:
+            continue
+        g, c = _wkg(r[gi]), _wkg(r[ci])
+        if g:
+            e = fields.get("gross_weight")
+            if not isinstance(e, dict) or e.get("value") != g:
+                fields["gross_weight"] = {"value": g, "confidence": C._DIGITAL_CONF,
+                                          "source": "deterministic:gross-anchor",
+                                          "source_snippet": r[gi][:120]}
+        if c:
+            e = fields.get("chargeable_weight")
+            if not isinstance(e, dict) or e.get("value") != c:
+                fields["chargeable_weight"] = {"value": c, "confidence": C._DIGITAL_CONF,
+                                               "source": "deterministic:chargeable-anchor",
+                                               "source_snippet": r[ci][:120]}
+        break
+    return fields
+
+
+# [disabled-recursive] _AIRFIX_PREV = extract_document
+
+
+def _dead_extract_4(*args, **kwargs):
+    res = _AIRFIX_PREV(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        if isinstance(f, dict):
+            _anchor_air_weights(f, txt)
+            for fld in ("seller_name", "shipper_name", "buyer_name", "consignee", "notify_party"):
+                e = f.get(fld)
+                if isinstance(e, dict) and e.get("value") and _pfrag(e["value"]):
+                    cand = _precover(fld, txt)
+                    val = (X.canonicalize_value(fld, cand) or cand) if cand else ""
+                    if val and not _pfrag(val):
+                        e["value"] = val
+                        e["source"] = str(e.get("source", "deterministic")) + ":frag-recover"
+                    else:
+                        f.pop(fld, None)
+    except Exception as exc:
+        logger.warning("[extractor] source=air-fix confidence=0.00 decision_reason=%s | skipped", exc)
+    return res
+
+# -- scanned==digital parity post-processor v1 --
+def _post_normalize_fields(fields, text):
+    """Post-extraction cleanup: strip party header fragments, recover
+    company names, normalize weights/amounts. Idempotent (no-op on correct data)."""
+    if not isinstance(fields, dict):
+        return fields
+    # 1) Reference-code rejection: if seller_name/shipper/buyer/consignee/notify
+    # holds a pure alphanumeric code (AV-2026-991), recover the next company line.
+    _PARTY_FIELDS = ("seller_name", "shipper_name", "buyer_name", "consignee", "notify_party")
+    _REF_RE = re.compile(r"^[A-Z0-9\-_/]{3,30}$")
+    _COMPANY_RE = re.compile(
+        r"(?i)\b(?:LTD|LIMITED|INC|INCORPORATED|LLC|LLP|GMBH|MBH|S\.?A\.?|N\.?V\.?|B\.?V\.?|"
+        r"PLC|PTY|PTE|CORP|CORPORATION|COMPANY|SDN|BHD|AG|KG)\b")
+    _LABELS = {
+        "seller_name": r"BENEFICIARY|EXPORTER|SELLER|SHIPPER|SENDER",
+        "shipper_name": r"SHIPPER|EXPORTER|SELLER|BENEFICIARY|SENDER",
+        "buyer_name": r"BUYER|APPLICANT|RECEIVER|IMPORTER|BILL\s+TO|SOLD\s+TO",
+        "consignee": r"CONSIGNEE",
+        "notify_party": r"NOTIFY\s+PARTY",
+    }
+    _OTHER_LABEL_RE = re.compile(
+        r"(?i)^\s*(?:INVOICE|PACKING|DATE|TOTAL|NET|GROSS|HS|MARKS|CONTAINER|SEAL|PORT|PLACE|"
+        r"AIRPORT|FLIGHT|FREIGHT|INCOTERMS|CURRENCY|QUANTITY|UNIT|NO\.|NUMBER|DESCRIPTION|"
+        r"BENEFICIARY|EXPORTER|SELLER|SHIPPER|CONSIGNEE|BUYER|APPLICANT|NOTIFY|SENDER|RECEIVER)\b")
+    
+    def is_ref(v):
+        s = str(v or "").strip()
+        return bool(_REF_RE.match(s)) and bool(re.search(r"\d", s)) and " " not in s
+    
+    def company_line(line):
+        s = str(line or "").strip().strip("|").strip()
+        if not s or len(s.split()) < 2 or is_ref(s):
+            return ""
+        if _OTHER_LABEL_RE.match(s) and ":" in s:
+            return ""
+        return s if _COMPANY_RE.search(s) else ""
+    
+    def recover(fld, txt):
+        lines = str(txt or "").splitlines()
+        labels = _LABELS.get(fld)
+        if labels:
+            rx = re.compile(r"(?i)^\s*(?:" + labels + r")\b[^\n:]*:[ \t]*(.*)$")
+            for i, ln in enumerate(lines):
+                m = rx.match(ln.strip().strip("|").strip())
+                if not m:
+                    continue
+                inl = (m.group(1) or "").strip()
+                if inl and not is_ref(inl) and _COMPANY_RE.search(inl):
+                    return inl
+                for nxt in lines[i + 1:i + 5]:
+                    c = company_line(nxt)
+                    if c:
+                        return c
+        if fld in ("seller_name", "shipper_name"):
+            for ln in lines:
+                c = company_line(ln)
+                if c:
+                    return c
+        return ""
+    
+    for fld in _PARTY_FIELDS:
+        e = fields.get(fld)
+        bad = isinstance(e, dict) and e.get("value") and is_ref(e["value"])
+        if not bad:
+            continue
+        cand = recover(fld, text)
+        val = (canonicalize_value(fld, cand) or cand) if cand else ""
+        if val and not is_ref(val):
+            e["value"] = val
+            e["source"] = str(e.get("source", "deterministic")) + ":post-normalize"
+        else:
+            fields.pop(fld, None)
+    
+    # 2) Strip header-junk fragments (details/ Company, etc.)
+    _FRAG_RE = re.compile(
+        r"(?i)^(?:sender\s+|receiver\s+)?(?:details?\s*/?\s*company|company\s*name\s*/?\s*address|"
+        r"company\s*name|sender\s*details?|receiver\s*details?|details?|company|name\s*/?\s*address)\s*:?$")
+    for fld in _PARTY_FIELDS:
+        e = fields.get(fld)
+        if isinstance(e, dict) and e.get("value") and _FRAG_RE.match(str(e["value"]).strip()):
+            fields.pop(fld, None)
+    
+    return fields
+
+
+# [disabled-recursive] _PREV_EXTRACT_PARITY = extract_document
+
+
+def _dead_extract_5(*args, **kwargs):
+    res = _PREV_EXTRACT_PARITY(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        if isinstance(f, dict):
+            _post_normalize_fields(f, txt)
+    except Exception:
+        pass
+    return res
+
+# -- FINAL consolidated wrapper (single chain, no recursion) --
+_FIN_PARTY = ("seller_name","shipper_name","buyer_name","consignee","notify_party","applicant","beneficiary","shipper","consignee_to_order")
+_FIN_TAILS = ("UNITED ARAB EMIRATES","UNITED STATES","UNITED KINGDOM","SWITZERLAND","NETHERLANDS","GERMANY","FRANCE","SPAIN","ITALY","AUSTRIA","BELGIUM","POLAND","CHINA","JAPAN","INDIA","PAKISTAN","TURKEY","EGYPT","USA","UAE","UK","CHICAGO","FRANKFURT","DUBAI","ZURICH","GENEVA","BASEL","BERN","LAUSANNE","HAMBURG","BERLIN","MUNICH","COLOGNE","VIENNA","MILAN","ROME","MADRID","LISBON","PARIS","LONDON","ROTTERDAM","AMSTERDAM","ANTWERP","SHANGHAI","BEIJING","SHENZHEN","NINGBO","QINGDAO","TOKYO","OSAKA","SEOUL","BUSAN","SINGAPORE","MUMBAI","DELHI","CHENNAI","KARACHI","LAHORE","ISTANBUL","CAIRO","JEDDAH","RIYADH","DOHA","KUWAIT","MUSCAT","MANAMA","JEBEL ALI","ABU DHABI","SHARJAH","NEW YORK","LOS ANGELES","MIAMI","HOUSTON","BOSTON","SEATTLE","CHICAGO IL")
+_FIN_TAIL_RE = re.compile(r"(?:,\s*|\s+)(?:" + "|".join(sorted(set(_FIN_TAILS), key=len, reverse=True)) + r")\.?$", re.I)
+_FIN_SUFFIX_RE = re.compile(r"(?i)\b(LTD\.?|LIMITED|INC\.?|INCORPORATED|LLC|LLP|GMBH|MBH|AG|SE|SA|NV|BV|B\.V\.|PLC|PTY|CO\.?)(?![A-Za-z0-9])")
+_FIN_PLACE = {"CHICAGO","USA","US","UAE","DUBAI","FRANKFURT","GERMANY","ZURICH","SWITZERLAND","ROTTERDAM","AMSTERDAM","NETHERLANDS","HAMBURG","BERLIN","MUNICH","VIENNA","AUSTRIA","PARIS","FRANCE","LONDON","UK","SHANGHAI","CHINA","TOKYO","JAPAN","SEOUL","KOREA","SINGAPORE","MILAN","ROME","ITALY","MADRID","SPAIN","LISBON","PORTUGAL","ANTWERP","BELGIUM","GENEVA","BASEL","LAUSANNE","BERN","JEBEL","ALI","DOHA","QATAR","KUWAIT","RIYADH","JEDDAH","KARACHI","PAKISTAN","MUMBAI","DELHI","INDIA","CAIRO","EGYPT","ISTANBUL","TURKEY","NEW","YORK","LOS","ANGELES","MIAMI","HOUSTON","BOSTON","SEATTLE"}
+_FIN_REF_RE = re.compile(r"^[A-Z0-9][A-Z0-9\-_/]{2,24}$")
+_FIN_FRAG_RE = re.compile(r"(?i)^(?:sender\s+|receiver\s+)?(?:details?\s*/?\s*company|company\s*name\s*/?\s*address|company\s*name|sender\s*details?|receiver\s*details?|details?|company|name\s*/?\s*address)\s*:?$")
+_FIN_COMPANY_RE = re.compile(r"(?i)\b(?:CO\.?,?\s*LTD\.?|LTD\.?|LIMITED|INC\.?|INCORPORATED|LLC|LLP|GMBH|MBH|S\.?A\.?|N\.?V\.?|B\.?V\.?|PLC|PTY|PTE|CORP\.?|CORPORATION|COMPANY|SDN|BHD|MEDICAL|DEVICES|CLINIC|VALVE|MACHINERY|INDUSTRIAL|SUPPLY|TRADING)\b")
+_FIN_LABELS = {"seller_name": r"BENEFICIARY|EXPORTER|SELLER|SHIPPER|SENDER",
+               "shipper_name": r"SHIPPER|EXPORTER|SELLER|BENEFICIARY|SENDER",
+               "buyer_name": r"BUYER|APPLICANT|RECEIVER|IMPORTER|BILL\s+TO|SOLD\s+TO",
+               "consignee": r"CONSIGNEE", "notify_party": r"NOTIFY\s+PARTY"}
+_FIN_OTHER = re.compile(r"(?i)^\s*(?:INVOICE|PACKING|DATE|TOTAL|NET|GROSS|HS|MARKS|CONTAINER|SEAL|PORT|PLACE|AIRPORT|FLIGHT|FREIGHT|INCOTERMS|CURRENCY|QUANTITY|UNIT|NO\.|NUMBER|DESCRIPTION|BENEFICIARY|EXPORTER|SELLER|SHIPPER|CONSIGNEE|BUYER|APPLICANT|NOTIFY|SENDER|RECEIVER)\b")
+_FIN_ISO = re.compile(r"^[A-Z]{4}\d{7}$")
+_FIN_SEAL = re.compile(r"(?i)(?<![A-Za-z0-9])SEAL\s*(?:NO\.?|NUMBER|#)?\s*[:.]?\s*([A-Z0-9][A-Z0-9\-]{2,20})")
+_FIN_WNUM = re.compile(r"(-?\d[\d,]*\.?\d*)\s*(KGS?|KG|LBS?|LB|MT|TONS?)?", re.I)
+
+
+def _fin_strip_tails(v):
+    s = str(v or "").strip(); prev = None
+    while prev != s:
+        prev = s
+        s = _FIN_TAIL_RE.sub("", s).strip(" ,;")
+    return s
+
+
+def _fin_hard_cut(v):
+    s = str(v or "").strip(); last = None
+    for m in _FIN_SUFFIX_RE.finditer(s):
+        last = m
+    if last is None:
+        return s
+    head = s[:last.end()].strip(" ,;")
+    rest = s[last.end():].strip()
+    if not rest or rest.startswith(","):
+        return head
+    toks = [t.strip(" ,;.") for t in re.split(r"[,;]?\s+", rest) if t.strip(" ,;.")]
+    return head if toks and toks[0].upper() in _FIN_PLACE else s
+
+
+def _fin_is_ref(v):
+    s = str(v or "").strip()
+    return bool(_FIN_REF_RE.match(s)) and bool(re.search(r"\d", s)) and " " not in s
+
+
+def _fin_is_frag(v):
+    return bool(_FIN_FRAG_RE.match(str(v or "").strip()))
+
+
+def _fin_company_line(line):
+    s = str(line or "").strip().strip("|").strip()
+    if not s or len(s.split()) < 2 or _fin_is_ref(s) or _fin_is_frag(s):
+        return ""
+    if _FIN_OTHER.match(s) and ":" in s:
+        return ""
+    return s if _FIN_COMPANY_RE.search(s) else ""
+
+
+def _fin_recover(fld, text):
+    lines = str(text or "").splitlines()
+    lab = _FIN_LABELS.get(fld)
+    if lab:
+        rx = re.compile(r"(?i)^\s*(?:" + lab + r")\b[^\n:]*:[ \t]*(.*)$")
+        for i, ln in enumerate(lines):
+            m = rx.match(ln.strip().strip("|").strip())
+            if not m:
+                continue
+            inl = (m.group(1) or "").strip()
+            if inl and not _fin_is_ref(inl) and not _fin_is_frag(inl) and _FIN_COMPANY_RE.search(inl):
+                return inl
+            for nxt in lines[i + 1:i + 5]:
+                c = _fin_company_line(nxt)
+                if c:
+                    return c
+    if fld in ("seller_name", "shipper_name"):
+        for ln in lines:
+            c = _fin_company_line(ln)
+            if c:
+                return c
+    return ""
+
+
+def _fin_rows(text):
+    rows = []
+    for line in str(text or "").splitlines():
+        if "|" not in line:
+            continue
+        prot = line.replace("\\|", "\x00")
+        cells = [c.replace("\x00", "|").strip() for c in prot.split("|")]
+        cells = [c for c in cells if c]
+        if cells:
+            rows.append(cells)
+    return rows
+
+
+def _fin_kg(cell):
+    m = _FIN_WNUM.search(str(cell or ""))
+    if not m:
+        return None
+    n = float(m.group(1).replace(",", ""))
+    u = (m.group(2) or "").upper()
+    if u in ("MT", "TON", "TONS"):
+        n *= 1000.0
+    elif u in ("LB", "LBS"):
+        n *= 0.45359237
+    return "%.2f" % n
+
+
+def _fin_anchor_weights(fields, text):
+    rows = _fin_rows(text); hi = gi = ci = None
+    for k, r in enumerate(rows):
+        low = [c.lower() for c in r]
+        g = next((i for i, c in enumerate(low) if "gross weight" in c), None)
+        ch = next((i for i, c in enumerate(low) if "chargeable weight" in c), None)
+        if g is not None and ch is not None:
+            hi, gi, ci = k, g, ch; break
+    if hi is None:
+        return
+    n = len(rows[hi])
+    for r in rows[hi + 1:]:
+        if len(r) != n:
+            continue
+        g, c = _fin_kg(r[gi]), _fin_kg(r[ci])
+        if g:
+            fields["gross_weight"] = {"value": g, "confidence": C._DIGITAL_CONF,
+                                      "source": "deterministic:gross-anchor", "source_snippet": r[gi][:120]}
+        if c:
+            fields["chargeable_weight"] = {"value": c, "confidence": C._DIGITAL_CONF,
+                                           "source": "deterministic:chargeable-anchor", "source_snippet": r[ci][:120]}
+        break
+
+
+def _fin_seal_guard(fields, text):
+    seal = fields.get("seal_number")
+    if not isinstance(seal, dict) or not seal.get("value"):
+        return
+    sv = re.sub(r"[^A-Z0-9]", "", str(seal["value"]).upper())
+    cont = fields.get("container_number") or {}
+    cv = re.sub(r"[^A-Z0-9]", "", str(cont.get("value", "")).upper())
+    if not (_FIN_ISO.match(sv) or (cv and sv == cv)):
+        return
+    cand = None
+    for m in _FIN_SEAL.finditer(text or ""):
+        c = re.sub(r"[^A-Z0-9\-]", "", m.group(1).upper())
+        if c and not _FIN_ISO.match(c) and c != cv:
+            cand = m.group(1).strip(); break
+    if cand:
+        seal["value"] = cand
+        seal["source"] = str(seal.get("source", "deterministic")) + ":seal-label"
+    else:
+        fields.pop("seal_number", None)
+
+
+def _fin_post(fields, text):
+    _fin_anchor_weights(fields, text)
+    _fin_seal_guard(fields, text)
+    for fld in _FIN_PARTY:
+        e = fields.get(fld)
+        if not isinstance(e, dict) or not e.get("value"):
+            continue
+        v = str(e["value"])
+        if _fin_is_ref(v) or _fin_is_frag(v):
+            cand = _fin_recover(fld, text)
+            val = (X.canonicalize_value(fld, cand) or cand) if cand else ""
+            if val and not _fin_is_ref(val) and not _fin_is_frag(val):
+                e["value"] = val
+                e["source"] = str(e.get("source", "deterministic")) + ":fin-recover"
+            else:
+                fields.pop(fld, None)
+            continue
+        nv = _fin_hard_cut(_fin_strip_tails(v))
+        if nv and nv != v:
+            e["value"] = nv
+            e["source"] = str(e.get("source", "deterministic")) + ":fin-clean"
+    return fields
+
+
+def extract_document(*args, **kwargs):
+    """Single consolidated entry point: base extraction + one post-pass.
+    Replaces the recursive wrapper chain (no _PREV captures)."""
+    res = _base_extract_document(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        if isinstance(f, dict):
+            _fin_post(f, txt)
+    except Exception as exc:
+        logger.warning("[extractor] source=fin-post confidence=0.00 decision_reason=%s | post-pass skipped", exc)
+    return res
 
