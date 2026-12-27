@@ -2411,3 +2411,287 @@ def _safe2_hs_weight_guard(fields, text):
         fields.pop("gross_weight", None)
     return fields
 # ===== END SAFE APPEND v3 =====
+
+# ===== SAFE APPEND v4: Sea Indian/Asian format fixes (Air/LC frozen & untouched) =====
+import copy as _s4copy
+import re as _s4re
+
+_S4_VESSEL_FLIGHT_RE = _s4re.compile(
+    r"(?i)\bVESSEL\s*/\s*FLIGHT(?:\s*(?:NO\.?|NUMBER|#))?\b"
+)
+_S4_VESSEL_FLIGHT_LINE_RE = _s4re.compile(
+    r"(?im)^[ \t]*(?:VESSEL\s*/\s*FLIGHT(?:\s*(?:NO\.?|NUMBER|#))?|VESSEL\s*/\s*VOYAGE|VESSEL)\s*[:\-|]?[ \t]*([^\n]+)$"
+)
+_S4_REAL_AIR_TEXT_RE = _s4re.compile(
+    r"(?i)\bAIR\s*WAYBILL\b|\bAIRWAY\s*BILL\b|\bMAWB\b|\bHAWB\b|"
+    r"\bAIRPORT\s+OF\s+(?:DEPARTURE|DESTINATION)\b|\bCHARGEABLE\s+WEIGHT\b|\bFLIGHT\s*/\s*DATE\b"
+)
+_S4_REAL_AIR_FIELDS = (
+    "awb_number", "mawb_number", "hawb_number",
+    "airport_of_departure", "airport_of_destination", "chargeable_weight"
+)
+_S4_SEA_HINT_FIELDS = (
+    "container_number", "seal_number", "port_of_loading", "port_of_discharge",
+    "vessel_name", "voyage_number", "bl_number"
+)
+
+_S4_INV_NO_DATE_LABEL_RE = _s4re.compile(
+    r"(?im)^[ \t]*INVOICE\s*(?:NO\.?|NUMBER|#)?\s*(?:&|AND)\s*DATE\b[^:\n]*[:\-|]?[ \t]*(.*)$"
+)
+_S4_DATE_TOKEN_RE = _s4re.compile(
+    r"\b(?:\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|"
+    r"\d{1,2}[-/][A-Za-z]{3,9}[-/]\d{2,4}|"
+    r"[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{2,4}|"
+    r"\d{4}[-/]\d{1,2}[-/]\d{1,2})\b"
+)
+_S4_STOP_LABEL_RE = _s4re.compile(
+    r"(?i)^(?:BUYER|CONSIGNEE|NOTIFY|TERMS|INCOTERMS|ORDER|SHIPPER|EXPORTER|"
+    r"PORT|VESSEL|FLIGHT|CONTAINER|SEAL|TOTAL|HS|MARKS|DESCRIPTION|QUANTITY|"
+    r"UNIT|AMOUNT|CURRENCY|BENEFICIARY|APPLICANT|SENDER|RECEIVER)\b"
+)
+
+_S4_BUYER_OTHER_RE = _s4re.compile(
+    r"(?im)^[ \t]*BUYER\s*\([^)\n]*OTHER\s+THAN\s+CONSIGNEE[^)\n]*\)\s*[:\-|]?[ \t]*(.*)$"
+)
+_S4_BUYER_ORDER_RE = _s4re.compile(
+    r"(?i)^\s*BUYER['’]?S?\s+ORDER\b|\bORDER\s+NO\b"
+)
+_S4_POINTER_RE = _s4re.compile(
+    r"(?i)^\s*(?:SAME\s+AS\s+(?:CONSIGNEE|ABOVE)|AS\s+PER\s+(?:CONSIGNEE|ABOVE)|SEE\s+(?:CONSIGNEE|ABOVE))\s*[.,;:]*\s*$"
+)
+
+_S4_INCO_SLASH_RE = _s4re.compile(
+    r"(?i)\s*/\s*(?:CAD|LC|L/C|TT|T/T|DP|D/P|DA|D/A|COLLECTION|OPEN\s+ACCOUNT|CREDIT|CASH|ADVANCE|PREPAID)\b.*$"
+)
+_S4_INCO_VALID_RE = _s4re.compile(
+    r"(?i)\b(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b"
+)
+_S4_INCO_LABEL_RE = _s4re.compile(
+    r"(?im)^[ \t]*(?:TERMS\s+OF\s+(?:DELIVERY\s*(?:&|AND)\s*)?PAYMENT|"
+    r"TERMS\s+OF\s+DELIVERY|INCOTERMS|TRADE\s+TERMS)\s*[:\-|]?[ \t]*(.+)$"
+)
+
+
+def _s4_is_real_air(fields, doc_type, text):
+    if str(doc_type or "").upper() == "AIR_WAYBILL":
+        return True
+    if any(fields.get(k) for k in _S4_REAL_AIR_FIELDS):
+        return True
+    if _S4_REAL_AIR_TEXT_RE.search(text or ""):
+        return True
+    return False
+
+
+def _s4_is_sea_context(fields, doc_type, text):
+    if str(doc_type or "").upper() == "BILL_OF_LADING":
+        return True
+    if any(fields.get(k) for k in _S4_SEA_HINT_FIELDS):
+        return True
+    t = text or ""
+    if _s4re.search(r"(?i)\bBILL\s+OF\s+LADING\b|\bOCEAN\s+BILL\b|\bPORT\s+OF\s+(?:LOADING|DISCHARGE)\b|\bCONTAINER\b", t):
+        return True
+    return False
+
+
+def _s4_fix_vessel_flight(fields, doc_type, text):
+    if not _S4_VESSEL_FLIGHT_RE.search(text or ""):
+        return False
+    if _s4_is_real_air(fields, doc_type, text):
+        return False
+    for m in _S4_VESSEL_FLIGHT_LINE_RE.finditer(text or ""):
+        raw = m.group(1).strip()
+        raw = _s4re.split(r"(?i)\s+(?:PORT\s+OF|PLACE\s+OF|CONTAINER|SEAL|GROSS|NET|TERMS)\b", raw)[0].strip(" ,;")
+        if not raw:
+            continue
+        if "/" in raw:
+            left, right = raw.split("/", 1)
+            vname = left.strip(" ,;")
+            voy = right.strip(" ,;")
+        else:
+            vname, voy = raw, ""
+        if vname and not fields.get("vessel_name"):
+            fields["vessel_name"] = {"value": vname, "confidence": 0.97,
+                                     "source": "deterministic:sea-vessel-flight",
+                                     "source_snippet": vname[:120]}
+        if voy and not fields.get("voyage_number"):
+            fields["voyage_number"] = {"value": voy, "confidence": 0.97,
+                                       "source": "deterministic:sea-vessel-flight",
+                                       "source_snippet": voy[:120]}
+    vn_entry = fields.get("vessel_name")
+    if isinstance(vn_entry, dict) and vn_entry.get("value") and not fields.get("voyage_number"):
+        vv = str(vn_entry["value"])
+        if "/" in vv:
+            left, right = vv.split("/", 1)
+            if left.strip() and right.strip():
+                vn_entry["value"] = left.strip()
+                fields["voyage_number"] = {"value": right.strip(), "confidence": vn_entry.get("confidence", 0.97),
+                                           "source": "deterministic:sea-vessel-flight",
+                                           "source_snippet": right.strip()[:120]}
+    fn = fields.get("flight_number")
+    if isinstance(fn, dict) and fn.get("value"):
+        fv = str(fn["value"]).strip()
+        vn = str((fields.get("vessel_name") or {}).get("value", ""))
+        if not fv or _S4_VESSEL_FLIGHT_RE.search(text or "") or fv.upper() in ("NO", "NUMBER"):
+            fields.pop("flight_number", None)
+    return True
+
+
+def _s4_fix_invoice_no_date(fields, text):
+    m = _S4_INV_NO_DATE_LABEL_RE.search(text or "")
+    if not m:
+        return
+    lines = (text or "").splitlines()
+    start_line = (text or "").count("\n", 0, m.start())
+    collected = []
+    inline = (m.group(1) or "").strip()
+    if inline:
+        collected.append(inline)
+    for nxt in lines[start_line + 1: start_line + 5]:
+        s = nxt.strip()
+        if not s:
+            continue
+        if _S4_STOP_LABEL_RE.match(s) and ":" in s:
+            break
+        if _S4_INV_NO_DATE_LABEL_RE.match(s):
+            break
+        collected.append(s)
+        if len(collected) >= 4:
+            break
+    if not collected:
+        return
+    date_val = None
+    inv_no = None
+    remaining = []
+    for s in collected:
+        dm = _S4_DATE_TOKEN_RE.search(s)
+        if dm and not date_val:
+            date_val = dm.group(0).strip()
+            rest = (s[:dm.start()] + " " + s[dm.end():]).strip(" ,;|")
+            if rest:
+                remaining.append(rest)
+        else:
+            remaining.append(s)
+    for s in remaining:
+        for tok in _s4re.findall(r"[A-Za-z0-9][A-Za-z0-9\-_/]{3,}", s):
+            if _s4re.fullmatch(r"(?i)(?:USD|EUR|GBP|AED|SAR|CNY|JPY|PKR|INR|CAD|AUD|CHF)", tok):
+                continue
+            if not _s4re.search(r"\d", tok):
+                continue
+            inv_no = tok
+            break
+        if inv_no:
+            break
+    if inv_no:
+        fields["invoice_number"] = {"value": inv_no, "confidence": 0.97,
+                                    "source": "deterministic:sea-multiline",
+                                    "source_snippet": inv_no[:120]}
+    if date_val:
+        fields["invoice_date"] = {"value": date_val, "confidence": 0.97,
+                                  "source": "deterministic:sea-multiline",
+                                  "source_snippet": date_val[:120]}
+
+
+def _s4_fix_buyer(fields, text):
+    bn = fields.get("buyer_name")
+    if isinstance(bn, dict) and bn.get("value"):
+        bv = str(bn["value"]).strip()
+        if _S4_BUYER_ORDER_RE.search(bv) or "ORDER NO" in bv.upper():
+            fields.pop("buyer_name", None)
+    m = _S4_BUYER_OTHER_RE.search(text or "")
+    if not m:
+        return
+    lines = (text or "").splitlines()
+    start_line = (text or "").count("\n", 0, m.start())
+    vals = []
+    inline = (m.group(1) or "").strip()
+    if inline:
+        vals.append(inline)
+    for nxt in lines[start_line + 1: start_line + 4]:
+        s = nxt.strip()
+        if not s:
+            continue
+        if _S4_STOP_LABEL_RE.match(s) and ":" in s:
+            break
+        vals.append(s)
+        if len(vals) >= 2:
+            break
+    if not vals:
+        return
+    raw = " ".join(vals).strip()
+    if _S4_POINTER_RE.match(raw) or "SAME AS CONSIGNEE" in raw.upper():
+        target = None
+        cons = fields.get("consignee_name") or fields.get("consignee")
+        if isinstance(cons, dict) and cons.get("value"):
+            target = dict(cons)
+        if not target:
+            cm = _s4re.search(r"(?im)^[ \t]*CONSIGNEE(?:\s*\([^)]*\))?\s*[:\-|]?[ \t]*([^\n]+)$", text or "")
+            if cm:
+                tv = cm.group(1).strip(" ,;")
+                if tv and "SAME AS" not in tv.upper():
+                    target = {"value": tv, "confidence": 0.95,
+                              "source": "deterministic:consignee-anchor",
+                              "source_snippet": tv[:120]}
+                    fields["consignee_name"] = dict(target)
+                    fields.setdefault("consignee", dict(target))
+        if target:
+            fields["buyer_name"] = target
+        return
+    bv = raw.split("  ")[0].strip(" ,;")
+    if bv and not _S4_BUYER_ORDER_RE.search(bv):
+        fields["buyer_name"] = {"value": bv, "confidence": 0.97,
+                                "source": "deterministic:sea-buyer-anchor",
+                                "source_snippet": bv[:120]}
+
+
+def _s4_fix_incoterms(fields, text):
+    def _clean_inc(v):
+        s = str(v or "").strip()
+        if not s:
+            return s
+        return _S4_INCO_SLASH_RE.sub("", s).strip(" ,;/-")
+    inc_entry = fields.get("incoterms")
+    if isinstance(inc_entry, dict) and inc_entry.get("value"):
+        old = str(inc_entry["value"]).strip()
+        new = _clean_inc(old)
+        if new and new != old:
+            inc_entry["value"] = new
+            inc_entry["source"] = str(inc_entry.get("source", "deterministic")) + ":sea-incoterms-strip"
+    cur = str((fields.get("incoterms") or {}).get("value", "")).strip()
+    if not cur or len(cur.split()) < 2:
+        for m in _S4_INCO_LABEL_RE.finditer(text or ""):
+            cand = _clean_inc(m.group(1).strip())
+            cand = _s4re.sub(r"(?i)\s+(?:CAD|LC|L/C|TT|T/T|DP|DA|COLLECTION|CREDIT|CASH)\s*$", "", cand).strip(" ,;/-")
+            if _S4_INCO_VALID_RE.match(cand) and len(cand.split()) >= 2:
+                fields["incoterms"] = {"value": cand, "confidence": 0.97,
+                                       "source": "deterministic:sea-incoterms-label",
+                                       "source_snippet": cand[:120]}
+                break
+
+
+_S4_PREV_EXTRACT_DOCUMENT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    res = _S4_PREV_EXTRACT_DOCUMENT(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        dt = str(res.get("document_type") or "").upper()
+        if isinstance(f, dict):
+            sea_fixed = _s4_fix_vessel_flight(f, dt, txt)
+            _s4_fix_invoice_no_date(f, txt)
+            _s4_fix_buyer(f, txt)
+            _s4_fix_incoterms(f, txt)
+            if sea_fixed and not _s4_is_real_air(f, dt, txt):
+                res["transport_mode"] = "SEA"
+                res["_transport_mode"] = "SEA"
+            elif _s4_is_sea_context(f, dt, txt) and not _s4_is_real_air(f, dt, txt):
+                if str(res.get("transport_mode") or "").upper() == "AIR":
+                    res["transport_mode"] = "SEA"
+                    res["_transport_mode"] = "SEA"
+    except Exception as exc:
+        logger.warning("[extractor] source=safe4-sea-fix confidence=0.00 decision_reason=%s | skipped", exc)
+    return res
+# ===== END SAFE APPEND v4 =====

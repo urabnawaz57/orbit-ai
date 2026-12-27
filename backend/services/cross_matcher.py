@@ -1637,3 +1637,150 @@ def _ag_is_air(data):
             return True
     return False
 
+
+# ===== SAFE APPEND v4: Sea Indian/Asian format guard (Air/LC frozen & untouched) =====
+import re as _s4cm_re
+
+_S4CM_VESSEL_FLIGHT_RE = _s4cm_re.compile(
+    r"(?i)\bVESSEL\s*/\s*FLIGHT(?:\s*(?:NO\.?|NUMBER|#))?\b"
+)
+_S4CM_REAL_AIR_TEXT_RE = _s4cm_re.compile(
+    r"(?i)\bAIR\s*WAYBILL\b|\bAIRWAY\s*BILL\b|\bMAWB\b|\bHAWB\b|"
+    r"\bAIRPORT\s+OF\s+(?:DEPARTURE|DESTINATION)\b|\bCHARGEABLE\s+WEIGHT\b"
+)
+_S4CM_REAL_AIR_FIELDS = (
+    "awb_number", "mawb_number", "hawb_number",
+    "airport_of_departure", "airport_of_destination", "chargeable_weight"
+)
+_S4CM_SEA_FIELDS = (
+    "container_number", "seal_number", "port_of_loading", "port_of_discharge",
+    "vessel_name", "voyage_number", "bl_number"
+)
+_S4CM_INCO_SLASH_RE = _s4cm_re.compile(
+    r"(?i)\s*/\s*(?:CAD|LC|L/C|TT|T/T|DP|D/P|DA|D/A|COLLECTION|OPEN\s+ACCOUNT|CREDIT|CASH|ADVANCE|PREPAID)\b.*$"
+)
+_S4CM_BUYER_ORDER_RE = _s4cm_re.compile(
+    r"(?i)^\s*BUYER['’]?S?\s+ORDER\b|\bORDER\s+NO\b"
+)
+
+
+def _s4cm_get_fields(doc):
+    if not isinstance(doc, dict):
+        return {}
+    f = doc.get("fields")
+    return f if isinstance(f, dict) else doc
+
+
+def _s4cm_doc_has_any(fields, keys):
+    for k in keys:
+        e = fields.get(k)
+        if isinstance(e, dict) and e.get("value"):
+            return True
+        if e not in (None, "", []):
+            return True
+    return False
+
+
+def _s4cm_is_real_air(extracted_data, all_text):
+    if _S4CM_REAL_AIR_TEXT_RE.search(all_text or ""):
+        return True
+    if isinstance(extracted_data, dict):
+        for k in ("air_waybill", "bill_of_lading"):
+            doc = extracted_data.get(k)
+            if not isinstance(doc, dict):
+                continue
+            if str(doc.get("document_type") or "").upper() == "AIR_WAYBILL":
+                return True
+            f = _s4cm_get_fields(doc)
+            if _s4cm_doc_has_any(f, _S4CM_REAL_AIR_FIELDS):
+                return True
+    return False
+
+
+def _s4cm_is_sea_context(extracted_data, all_text):
+    if isinstance(extracted_data, dict):
+        for k in ("bill_of_lading", "invoice", "packing_list"):
+            doc = extracted_data.get(k)
+            if not isinstance(doc, dict):
+                continue
+            if str(doc.get("document_type") or "").upper() == "BILL_OF_LADING":
+                return True
+            tm = str(doc.get("transport_mode") or doc.get("_transport_mode") or "").upper()
+            if tm == "SEA":
+                return True
+            f = _s4cm_get_fields(doc)
+            if _s4cm_doc_has_any(f, _S4CM_SEA_FIELDS):
+                return True
+    if _s4cm_re.search(r"(?i)\bBILL\s+OF\s+LADING\b|\bOCEAN\s+BILL\b|\bPORT\s+OF\s+(?:LOADING|DISCHARGE)\b|\bCONTAINER\b", all_text or ""):
+        return True
+    return False
+
+
+def _s4cm_sanitize_cross(extracted_data, all_text):
+    if not isinstance(extracted_data, dict):
+        return extracted_data, all_text
+    txt = str(all_text or "")
+    if _s4cm_is_real_air(extracted_data, txt):
+        return extracted_data, txt
+    has_vf = bool(_S4CM_VESSEL_FLIGHT_RE.search(txt))
+    if not (has_vf or _s4cm_is_sea_context(extracted_data, txt)):
+        return extracted_data, txt
+    data2 = {}
+    for k, v in extracted_data.items():
+        if isinstance(v, dict):
+            d2 = dict(v)
+            if str(d2.get("transport_mode") or "").upper() == "AIR":
+                d2["transport_mode"] = "SEA"
+            if str(d2.get("_transport_mode") or "").upper() == "AIR":
+                d2["_transport_mode"] = "SEA"
+            if has_vf:
+                d2["transport_mode"] = "SEA"
+                d2["_transport_mode"] = "SEA"
+            f = d2.get("fields")
+            if isinstance(f, dict):
+                f2 = dict(f)
+                if has_vf:
+                    if isinstance(f2.get("flight_number"), dict):
+                        f2.pop("flight_number", None)
+                    vn = f2.get("vessel_name")
+                    if isinstance(vn, dict) and isinstance(vn.get("value"), str) and "/" in vn["value"]:
+                        left, right = vn["value"].split("/", 1)
+                        if left.strip() and right.strip():
+                            vn = dict(vn)
+                            vn["value"] = left.strip()
+                            f2["vessel_name"] = vn
+                            if not f2.get("voyage_number"):
+                                f2["voyage_number"] = {"value": right.strip(), "confidence": 0.97,
+                                                       "source": "cross:safe4-sea",
+                                                       "source_snippet": right.strip()[:120]}
+                inc = f2.get("incoterms")
+                if isinstance(inc, dict) and inc.get("value"):
+                    old = str(inc["value"])
+                    new = _S4CM_INCO_SLASH_RE.sub("", old).strip(" ,;/-")
+                    if new and new != old:
+                        inc2 = dict(inc)
+                        inc2["value"] = new
+                        f2["incoterms"] = inc2
+                bn = f2.get("buyer_name")
+                if isinstance(bn, dict) and bn.get("value") and _S4CM_BUYER_ORDER_RE.search(str(bn["value"])):
+                    f2.pop("buyer_name", None)
+                d2["fields"] = f2
+            data2[k] = d2
+        elif isinstance(v, str) and k in ("transport_mode", "_transport_mode") and v.upper() == "AIR":
+            data2[k] = "SEA"
+        else:
+            data2[k] = v
+    txt2 = _S4CM_VESSEL_FLIGHT_RE.sub("Vessel", txt) if has_vf else txt
+    return data2, txt2
+
+
+_S4CM_PREV_RUN_CROSS_MATCH = run_cross_match
+
+
+def run_cross_match(extracted_data, all_text="", *args, **kwargs):
+    try:
+        extracted_data, all_text = _s4cm_sanitize_cross(extracted_data, all_text)
+    except Exception as exc:
+        logger.warning("[cross] source=safe4-sea-prep confidence=0.00 decision_reason=%s | skipped", exc)
+    return _S4CM_PREV_RUN_CROSS_MATCH(extracted_data, all_text, *args, **kwargs)
+# ===== END SAFE APPEND v4 =====
