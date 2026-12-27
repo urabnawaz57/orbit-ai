@@ -2092,3 +2092,322 @@ def _clean_party_value(value):
     except Exception:
         return str(value or "")
 # ========= END SAFE FIX =========
+
+# ===== SAFE APPEND v2 (extraction_pipeline only): air HS-as-weight guard + unit_price anchor =====
+# Sirf file ke aakhir mein append hota hai. Koi maujooda function delete/replace nahi.
+# Rollback: is block ko shuru se END tak delete kar dein.
+import re as _safe2_re
+
+_SAFE2_GROSS_LABEL_RE = _safe2_re.compile(
+    r"(?i)\b(?:GROSS\s+W(?:T|EIGHT)?|G\.?W\.?)\s*(?:\(?(?:KGS?|KG|LBS?|LB|MT|TONS?)\)?)?\s*[:\-|]?\s*\|?\s*([0-9][0-9,\.]*)\s*(KGS?|KG|LBS?|LB|MT|TONS?)?"
+)
+_SAFE2_UNIT_VALUE_RE = _safe2_re.compile(
+    r"(?i)\b(?:UNIT\s*(?:VALUE|PRICE)|PRICE\s*PER|RATE\s*PER|RATE|UNIT\s*COST)\s*(?:USD|EUR|GBP|AED|SAR|CNY|JPY|PKR|INR|CAD|AUD|CHF)?\s*[:\-|]?\s*([0-9][0-9,\.]*)"
+)
+_SAFE2_UNIT_WEIGHT_RE = _safe2_re.compile(
+    r"(?i)\bUNIT\s*WEIGHT\s*(?:\(?(?:KGS?|KG|LBS?|LB|MT|TONS?)\)?)?\s*[:\-|]?\s*([0-9][0-9,\.]*)"
+)
+_SAFE2_NUMCELL_RE = _safe2_re.compile(r"([0-9][0-9,\.]*)\s*(KGS?|KG|LBS?|LB|MT|TONS?)?", _safe2_re.I)
+
+
+def _safe2_num(s):
+    try:
+        return float(str(s).replace(",", "").strip())
+    except Exception:
+        return None
+
+
+def _safe2_int_digits(v):
+    n = _safe2_num(v)
+    if n is None:
+        return ""
+    try:
+        return str(int(n))
+    except Exception:
+        return ""
+
+
+def _safe2_air_hints(fields):
+    return any(fields.get(k) for k in (
+        "airport_of_departure", "airport_of_destination", "flight_number",
+        "awb_number", "mawb_number", "hawb_number", "chargeable_weight"
+    ))
+
+
+def _safe2_split_cells(line):
+    if "|" in line:
+        return [c.strip() for c in line.split("|") if c.strip()]
+    if "\t" in line:
+        return [c.strip() for c in _safe2_re.split(r"\t+", line) if c.strip()]
+    return [c.strip() for c in _safe2_re.split(r"\s{2,}", str(line).strip()) if c.strip()]
+
+
+def _safe2_parse_weight_cell(cell):
+    m = _SAFE2_NUMCELL_RE.search(str(cell or ""))
+    if not m:
+        return None
+    val = m.group(1).replace(",", "")
+    n = _safe2_num(val)
+    return val if n and n > 0 else None
+
+
+def _safe2_table_gross(text):
+    lines = str(text or "").splitlines()
+    for i, line in enumerate(lines):
+        cells = _safe2_split_cells(line)
+        if not cells:
+            continue
+        lows = [c.lower() for c in cells]
+        if not any("gross weight" in c for c in lows):
+            continue
+        if not any("chargeable weight" in c for c in lows):
+            continue
+        gi = next((j for j, c in enumerate(lows) if "gross weight" in c), None)
+        if gi is None:
+            continue
+        for nxt in lines[i + 1:i + 6]:
+            row = _safe2_split_cells(nxt)
+            if len(row) == len(cells):
+                val = _safe2_parse_weight_cell(row[gi])
+                if val:
+                    return val
+    return None
+
+
+def _safe2_hs_weight_guard(fields, text):
+    if not isinstance(fields, dict):
+        return fields
+    hs_raw = (fields.get("hs_code") or {}).get("value", "")
+    hs_digits = _safe2_re.sub(r"\D", "", str(hs_raw))
+    gw_entry = fields.get("gross_weight")
+    if not hs_digits or not isinstance(gw_entry, dict) or not gw_entry.get("value"):
+        return fields
+    gw_int = _safe2_int_digits(gw_entry.get("value"))
+    if not gw_int:
+        return fields
+    if gw_int != hs_digits and not (
+        len(gw_int) >= 6 and (hs_digits.startswith(gw_int) or gw_int.startswith(hs_digits))
+    ):
+        return fields
+    val = None
+    m = _SAFE2_GROSS_LABEL_RE.search(text or "")
+    if m:
+        cand = m.group(1).replace(",", "")
+        if _safe2_num(cand) and _safe2_int_digits(cand) != hs_digits:
+            val = cand
+    if not val:
+        val = _safe2_table_gross(text)
+    if val and _safe2_int_digits(val) != hs_digits:
+        gw_entry["value"] = val
+        gw_entry["source"] = str(gw_entry.get("source", "deterministic")) + ":hs-weight-guard"
+        return fields
+    fields.pop("gross_weight", None)
+    return fields
+
+
+def _safe2_unit_price_guard(fields, text):
+    if not isinstance(fields, dict):
+        return fields
+    up = fields.get("unit_price")
+    if not isinstance(up, dict) or not up.get("value"):
+        return fields
+    t = text or ""
+    candidates = []
+    for m in _SAFE2_UNIT_VALUE_RE.finditer(t):
+        val = m.group(1).replace(",", "")
+        n = _safe2_num(val)
+        if n and n > 0:
+            candidates.append(val)
+    uw_vals = [m.group(1).replace(",", "") for m in _SAFE2_UNIT_WEIGHT_RE.finditer(t)]
+    cur_num = _safe2_num(up.get("value"))
+    cur_snip = str(up.get("source_snippet", ""))
+    if cur_num is None:
+        return fields
+    if _safe2_re.search(r"(?i)unit\s*weight", cur_snip) and candidates:
+        up["value"] = candidates[0]
+        up["source"] = str(up.get("source", "deterministic")) + ":unit-value-anchor"
+        return fields
+    if candidates:
+        for uw in uw_vals:
+            uwn = _safe2_num(uw)
+            if uwn is not None and abs(cur_num - uwn) < 0.01:
+                cnum = _safe2_num(candidates[0])
+                if cnum is not None and abs(cur_num - cnum) > 0.01:
+                    up["value"] = candidates[0]
+                    up["source"] = str(up.get("source", "deterministic")) + ":unit-value-anchor"
+                    return fields
+    return fields
+
+
+_SAFE2_PREV_EXTRACT_DOCUMENT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    res = _SAFE2_PREV_EXTRACT_DOCUMENT(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        if isinstance(f, dict) and f:
+            tm = str(res.get("transport_mode") or "").upper()
+            dt = str(res.get("document_type") or "").upper()
+            if tm == "AIR" or dt == "AIR_WAYBILL" or _safe2_air_hints(f):
+                _safe2_hs_weight_guard(f, txt)
+            _safe2_unit_price_guard(f, txt)
+    except Exception as exc:
+        logger.warning("[extractor] source=safe2-air-fix confidence=0.00 decision_reason=%s | skipped", exc)
+    return res
+# ===== END SAFE APPEND v2 =====
+
+# ===== SAFE APPEND v3: air HS/chargeable → Gross Weight column anchor =====
+# Overrides v2's _safe2_hs_weight_guard. v2's extract_document closure calls the
+# new guard by name at runtime, so no other edits are required.
+# Air-only (called only when transport_mode == AIR / AIR_WAYBILL / air hints).
+# Sea / LC / non-LC flows untouched.
+import re as _s3re
+
+_S3_GROSS_LABEL_RE = _s3re.compile(
+    r"(?i)\b(?:GROSS\s+W(?:T|EIGHT)?|G\.?W\.?)\s*(?:\(?(?:KGS?|KG|LBS?|LB|MT|TONS?)\)?)?\s*[:\-|]?\s*\|?\s*([0-9][0-9,\.]*)\s*(KGS?|KG|LBS?|LB|MT|TONS?)?"
+)
+_S3_NUMCELL_RE = _s3re.compile(r"([0-9][0-9,\.]*)\s*(KGS?|KG|LBS?|LB|MT|TONS?)?", _s3re.I)
+_S3_HS_CELL_RE = _s3re.compile(r"(?i)^\s*HS\b|\bHS\s*(?:CODE|NO\.?|:)")
+
+
+def _s3_num(s):
+    try:
+        return float(str(s).replace(",", "").strip())
+    except Exception:
+        return None
+
+
+def _s3_int(v):
+    n = _s3_num(v)
+    if n is None:
+        return ""
+    try:
+        return str(int(n))
+    except Exception:
+        return ""
+
+
+def _s3_split_cells(line):
+    if "|" in line:
+        return [c.strip() for c in line.split("|") if c.strip()]
+    if "\t" in line:
+        return [c.strip() for c in _s3re.split(r"\t+", line) if c.strip()]
+    return [c.strip() for c in _s3re.split(r"\s{2,}", str(line).strip()) if c.strip()]
+
+
+def _s3_parse_weight_cell(cell):
+    c = str(cell or "").strip()
+    if _S3_HS_CELL_RE.search(c):
+        return None
+    m = _S3_NUMCELL_RE.search(c)
+    if not m:
+        return None
+    val = m.group(1).replace(",", "")
+    unit = (m.group(2) or "").upper()
+    n = _s3_num(val)
+    if not n or n <= 0:
+        return None
+    # Reject HS-code-like numbers: no weight unit, no decimal, 6/8/10 digits
+    if not unit and "." not in val and len(val) in (6, 8, 10):
+        return None
+    return val
+
+
+def _s3_table_gross(text):
+    """Read Gross Weight column even when data row has extra cells
+    (e.g. trailing HS: 901812). Skips repeated header rows."""
+    lines = str(text or "").splitlines()
+    for i, line in enumerate(lines):
+        cells = _s3_split_cells(line)
+        if not cells:
+            continue
+        lows = [c.lower() for c in cells]
+        if not any("gross weight" in c for c in lows):
+            continue
+        if not any("chargeable weight" in c for c in lows):
+            continue
+        gi = next((j for j, c in enumerate(lows) if "gross weight" in c), None)
+        if gi is None:
+            continue
+        for nxt in lines[i + 1:i + 8]:
+            row = _s3_split_cells(nxt)
+            if not row or gi >= len(row):
+                continue
+            if any("chargeable weight" in c.lower() for c in row):
+                continue
+            val = _s3_parse_weight_cell(row[gi])
+            if val:
+                return val
+    return None
+
+
+def _safe2_hs_weight_guard(fields, text):
+    """v3 override:
+       (a) Anchor gross_weight to the Gross Weight table column on AWB,
+           unconditionally when a table exists (handles HS-as-weight AND
+           chargeable-as-gross AND missing).
+       (b) If no table, fix HS-as-weight or chargeable-as-gross via label regex;
+           else drop the wrong value.
+       Never runs on Sea/LC (guarded in v2 extract_document by transport_mode).
+    """
+    if not isinstance(fields, dict):
+        return fields
+    hs_raw = (fields.get("hs_code") or {}).get("value", "")
+    hs_digits = _s3re.sub(r"\D", "", str(hs_raw))
+    gw_entry = fields.get("gross_weight")
+    gw_val = (gw_entry or {}).get("value", "") if isinstance(gw_entry, dict) else ""
+    gw_int = _s3_int(gw_val)
+
+    ch_entry = fields.get("chargeable_weight")
+    ch_val = (ch_entry or {}).get("value", "") if isinstance(ch_entry, dict) else ""
+    ch_int = _s3_int(ch_val)
+
+    looks_like_hs = bool(hs_digits and gw_int and (
+        gw_int == hs_digits or
+        (len(gw_int) >= 6 and (hs_digits.startswith(gw_int) or gw_int.startswith(hs_digits)))
+    ))
+    looks_like_chargeable = bool(ch_int and gw_int and gw_int == ch_int)
+
+    # (a) Prefer the authoritative Gross Weight table column whenever present
+    table_val = _s3_table_gross(text)
+    if table_val and _s3_int(table_val) != hs_digits:
+        if gw_int != _s3_int(table_val):
+            if isinstance(gw_entry, dict):
+                gw_entry["value"] = table_val
+                gw_entry["source"] = str(gw_entry.get("source", "deterministic")) + ":air-gw-anchor"
+            else:
+                fields["gross_weight"] = {
+                    "value": table_val, "confidence": 0.97,
+                    "source": "deterministic:air-gw-anchor",
+                    "source_snippet": table_val[:120],
+                }
+        return fields
+
+    # (b) No table → only act if the current value looks wrong
+    if not (looks_like_hs or looks_like_chargeable):
+        return fields
+
+    m = _S3_GROSS_LABEL_RE.search(text or "")
+    if m:
+        cand = m.group(1).replace(",", "")
+        if _s3_num(cand) and _s3_int(cand) != hs_digits and _s3_int(cand) != ch_int:
+            if isinstance(gw_entry, dict):
+                gw_entry["value"] = cand
+                gw_entry["source"] = str(gw_entry.get("source", "deterministic")) + ":air-gw-label"
+            else:
+                fields["gross_weight"] = {
+                    "value": cand, "confidence": 0.97,
+                    "source": "deterministic:air-gw-label",
+                    "source_snippet": cand[:120],
+                }
+            return fields
+
+    # No valid alternative → remove the wrong value rather than keep it
+    if looks_like_hs or looks_like_chargeable:
+        fields.pop("gross_weight", None)
+    return fields
+# ===== END SAFE APPEND v3 =====
