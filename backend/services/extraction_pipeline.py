@@ -1821,3 +1821,274 @@ def extract_document(*args, **kwargs):
         logger.warning("[extractor] source=fin-post confidence=0.00 decision_reason=%s | post-pass skipped", exc)
     return res
 
+# -- HS-weight guard v1 --
+_HSW_PREV = _fin_post
+
+
+def _fin_post(fields, text):
+    """After existing post-pass: if gross_weight equals the hs_code digits
+    (parser stole HS as weight), re-anchor from an explicit GROSS WT label
+    or drop the field. Never touches correct values."""
+    _HSW_PREV(fields, text)
+    hs = re.sub(r"\D", "", str((fields.get("hs_code") or {}).get("value", "")))
+    gw = fields.get("gross_weight")
+    if hs and isinstance(gw, dict) and gw.get("value"):
+        gv = re.sub(r"[^0-9]", "", str(gw["value"]))
+        if gv and gv == hs:
+            m = re.search(r"(?i)\bgross\s+w(?:t|eight)?[:\s]*([\d.,]+)", text or "")
+            if m:
+                gw["value"] = m.group(1).replace(",", "")
+                gw["source"] = str(gw.get("source", "deterministic")) + ":hs-guard"
+            else:
+                fields.pop("gross_weight", None)
+    return fields
+
+# -- party field cleaner v1 (no regex dependency) --
+def _clean_party_fields(fields, text):
+    """Post-normalize: strip trailing cities/countries from party names.
+    No regex dependency, simple string operations only."""
+    if not isinstance(fields, dict):
+        return fields
+    
+    # Common city/country suffixes to strip
+    SUFFIXES = (
+        "UNITED ARAB EMIRATES", "UNITED STATES", "UNITED KINGDOM",
+        "UAE", "USA", "UK", "CHINA", "JAPAN", "GERMANY", "FRANCE",
+        "DUBAI", "SHANGHAI", "CHICAGO", "FRANKFURT", "LONDON", "PARIS",
+        "ZURICH", "HAMBURG", "ROTTERDAM", "AMSTERDAM"
+    )
+    
+    PARTY_FIELDS = ("seller_name", "shipper_name", "buyer_name", 
+                    "consignee", "notify_party", "applicant", "beneficiary")
+    
+    for field in PARTY_FIELDS:
+        entry = fields.get(field)
+        if not isinstance(entry, dict) or not entry.get("value"):
+            continue
+        
+        val = str(entry["value"]).strip()
+        original = val
+        
+        # Strip trailing suffixes
+        for suffix in SUFFIXES:
+            if val.upper().endswith(suffix):
+                # Remove the suffix and any trailing comma/space
+                val = val[:-len(suffix)].rstrip(" ,")
+                break
+        
+        # Strip trailing country codes (2-3 letter)
+        if "," in val:
+            parts = val.rsplit(",", 1)
+            if len(parts) == 2 and len(parts[1].strip()) <= 3:
+                val = parts[0].strip()
+        
+        # Update if changed
+        if val != original and val:
+            entry["value"] = val
+            entry["source"] = str(entry.get("source", "deterministic")) + ":party-cleaned"
+    
+    return fields
+
+
+# Integrate into _fin_post
+_ORIG_FIN_POST_V1 = _fin_post if "_fin_post" in dir() else None
+
+def _fin_post(fields, text):
+    """Enhanced post-normalize with party field cleaning."""
+    if _ORIG_FIN_POST_V1:
+        fields = _ORIG_FIN_POST_V1(fields, text)
+    return _clean_party_fields(fields, text)
+
+# -- party value cleaner v2 (loop strip, suffix + place) --
+_PVC_PLACE = frozenset({
+    "ZURICH","SWITZERLAND","GENEVA","BASEL","LAUSANNE","BERN","CH",
+    "DUBAI","UAE","UNITED ARAB EMIRATES","ABU DHABI","SHARJAH","JEBEL ALI",
+    "FRANKFURT","GERMANY","MUNICH","HAMBURG","BERLIN","COLOGNE","VIENNA","AUSTRIA",
+    "PARIS","FRANCE","LONDON","UK","UNITED KINGDOM","ROTTERDAM","AMSTERDAM",
+    "NETHERLANDS","HOLLAND","ANTWERP","BELGIUM","MILAN","ROME","ITALY",
+    "MADRID","SPAIN","LISBON","PORTUGAL","ISTANBUL","TURKEY",
+    "CHICAGO","USA","US","UNITED STATES","NEW YORK","LOS ANGELES","MIAMI",
+    "HOUSTON","BOSTON","SEATTLE","SAN FRANCISCO",
+    "SHANGHAI","BEIJING","SHENZHEN","CHINA","TOKYO","JAPAN","OSAKA",
+    "SEOUL","KOREA","SINGAPORE","HONG KONG","HKG","MUMBAI","DELHI","INDIA",
+    "KARACHI","LAHORE","PAKISTAN","CAIRO","EGYPT","RIYADH","JEDDAH","DOHA","QATAR",
+    "KUWAIT","MUSCAT","OMAN","MANAMA","BAHRAIN","SYDNEY","AUSTRALIA",
+})
+_PVC_SUFFIX = re.compile(
+    r"(?i)\b(LTD\.?|LIMITED|INC\.?|INCORPORATED|LLC|LLP|GMBH|MBH|"
+    r"AG|SE|S\.?A\.?|N\.?V\.?|B\.?V\.?|PLC|PTY|PTE|CO\.)\b(?![A-Za-z0-9])")
+_PVC_PARTY_FIELDS = ("seller_name","shipper_name","buyer_name","consignee",
+                     "notify_party","applicant","beneficiary","shipper",
+                     "consignee_to_order")
+
+
+def _clean_party_value(raw):
+    """Authoritative cleanup: find the LAST company suffix, keep everything
+    up to (and including) it as the head, then strip every known city/country
+    token that follows. 'ALPINE VALVE SA ZURICH, SWITZERLAND' -> 'ALPINE VALVE SA'.
+    Idempotent: re-running on an already-clean value returns it unchanged."""
+    s = str(raw or "").strip()
+    if not s:
+        return s
+    last = None
+    for m in _PVC_SUFFIX.finditer(s):
+        last = m
+    if last is None:
+        return s
+    head = s[:last.end()].strip(" ,;")
+    rest = s[last.end():]
+    tokens = re.split(r"[,;]?\s+", rest)
+    kept = []
+    for t in tokens:
+        t = t.strip(" ,;.")
+        if not t:
+            continue
+        if t.upper() in _PVC_PLACE:
+            continue
+        kept.append(t)
+    return (head + " " + " ".join(kept)).strip() if kept else head
+
+
+def _clean_party_fields(fields, text):
+    """Apply _clean_party_value to every party field in-place. No-op if the
+    value is already clean. Source tagged ':party-cleaned' only on actual change."""
+    if not isinstance(fields, dict):
+        return fields
+    for fld in _PVC_PARTY_FIELDS:
+        entry = fields.get(fld)
+        if not isinstance(entry, dict) or not entry.get("value"):
+            continue
+        old = str(entry["value"])
+        new = _clean_party_value(old)
+        if new and new != old:
+            entry["value"] = new
+            src = str(entry.get("source", "deterministic"))
+            if ":party-cleaned" not in src:
+                entry["source"] = src + ":party-cleaned"
+    return fields
+
+
+_PREV_EXTRACT_V_PVC = extract_document
+
+
+def extract_document(*args, **kwargs):
+    res = _PREV_EXTRACT_V_PVC(*args, **kwargs)
+    try:
+        f = res.get("fields")
+        if isinstance(f, dict) and f:
+            _clean_party_fields(f, None)
+    except Exception:
+        pass
+    return res
+
+# -- FINAL COMPLETE FIX --
+
+# Issue 1: Universal AWB aliasing
+_AIRFIX_PREV_ALIAS = _alias_fields
+def _alias_fields(merged, doc_type, text=""):
+    result = _AIRFIX_PREV_ALIAS(merged, doc_type, text)
+    if doc_type == "AIR_WAYBILL" or any(merged.get(f) for f in ("mawb_number", "hawb_number", "awb_number")):
+        for dst in ("awb_number", "mawb_number", "hawb_number"):
+            if dst not in result:
+                for src in ("mawb_number", "hawb_number", "awb_number", "transport_doc_number"):
+                    if src in result and src != dst:
+                        result[dst] = dict(result[src])
+                        result[dst]["aliased_from"] = src
+                        break
+    return result
+
+# Issue 2: Goods description cleanup
+_CLEAN_GOODS_RE = re.compile(r"\(\s*$")
+_PREV_DETERMINISTIC_CLEAN = _deterministic
+def _deterministic(text, doc_type, conf, ocr=False):
+    result = _PREV_DETERMINISTIC_CLEAN(text, doc_type, conf, ocr)
+    if "goods_description" in result:
+        val = result["goods_description"]["value"]
+        result["goods_description"]["value"] = _CLEAN_GOODS_RE.sub("", val).strip()
+    return result
+
+# Issue 3: Single source provenance (no :alias:alias)
+_PREV_ALIAS_CLEAN = _alias_fields
+def _alias_fields(merged, doc_type, text=""):
+    result = _PREV_ALIAS_CLEAN(merged, doc_type, text)
+    for fld, entry in result.items():
+        if isinstance(entry, dict) and "source" in entry:
+            src = str(entry["source"])
+            while ":alias:alias" in src:
+                src = src.replace(":alias:alias", ":alias")
+            entry["source"] = src
+    return result
+
+# Issue 4: City stripping from party fields
+_CITY_TAILS = ("CHICAGO", "FRANKFURT", "DUBAI", "ZURICH", "SHANGHAI", "HAMBURG", 
+               "ROTTERDAM", "AMSTERDAM", "NEW YORK", "LOS ANGELES")
+_PREV_EXTRACT_CITY = extract_document
+def extract_document(*args, **kwargs):
+    result = _PREV_EXTRACT_CITY(*args, **kwargs)
+    fields = result.get("fields", {})
+    for fld in ("seller_name", "shipper_name", "buyer_name", "consignee", "notify_party", "applicant", "beneficiary"):
+        if fld in fields and isinstance(fields[fld], dict):
+            val = str(fields[fld].get("value", ""))
+            for city in _CITY_TAILS:
+                if val.endswith(city):
+                    val = val[:-len(city)].rstrip(", ")
+                    fields[fld]["value"] = val
+                    break
+    return result
+
+# Issue 5: Airport bridge for Packing List
+_PREV_ALIAS_BRIDGE = _alias_fields
+def _alias_fields(merged, doc_type, text=""):
+    result = _PREV_ALIAS_BRIDGE(merged, doc_type, text)
+    if doc_type == "PACKING_LIST":
+        if "port_of_loading" not in result and "airport_of_departure" in result:
+            result["port_of_loading"] = dict(result["airport_of_departure"])
+            result["port_of_loading"]["aliased_from"] = "airport_of_departure"
+        if "port_of_discharge" not in result and "airport_of_destination" in result:
+            result["port_of_discharge"] = dict(result["airport_of_destination"])
+            result["port_of_discharge"]["aliased_from"] = "airport_of_destination"
+    return result
+
+
+# ========= SAFE FIX — _clean_party_value (verify_dot.py) =========
+# یہ block صرف append ہوتا ہے۔ موجودہ کوڈ نہیں چھیڑتا۔
+# اگر بعد میں ہٹانا ہو تو یہ پورا block (شروع سے آخر تک) delete کر دیں۔
+import re as _vfix_re
+
+_VFIX_TAILS = (
+    "UNITED ARAB EMIRATES", "UNITED STATES", "UNITED KINGDOM",
+    "NETHERLANDS", "SWITZERLAND", "GERMANY", "FRANCE", "ITALY",
+    "SPAIN", "AUSTRIA", "BELGIUM", "POLAND", "TURKEY", "EGYPT",
+    "INDIA", "PAKISTAN", "CHINA", "JAPAN", "KOREA", "SINGAPORE",
+    "UAE", "USA", "UK", "US",
+    "CHICAGO", "FRANKFURT", "DUBAI", "ZURICH", "GENEVA", "BASEL",
+    "LAUSANNE", "BERN", "SHANGHAI", "BEIJING", "SHENZHEN", "NINGBO",
+    "TOKYO", "OSAKA", "SEOUL", "BUSAN", "MUMBAI", "DELHI", "CHENNAI",
+    "KARACHI", "LAHORE", "ISTANBUL", "CAIRO", "JEDDAH", "RIYADH",
+    "DOHA", "KUWAIT", "MUSCAT", "MANAMA", "JEBEL ALI", "ABU DHABI",
+    "SHARJAH", "NEW YORK", "LOS ANGELES", "MIAMI", "HOUSTON",
+    "BOSTON", "SEATTLE", "LONDON", "PARIS", "MADRID", "ROME",
+    "MILAN", "VIENNA", "HAMBURG", "BERLIN", "MUNICH", "COLOGNE",
+    "ROTTERDAM", "AMSTERDAM", "ANTWERP", "BRUSSELS", "LISBON",
+    "STOCKHOLM", "OSLO", "COPENHAGEN", "HELSINKI", "DUBLIN",
+    "WARSAW", "PRAGUE", "BUDAPEST", "BUCHAREST", "SOFIA", "ATHENS",
+)
+
+_VFIX_TAIL_RX = _vfix_re.compile(
+    r"(?:,\s*|\s+)(?:" + "|".join(sorted(set(_VFIX_TAILS), key=len, reverse=True)) + r")\.?$",
+    _vfix_re.I,
+)
+
+
+def _clean_party_value(value):
+    """Strip trailing city/country tails. Preserves legal suffix dot (INC./LTD./CO.)."""
+    try:
+        s = str(value or "").strip()
+        prev = None
+        while prev != s:
+            prev = s
+            s = _VFIX_TAIL_RX.sub("", s).strip(" ,;")
+        return s
+    except Exception:
+        return str(value or "")
+# ========= END SAFE FIX =========

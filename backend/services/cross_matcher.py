@@ -1617,3 +1617,23 @@ def run_cross_match(extracted, all_text="", destination_country="", disabled_rul
     except Exception:
         return res
 
+# -- air detection v2: content-based, slot-misplacement safe --
+def _ag_is_air(data):
+    """Override: an AWB mis-slotted into bill_of_lading is STILL air.
+    Sea iff vessel/ocean evidence; common rules unaffected."""
+    d = data or {}
+    if _ag_fields(d.get("air_waybill")):
+        return True
+    bl = _ag_fields(d.get("bill_of_lading"))
+    if bl:
+        if _ag_val(bl, "vessel_name") or _ag_val(bl, "voyage_number"):
+            return False
+        return any(_ag_val(bl, k) for k in ("airport_of_departure","airport_of_destination",
+                   "mawb_number","awb_number","flight_number","chargeable_weight"))
+    for res in d.values():
+        f = _ag_fields(res)
+        if any(_ag_val(f, k) for k in ("airport_of_departure","airport_of_destination",
+                                       "flight_number","mawb_number","awb_number","chargeable_weight")):
+            return True
+    return False
+

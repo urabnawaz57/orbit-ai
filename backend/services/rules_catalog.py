@@ -262,7 +262,7 @@ def _base_run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
         bl_txt = _doc_text(data, "bill_of_lading")
         pl_txt = _doc_text(data, "packing_list")
         lc_txt = _doc_text(data, "letter_of_credit")
-        awb_text = bl_txt
+        awb_text = _doc_text(data, "air_waybill") or bl_txt  # mode-gate v5
         inc_txt = inv_txt + " " + bl_txt
         contract_txt = inv_txt + " " + bl_txt
         customs_txt = inv_txt + " " + pl_txt
@@ -420,7 +420,7 @@ def _base_run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
             rule("RULE_MC99_02", mc02)
 
             def mc03():
-                aw = re.search(r"(?i)(?:gross\s+)?weight[:\s]*([\d.]+)", awb_text)
+                aw = re.search(r"(?i)\bgross\s+w(?:t|eight)?[:\s]*([\d.]+)", awb_text)
                 iv = _gv(data.get("invoice"), "gross_weight")
                 if eng("RULE_MC99_03", aw.group(1) if aw else "", iv):
                     return
@@ -851,6 +851,12 @@ def _base_run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
             rule("UCP_03_DESC_VS_LC", u03)
 
             def u05():
+
+                if _is_air_shipment(data, modes):
+
+                    add("UCP_05_BL_SIGNED", "SKIP", "Not applicable: air shipment (UCP 600 Art 23).")
+
+                    return
                 if eng("UCP_05_BL_SIGNED", bl_txt):
                     return
                 if re.search(r"(?i)(signed\s+by|as\s+agent|for\s+and\s+on\s+behalf|authorized\s+signature)", bl_txt):
@@ -860,6 +866,12 @@ def _base_run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
             rule("UCP_05_BL_SIGNED", u05)
 
             def u06():
+
+                if _is_air_shipment(data, modes):
+
+                    add("UCP_06_SHIPPED_ON_BOARD", "SKIP", "Not applicable: air shipment (UCP 600 Art 23).")
+
+                    return
                 if eng("UCP_06_SHIPPED_ON_BOARD", bl_txt):
                     return
                 if re.search(r"(?i)(shipped\s+on\s+board|on\s+board\s+date|loaded\s+on\s+board)", bl_txt):
@@ -926,6 +938,12 @@ def _base_run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
             rule("UCP_12_TRANSSHIP", u12)
 
             def u13():
+
+                if _is_air_shipment(data, modes):
+
+                    add("UCP_13_TO_ORDER_ENDORSE", "SKIP", "Not applicable: air shipment (UCP 600 Art 23).")
+
+                    return
                 cons = _gv(data.get("bill_of_lading"), "consignee")
                 if not cons:
                     add("UCP_13_TO_ORDER_ENDORSE", "SKIP", "consignee absent.")
@@ -1061,6 +1079,12 @@ def _base_run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
             rule("ISBP_09_WEIGHT_UNIT_CONSISTENT", i09)
 
             def i12():
+
+                if _is_air_shipment(data, modes):
+
+                    add("ISBP_12_CLEAN_ON_BOARD", "SKIP", "Not applicable: air shipment (UCP 600 E17).")
+
+                    return
                 if eng("ISBP_12_CLEAN_ON_BOARD", bl_txt):
                     return
                 if re.search(r"(?i)(clean\s+on\s+board|clean\s+bill)", bl_txt):
@@ -1070,6 +1094,12 @@ def _base_run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
             rule("ISBP_12_CLEAN_ON_BOARD", i12)
 
             def i13():
+
+                if _is_air_shipment(data, modes):
+
+                    add("ISBP_13_NO_CHARTER_PARTY", "SKIP", "Not applicable: air shipment (UCP 600 E17).")
+
+                    return
                 if eng("ISBP_13_NO_CHARTER_PARTY", bl_txt, lc_txt):
                     return
                 if re.search(r"(?i)charter\s+party|chartered", bl_txt):
@@ -1702,6 +1732,21 @@ def _parse_date(value):
 
 
 _CAT_BASE = _base_run_catalog_checks
+
+
+def _is_air_shipment(data, modes):
+    """Two-axis gate: AIR iff an air doc exists and no sea doc. Content-based,
+    so an AWB sitting in the bill_of_lading slot still counts as air."""
+    if not isinstance(data, dict):
+        return False
+    if _doc_text(data, "air_waybill"):
+        return True
+    bl = _doc_text(data, "bill_of_lading")
+    if bl:
+        if re.search(r"(?i)vessel|ocean bill", bl):
+            return False
+        return bool(re.search(r"(?i)air waybill|MAWB|HAWB|airport of|flight", bl))
+    return bool(modes.get("air")) and not bool(modes.get("sea"))
 
 
 def run_catalog_checks(data, all_text="", lc_on=True, disabled=None, **kwargs):
