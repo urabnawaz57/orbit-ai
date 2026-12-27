@@ -3627,3 +3627,203 @@ def extract_document(*args, **kwargs):
         logger.warning("[extractor] source=d33 confidence=0.00 decision_reason=%s | guard skipped", exc)
     return res
 
+# -- FINAL AUTHORITY d337e74f --
+_FA_NOISE = {"ref","reference","no","number","date","iec","exporter","importer",
+             "details","company","address","na","n/a","nil","none","same","above"}
+_FA_TAX = re.compile(r"(?i)^(?:IEC|TIN|VAT|GST|EIN|PAN|TRN|REF)[\-/:\s]*[A-Z0-9\-/]+$")
+_FA_CODE = re.compile(r"^[A-Z0-9][A-Z0-9\-_/]{2,24}$")
+_FA_SUFFIX = re.compile(
+    r"(?i)\b(?:LTD\.?|LIMITED|INC\.?|INCORPORATED|LLC|LLP|GMBH|MBH|PLC|PTY|PTE|"
+    r"CORP\.?|CORPORATION|COMPANY|MILLS|TEXTILE|INDUSTRIES|INDUSTRIAL|TRADING|"
+    r"S\.?A\.?|N\.?V\.?|B\.?V\.?|CO\.)\b")
+_FA_EXPREF = re.compile(r"(?im)Exporter[ \t]*(?:Ref|Reference)\.?[ \t]*:[ \t]*([^\n|]*)")
+_FA_ISSUER = re.compile(
+    r"(?im)^[ \t|]*(?:BENEFICIARY\s*/?\s*EXPORTER|EXPORTER\s*/?\s*SELLER|EXPORTER|"
+    r"BENEFICIARY|SELLER|SHIPPER|SENDER)(?![ \t]*(?:REF|REFERENCE))[^\n:]*:[ \t]*([^\n]*)$")
+_FA_INVHDR = re.compile(
+    r"(?im)^[^\n|]*Invoice[ \t]*(?:No|Number|Num|#)\.?[ \t]*(?:&|and)?[ \t]*"
+    r"(?:Date)?[ \t]*:[ \t]*([^\n]*)$")
+_FA_DATE = re.compile(
+    r"\b(\d{1,2}[-/ ]?[A-Z]{3}[-/ ]?\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})\b")
+_FA_DEST = re.compile(
+    r"(?im)^[ \t|]*(?:Country[ \t]+of[ \t]+final[ \t]+destination|"
+    r"Final[ \t]+destination(?:[ \t]+country)?|Country[ \t]+of[ \t]+destination)"
+    r"[ \t]*[:\-][ \t]*([^\n|]+)")
+_FA_MARKS = re.compile(
+    r"(?im)^[ \t|]*([A-Z0-9][A-Z0-9 .,\-/#]{2,60}?(?:BALE|BAGS?|CARTONS?|CASES?|PKGS?|"
+    r"C/NO|CNO|DRUMS?|PALLETS?)[ \t]*[\d\-/]+[^\n|]*)$")
+_FA_MARKS_BAD = {"no","container no","no. of containers","marks & numbers / container no",
+                 "marks and numbers / container no"}
+_FA_PARTY = ("seller_name","shipper_name","buyer_name","consignee","notify_party",
+             "applicant","beneficiary","shipper","consignee_to_order")
+_FA_ISSUER_F = ("seller_name","shipper_name","shipper","beneficiary")
+
+
+def _fa_bad_party(v):
+    s = str(v or "").strip()
+    if not s:
+        return True
+    if s.strip(" .,:;").lower() in _FA_NOISE or _FA_TAX.match(s):
+        return True
+    return " " not in s and bool(_FA_CODE.match(s.upper())) and bool(re.search(r"\d", s))
+
+
+def _fa_labelish(s):
+    t = str(s or "").strip()
+    if not t:
+        return True
+    if re.search(r"\d", t):
+        return False
+    low = t.lower()
+    return (":" in t) or ("ref" in low) or ("date" in low)
+
+
+def _fa_company(line):
+    s = str(line or "").strip().strip("|").strip()
+    if not s or _fa_bad_party(s) or len(s.split()) < 2:
+        return ""
+    if ":" in s and re.match(r"(?i)^[A-Za-z][A-Za-z /&()#.,'\-]{0,40}:", s):
+        return ""
+    return s if _FA_SUFFIX.search(s) else ""
+
+
+def _fa_issuer(text):
+    lines = str(text or "").splitlines()
+    for i, ln in enumerate(lines):
+        m = _FA_ISSUER.match(ln)
+        if not m:
+            continue
+        inl = (m.group(1) or "").strip()
+        if inl and not _fa_bad_party(inl) and _FA_SUFFIX.search(inl):
+            return inl
+        for nxt in lines[i + 1:i + 4]:
+            c = _fa_company(nxt)
+            if c:
+                return c
+    return ""
+
+
+def _fa_banned(text):
+    out = set()
+    for m in _FA_EXPREF.finditer(text or ""):
+        for tok in re.split(r"[ \t|,;]+", m.group(1).strip()):
+            if tok:
+                out.add(tok.upper().strip(".,;"))
+    return out
+
+
+def _fa_inv_block(text, banned):
+    lines = str(text or "").splitlines()
+    for i, ln in enumerate(lines):
+        m = _FA_INVHDR.match(ln)
+        if not m:
+            continue
+        rest = (m.group(1) or "").strip()
+        cand = [] if _fa_labelish(rest) else [rest]
+        cand += [x for x in lines[i + 1:i + 5] if x.strip()]
+        ref = ""
+        for c in cand:
+            for tok in re.split(r"[ \t|,;]+", c.strip()):
+                t = tok.strip(".,;:")
+                if len(t) < 4 or not re.search(r"\d", t):
+                    continue
+                if t.upper() in banned or _FA_TAX.match(t) or _FA_DATE.fullmatch(t):
+                    continue
+                ref = t
+                break
+            if ref:
+                break
+        date = ""
+        for c in cand:
+            for dm in _FA_DATE.finditer(c):
+                if dm.group(1) != ref:
+                    date = dm.group(1)
+                    break
+            if date:
+                break
+        if ref or date:
+            return ref, date
+    return "", ""
+
+
+def _fa_bad_inv(v, banned):
+    s = str(v or "").strip()
+    if not s:
+        return True
+    if s.upper().strip(".,;") in banned or _FA_TAX.match(s):
+        return True
+    low = s.lower()
+    return ("&" in s) or ("ref" in low) or ("date" in low) or ("exporter" in low)
+
+
+def _fa_post(fields, text, doc_type):
+    if not isinstance(fields, dict):
+        return fields
+    banned = _fa_banned(text)
+    issuer = ""
+    for fld in _FA_PARTY:
+        e = fields.get(fld)
+        if not isinstance(e, dict) or not e.get("value") or not _fa_bad_party(e["value"]):
+            continue
+        if fld in _FA_ISSUER_F:
+            issuer = issuer or _fa_issuer(text)
+        cand = issuer if fld in _FA_ISSUER_F else ""
+        val = (X.canonicalize_value(fld, cand) or cand) if cand else ""
+        if val and not _fa_bad_party(val):
+            e["value"] = val.rstrip(" ,;")
+            e["source"] = str(e.get("source", "deterministic")) + ":fa-party"
+        else:
+            fields.pop(fld, None)
+    if (str(doc_type).upper() in ("INVOICE","PACKING_LIST","BILL_OF_LADING","AIR_WAYBILL","UNKNOWN")
+            and not (fields.get("seller_name") or {}).get("value")):
+        issuer = issuer or _fa_issuer(text)
+        if issuer:
+            val = (X.canonicalize_value("seller_name", issuer) or issuer).rstrip(" ,;")
+            if val and not _fa_bad_party(val):
+                fields["seller_name"] = {"value": val, "confidence": C._DIGITAL_CONF,
+                                         "source": "deterministic:fa-party",
+                                         "source_snippet": issuer[:120]}
+    ref, date = _fa_inv_block(text, banned)
+    if ref and _fa_bad_inv((fields.get("invoice_number") or {}).get("value"), banned):
+        fields["invoice_number"] = {"value": ref, "confidence": C._DIGITAL_CONF,
+                                    "source": "deterministic:fa-inv", "source_snippet": ref[:120]}
+    if date and _fa_bad_inv((fields.get("invoice_date") or {}).get("value"), banned):
+        fields["invoice_date"] = {"value": date, "confidence": C._DIGITAL_CONF,
+                                  "source": "deterministic:fa-inv", "source_snippet": date[:120]}
+    mk = fields.get("marks_and_numbers")
+    if isinstance(mk, dict) and str(mk.get("value") or "").strip().lower().rstrip(".") in _FA_MARKS_BAD:
+        m = _FA_MARKS.search(text or "")
+        if m:
+            mk["value"] = m.group(1).strip()
+            mk["source"] = str(mk.get("source", "deterministic")) + ":fa-marks"
+        else:
+            fields.pop("marks_and_numbers", None)
+    if not (fields.get("country_of_destination") or {}).get("value"):
+        m = _FA_DEST.search(text or "")
+        if m:
+            v = m.group(1).strip().strip("|").strip(" .,;")
+            if v:
+                fields["country_of_destination"] = {"value": v, "confidence": C._DIGITAL_CONF,
+                                                    "source": "deterministic:fa-dest",
+                                                    "source_snippet": v[:120]}
+    return fields
+
+
+_FA_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    """FINAL AUTHORITY: runs last on every path (digital + OCR). Never touches
+    hs_code, so true HS discrepancies stay intact."""
+    res = _FA_PREV_EXTRACT(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        if isinstance(f, dict):
+            _fa_post(f, txt, res.get("document_type") or "UNKNOWN")
+    except Exception as exc:
+        logger.warning("[extractor] source=fa confidence=0.00 decision_reason=%s | skipped", exc)
+    return res
+

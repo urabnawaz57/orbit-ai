@@ -2223,3 +2223,47 @@ def run_cross_match(extracted, all_text="", destination_country="", disabled_rul
     except Exception:
         return res
 
+# -- FINAL AUTHORITY dest gate d337e74f --
+def _fa_fields(r):
+    if not isinstance(r, dict): return {}
+    f = r.get("fields")
+    return f if isinstance(f, dict) else r
+def _fa_v(f,k):
+    v=(f or {}).get(k)
+    return str(v.get("value") or "") if isinstance(v,dict) else (str(v) if v else "")
+def _fa_dest_gate(res, data):
+    if not isinstance(res, dict): return res
+    inv=_fa_fields((data or {}).get("invoice"))
+    if not (_fa_v(inv,"country_of_destination") or _fa_v(inv,"country_of_final_destination")):
+        return res
+    oc,oe=[],[]
+    for c in list(res.get("checks") or []):
+        code=str(c.get("code") or c.get("rule_id") or "").upper(); msg=str(c.get("message") or "")
+        if code.startswith("PRESENCE_INVOICE") and "missing:" in msg and "invoice" in msg.lower():
+            keep=[n.strip().rstrip(".") for n in msg.split("missing:",1)[1].split(",") if n.strip().rstrip(".")!="port_of_discharge"]
+            c=dict(c)
+            if keep: c["message"]=msg.split("missing:",1)[0]+"missing: "+", ".join(keep)+"."
+            else:
+                c["status"]="PASS"; c["message"]=msg.split("missing:",1)[0].strip()+": satisfied (final destination country present)."
+        oc.append(c)
+    for e in list(res.get("errors") or []):
+        code=str(e.get("code") or e.get("rule") or "").upper(); msg=str(e.get("message") or "")
+        if code.startswith("PRESENCE_INVOICE") and "missing:" in msg and "invoice" in msg.lower():
+            keep=[n.strip().rstrip(".") for n in msg.split("missing:",1)[1].split(",") if n.strip().rstrip(".")!="port_of_discharge"]
+            if not keep: continue
+            e=dict(e); e["message"]=msg.split("missing:",1)[0]+"missing: "+", ".join(keep)+"."
+        oe.append(e)
+    f=sum(1 for x in oe if str(x.get("type","")).upper()=="CRITICAL_FAIL")
+    w=sum(1 for x in oe if str(x.get("type","")).upper() in ("WARNING","INFO"))
+    res=dict(res); res["checks"],res["errors"]=oc,oe
+    if isinstance(res.get("executive_summary"),dict):
+        res["executive_summary"]={"passed":sum(1 for x in oc if x.get("status")=="PASS"),"warnings":w,"failures":f,"skipped":sum(1 for x in oc if x.get("status")=="SKIP")}
+    if "status" in res: res["status"]="FAILED" if f else ("REVIEW" if w else "PASSED")
+    if "risk_score" in res: res["risk_score"]=min(100,f*30+w*10)
+    return res
+_FA_PREV_RUN = run_cross_match
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None):
+    res=_FA_PREV_RUN(extracted, all_text, destination_country, disabled_rules)
+    try: return _fa_dest_gate(res, extracted)
+    except Exception: return res
+
