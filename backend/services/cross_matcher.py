@@ -1989,3 +1989,88 @@ def run_cross_match(extracted_data, all_text="", *args, **kwargs):
         logger.warning("[cross] source=s7cm confidence=0.00 decision_reason=%s | skipped", exc)
     return result
 # ===== END SAFE APPEND v7 =====
+
+# -- report 8c9d0c73: country_of_destination satisfies destination presence --
+def _r8c_fields(res):
+    if not isinstance(res, dict):
+        return {}
+    f = res.get("fields")
+    return f if isinstance(f, dict) else res
+
+
+def _r8c_val(f, k):
+    v = (f or {}).get(k)
+    return str(v.get("value") or "") if isinstance(v, dict) else (str(v) if v else "")
+
+
+def _r8c_destination_gate(res, data):
+    """PRESENCE_* checks: country_of_destination satisfies destination presence
+    when port_of_discharge is not printed on the commercial document."""
+    if not isinstance(res, dict):
+        return res
+    d = data or {}
+    inv_f = _r8c_fields(d.get("invoice"))
+    has_dest = bool(_r8c_val(inv_f, "country_of_destination"))
+    checks, errors = list(res.get("checks") or []), list(res.get("errors") or [])
+    out_c, out_e = [], []
+    for c in checks:
+        code = str(c.get("code") or c.get("rule_id") or c.get("rule") or "")
+        msg = str(c.get("message") or "")
+        if code.upper().startswith("PRESENCE") and "missing:" in msg:
+            slot = ("invoice" if "invoice" in msg.lower() else
+                    "packing_list" if "packing list" in msg.lower() else "")
+            f = _r8c_fields(d.get(slot)) if slot else {}
+            names = [n.strip().rstrip(".") for n in msg.split("missing:", 1)[1].split(",")]
+            keep = [n for n in names
+                    if not (n == "port_of_discharge" and (has_dest or _r8c_val(f, "country_of_destination")))]
+            c = dict(c)
+            if keep:
+                c["message"] = msg.split("missing:", 1)[0] + "missing: " + ", ".join(keep) + "."
+            else:
+                c["status"] = "PASS"
+                c["message"] = (msg.split("missing:", 1)[0].strip()
+                                + ": satisfied (country_of_destination present).")
+        out_c.append(c)
+    for e in errors:
+        code = str(e.get("code") or e.get("rule") or "")
+        msg = str(e.get("message") or "")
+        drop = False
+        if code.upper().startswith("PRESENCE") and "missing:" in msg:
+            slot = ("invoice" if "invoice" in msg.lower() else
+                    "packing_list" if "packing list" in msg.lower() else "")
+            f = _r8c_fields(d.get(slot)) if slot else {}
+            names = [n.strip().rstrip(".") for n in msg.split("missing:", 1)[1].split(",")]
+            keep = [n for n in names
+                    if not (n == "port_of_discharge" and (has_dest or _r8c_val(f, "country_of_destination")))]
+            if not keep:
+                drop = True
+            else:
+                e = dict(e)
+                e["message"] = msg.split("missing:", 1)[0] + "missing: " + ", ".join(keep) + "."
+        if not drop:
+            out_e.append(e)
+    fails = sum(1 for x in out_e if str(x.get("type", "")).upper() == "CRITICAL_FAIL")
+    warns = sum(1 for x in out_e if str(x.get("type", "")).upper() in ("WARNING", "INFO"))
+    res = dict(res)
+    res["checks"], res["errors"] = out_c, out_e
+    if isinstance(res.get("executive_summary"), dict):
+        res["executive_summary"] = {"passed": sum(1 for x in out_c if x.get("status") == "PASS"),
+                                    "warnings": warns, "failures": fails,
+                                    "skipped": sum(1 for x in out_c if x.get("status") == "SKIP")}
+    if "status" in res:
+        res["status"] = "FAILED" if fails else ("REVIEW" if warns else "PASSED")
+    if "risk_score" in res:
+        res["risk_score"] = min(100, fails * 30 + warns * 10)
+    return res
+
+
+_R8C_PREV_RUN = run_cross_match
+
+
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None):
+    res = _R8C_PREV_RUN(extracted, all_text, destination_country, disabled_rules)
+    try:
+        return _r8c_destination_gate(res, extracted)
+    except Exception:
+        return res
+

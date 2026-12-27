@@ -3223,3 +3223,107 @@ def extract_document(*args, **kwargs):
         logger.warning("[extractor] source=s7 confidence=0.00 decision_reason=%s | skipped", exc)
     return res
 # ===== END SAFE APPEND v7 =====
+
+# -- report 8c9d0c73 edge-case fixes v1 --
+_INV_MULTI_RE = re.compile(
+    r"(?im)Invoice\s+No\.?\s*(?:&|and)\s*Date\s*:[^\n]*\n\s*([^\n|]+)\n\s*([^\n|]+)")
+_DATE_TOKEN_RE = re.compile(
+    r"\b(\d{1,2}[-/ ]?[A-Z]{3}[-/ ]?\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})\b")
+_MARKS_RECOVER_RE = re.compile(
+    r"(?im)^\s*([A-Z0-9][A-Z0-9 .,\-/#]{2,60}?(?:BALE|BAGS?|CARTONS?|CASES?|PKGS?|"
+    r"C/NO|CNO|DRUMS?|PALLETS?)\s*[\d\-/]+[^\n|]*)$")
+_INC_PREFIX_RE = re.compile(r"(?i)^terms\s+of\s+delivery\s*(?:&|and)\s*payment\s*:\s*")
+_INC_SUFFIX_RE = re.compile(r"\s*/\s*[A-Za-z]{2,6}$")
+_INC_PLACE_RE = re.compile(
+    r"(?i)\b(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\s+"
+    r"([A-Z][A-Z\s]{2,25}?)(?=\s*/|\s*,|\s*$|\s*\n)")
+_MARKS_REMNANTS = {"no", "container no", "marks & numbers / container no",
+                   "marks and numbers / container no"}
+C._HEADER_JUNK.update({"no.", "container no.", "marks & numbers / container no."})
+
+
+def _r8c_wrong(v):
+    s = str(v or "").strip()
+    if not s:
+        return True
+    low = s.lower()
+    return ("&" in s) or ("date" in low) or ("exporter" in low) or ("ref:" in low)
+
+
+def _fix_multiline_invoice(fields, text):
+    """'Invoice No. & Date: Exporter Ref:' + value line + date line."""
+    m = _INV_MULTI_RE.search(text or "")
+    if not m:
+        return fields
+    line2, line3 = m.group(1).strip(), m.group(2).strip()
+    toks = line2.split()
+    tok = toks[0] if toks else ""
+    dm = _DATE_TOKEN_RE.search(line3) or _DATE_TOKEN_RE.search(line2)
+    if tok and ("/" in tok or re.search(r"\d", tok)) and len(tok) >= 4 \
+            and _r8c_wrong((fields.get("invoice_number") or {}).get("value")):
+        fields["invoice_number"] = {"value": tok, "confidence": C._DIGITAL_CONF,
+                                    "source": "deterministic:multiline-inv",
+                                    "source_snippet": line2[:120]}
+    if dm and _r8c_wrong((fields.get("invoice_date") or {}).get("value")):
+        fields["invoice_date"] = {"value": dm.group(1), "confidence": C._DIGITAL_CONF,
+                                  "source": "deterministic:multiline-inv",
+                                  "source_snippet": line3[:120]}
+    return fields
+
+
+def _fix_incoterms_place(fields, text):
+    """'Terms of Delivery & Payment: CIF LONDON / CAD' -> 'CIF LONDON'."""
+    e = fields.get("incoterms")
+    if not isinstance(e, dict) or not e.get("value"):
+        return fields
+    v = _INC_PREFIX_RE.sub("", str(e["value"]))
+    v = _INC_SUFFIX_RE.sub("", v).strip(" ,;.")
+    tm = re.match(r"(?i)^(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b\s*(.*)$", v)
+    if tm:
+        term, rest = tm.group(1).upper(), tm.group(2).strip(" ,;./")
+        if not rest:
+            pm = _INC_PLACE_RE.search(text or "")
+            if pm and pm.group(1).upper() == term:
+                rest = pm.group(2).strip()
+        v = f"{term} {rest}".strip() if rest else term
+    if v and v != str(e["value"]):
+        e["value"] = v
+        e["source"] = str(e.get("source", "deterministic")) + ":incoterm-place"
+    return fields
+
+
+def _fix_marks_remnant(fields, text):
+    """Wrapped header remnant 'No.' -> real marks row (TAI LONDON BALE 1-80)."""
+    e = fields.get("marks_and_numbers")
+    if not isinstance(e, dict):
+        return fields
+    v = str(e.get("value") or "").strip().lower().rstrip(".")
+    if v not in _MARKS_REMNANTS:
+        return fields
+    m = _MARKS_RECOVER_RE.search(text or "")
+    if m:
+        e["value"] = m.group(1).strip()
+        e["source"] = str(e.get("source", "deterministic")) + ":marks-recover"
+    else:
+        fields.pop("marks_and_numbers", None)
+    return fields
+
+
+_R8C_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    res = _R8C_PREV_EXTRACT(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        if isinstance(f, dict) and f:
+            _fix_multiline_invoice(f, txt)
+            _fix_incoterms_place(f, txt)
+            _fix_marks_remnant(f, txt)
+    except Exception as exc:
+        logger.warning("[extractor] source=r8c confidence=0.00 decision_reason=%s | edge fixes skipped", exc)
+    return res
+
