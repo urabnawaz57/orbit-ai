@@ -3441,3 +3441,189 @@ def extract_document(*args, **kwargs):
         logger.warning("[extractor] source=r3e confidence=0.00 decision_reason=%s | skipped", exc)
     return res
 
+# -- report d337e74f: Exporter-Ref isolation + final-destination --
+_D33_NOISE = {"ref", "reference", "no", "number", "date", "iec", "exporter", "importer",
+              "details", "company", "na", "n/a", "nil", "none", "same", "above",
+              "addr", "address"}
+_D33_PARTY = ("seller_name", "shipper_name", "buyer_name", "consignee", "notify_party",
+              "applicant", "beneficiary", "shipper", "consignee_to_order")
+_D33_ISSUER = ("seller_name", "shipper_name", "shipper", "beneficiary")
+_D33_CODE = re.compile(r"^[A-Z0-9][A-Z0-9\-_/]{2,24}$")
+_D33_TAXREF = re.compile(r"(?i)^(?:IEC|TIN|VAT|GST|EIN|PAN|REF|TRN)[\-/:\s]*[A-Z0-9\-/]+$")
+_D33_SUFFIX = re.compile(
+    r"(?i)\b(?:LTD\.?|LIMITED|INC\.?|INCORPORATED|LLC|LLP|GMBH|MBH|PLC|PTY|PTE|"
+    r"CORP\.?|CORPORATION|COMPANY|S\.?A\.?|N\.?V\.?|B\.?V\.?|CO\.?|MILLS|TEXTILE|"
+    r"INDUSTRIES|INDUSTRIAL|TRADING)\b")
+_D33_SELLER_LABEL = re.compile(
+    r"(?im)^[ \t|]*(?:BENEFICIARY\s*/?\s*EXPORTER|EXPORTER\s*/?\s*SELLER|EXPORTER|"
+    r"BENEFICIARY|SELLER|SHIPPER|SENDER)(?![ \t]*(?:REF|REFERENCE))[^\n:]*:[ \t]*([^\n]*)$")
+_D33_EXPREF_RE = re.compile(r"(?im)Exporter[ \t]*(?:Ref|Reference)\.?[ \t]*:[ \t]*([^\n|]+)")
+_D33_INV_HDR = re.compile(
+    r"(?im)^[^\n|]*Invoice[ \t]*(?:No|Number|Num|#)\.?[ \t]*(?:&|and)?[ \t]*"
+    r"(?:Date)?[ \t]*:[ \t]*([^\n]*)$")
+_D33_DATE = re.compile(
+    r"\b(\d{1,2}[-/ ]?[A-Z]{3}[-/ ]?\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})\b")
+_D33_DEST_RE = re.compile(
+    r"(?im)^[ \t|]*(?:Country[ \t]+of[ \t]+final[ \t]+destination|"
+    r"Final[ \t]+destination(?:[ \t]+country)?|Country[ \t]+of[ \t]+destination)"
+    r"[ \t]*[:\-][ \t]*([^\n|]+)")
+_D33_FILL_TYPES = ("INVOICE", "PACKING_LIST", "BILL_OF_LADING", "AIR_WAYBILL", "UNKNOWN")
+
+
+def _d33_bad_party(v):
+    s = str(v or "").strip()
+    if not s:
+        return True
+    if s.strip(" .,:;").lower() in _D33_NOISE:
+        return True
+    if _D33_TAXREF.match(s):
+        return True
+    return (" " not in s and bool(_D33_CODE.match(s.upper())) and bool(re.search(r"\d", s)))
+
+
+def _d33_labelish(s):
+    t = str(s or "").strip()
+    if not t:
+        return True
+    if re.search(r"\d", t):
+        return False
+    low = t.lower()
+    return (":" in t) or ("ref" in low) or ("date" in low)
+
+
+def _d33_company_line(line):
+    s = str(line or "").strip().strip("|").strip()
+    if not s or _d33_bad_party(s) or len(s.split()) < 2:
+        return ""
+    if ":" in s and re.match(r"(?i)^[A-Za-z][A-Za-z /&()#.,'\-]{0,40}:", s):
+        return ""
+    return s if _D33_SUFFIX.search(s) else ""
+
+
+def _d33_recover_issuer(text):
+    """Company from a REAL issuer label; 'Exporter Ref/Reference' never matches."""
+    lines = str(text or "").splitlines()
+    for i, ln in enumerate(lines):
+        m = _D33_SELLER_LABEL.match(ln)
+        if not m:
+            continue
+        inl = (m.group(1) or "").strip()
+        if inl and not _d33_bad_party(inl) and _D33_SUFFIX.search(inl):
+            return inl
+        for nxt in lines[i + 1:i + 4]:
+            c = _d33_company_line(nxt)
+            if c:
+                return c
+    return ""
+
+
+def _d33_expref_values(text):
+    out = set()
+    for m in _D33_EXPREF_RE.finditer(text or ""):
+        for tok in re.split(r"[ \t|,;]+", m.group(1).strip()):
+            if tok:
+                out.add(tok.upper().strip(".,;"))
+    return out
+
+
+def _d33_invoice_ref(text, banned):
+    """Same-line AND stacked 'Invoice No. (& Date):' layouts; Exporter-Ref/IEC
+    tokens and dates are never accepted as the invoice reference."""
+    lines = str(text or "").splitlines()
+    for i, ln in enumerate(lines):
+        m = _D33_INV_HDR.match(ln)
+        if not m:
+            continue
+        rest = (m.group(1) or "").strip()
+        cands = []
+        if rest and not _d33_labelish(rest):
+            cands.append(rest)
+        cands.extend(x for x in lines[i + 1:i + 4] if x.strip())
+        for cand in cands:
+            for tok in re.split(r"[ \t|,;]+", cand.strip()):
+                t = tok.strip(".,;:")
+                if len(t) < 4 or not re.search(r"\d", t):
+                    continue
+                if t.upper() in banned or _D33_TAXREF.match(t) or _D33_DATE.fullmatch(t):
+                    continue
+                if re.search(r"(?i)^(invoice|date|ref|exporter|iec)$", t):
+                    continue
+                return t
+    return ""
+
+
+def _d33_bad_inv(v, banned):
+    s = str(v or "").strip()
+    if not s:
+        return True
+    if s.upper().strip(".,;") in banned or _D33_TAXREF.match(s):
+        return True
+    low = s.lower()
+    return ("&" in s) or ("ref" in low) or ("date" in low) or ("exporter" in low)
+
+
+def _d33_post(fields, text, doc_type="UNKNOWN"):
+    if not isinstance(fields, dict):
+        return fields
+    banned = _d33_expref_values(text)
+    issuer = ""
+    for fld in _D33_PARTY:
+        e = fields.get(fld)
+        if not isinstance(e, dict) or not e.get("value"):
+            continue
+        if not _d33_bad_party(e["value"]):
+            continue
+        if fld in _D33_ISSUER:
+            issuer = issuer or _d33_recover_issuer(text)
+        cand = issuer if fld in _D33_ISSUER else ""
+        val = (X.canonicalize_value(fld, cand) or cand) if cand else ""
+        if val and not _d33_bad_party(val):
+            e["value"] = val
+            e["source"] = str(e.get("source", "deterministic")) + ":expref-guard"
+        else:
+            fields.pop(fld, None)
+    if (str(doc_type).upper() in _D33_FILL_TYPES
+            and not (fields.get("seller_name") or {}).get("value")):
+        issuer = issuer or _d33_recover_issuer(text)
+        if issuer:
+            val = X.canonicalize_value("seller_name", issuer) or issuer
+            if val and not _d33_bad_party(val):
+                fields["seller_name"] = {"value": val, "confidence": C._DIGITAL_CONF,
+                                         "source": "deterministic:expref-guard",
+                                         "source_snippet": issuer[:120]}
+    cur = (fields.get("invoice_number") or {}).get("value")
+    if _d33_bad_inv(cur, banned):
+        ref = _d33_invoice_ref(text, banned)
+        if ref:
+            fields["invoice_number"] = {"value": ref, "confidence": C._DIGITAL_CONF,
+                                        "source": "deterministic:inv-ref-guard",
+                                        "source_snippet": ref[:120]}
+        elif cur and (str(cur).upper().strip(".,;") in banned or _D33_TAXREF.match(str(cur))):
+            fields.pop("invoice_number", None)
+    if not (fields.get("country_of_destination") or {}).get("value"):
+        m = _D33_DEST_RE.search(text or "")
+        if m:
+            v = m.group(1).strip().strip("|").strip(" .,;")
+            if v:
+                fields["country_of_destination"] = {
+                    "value": v, "confidence": C._DIGITAL_CONF,
+                    "source": "deterministic:final-destination", "source_snippet": v[:120]}
+    return fields
+
+
+_D33_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    res = _D33_PREV_EXTRACT(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        if isinstance(f, dict) and f:
+            _d33_post(f, txt, res.get("document_type") or "UNKNOWN")
+    except Exception as exc:
+        logger.warning("[extractor] source=d33 confidence=0.00 decision_reason=%s | guard skipped", exc)
+    return res
+
