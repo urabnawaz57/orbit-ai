@@ -2695,3 +2695,259 @@ def extract_document(*args, **kwargs):
         logger.warning("[extractor] source=safe4-sea-fix confidence=0.00 decision_reason=%s | skipped", exc)
     return res
 # ===== END SAFE APPEND v4 =====
+
+# ===== SAFE APPEND v5: report d4b23543 remaining fixes (Air/LC frozen) =====
+# - TOTAL <any words> VALUE / AMOUNT (split-cell)
+# - Country of origin of goods fallback
+# - Marks & Numbers / Container No. combined header fallback
+# - Country-vs-port guard for port_of_discharge / port_of_loading
+# - SEA transport_mode lock when B/L or strong sea markers present
+import re as _s5re
+
+_S5_COUNTRY_NAMES = frozenset({
+    "UNITED KINGDOM", "UK", "UNITED STATES", "USA", "US", "AMERICA",
+    "INDIA", "CHINA", "JAPAN", "KOREA", "SOUTH KOREA", "GERMANY",
+    "FRANCE", "ITALY", "SPAIN", "PORTUGAL", "NETHERLANDS", "HOLLAND",
+    "BELGIUM", "SWITZERLAND", "AUSTRIA", "POLAND", "CZECH", "SLOVAKIA",
+    "HUNGARY", "ROMANIA", "BULGARIA", "GREECE", "TURKEY", "EGYPT",
+    "UAE", "UNITED ARAB EMIRATES", "SAUDI ARABIA", "KUWAIT", "QATAR",
+    "OMAN", "BAHRAIN", "PAKISTAN", "BANGLADESH", "SRI LANKA", "NEPAL",
+    "SINGAPORE", "MALAYSIA", "THAILAND", "VIETNAM", "INDONESIA",
+    "PHILIPPINES", "HONG KONG", "TAIWAN", "AUSTRALIA", "NEW ZEALAND",
+    "CANADA", "MEXICO", "BRAZIL", "ARGENTINA", "CHILE", "PERU",
+    "COLOMBIA", "VENEZUELA", "SOUTH AFRICA", "NIGERIA", "KENYA",
+    "ETHIOPIA", "MOROCCO", "ALGERIA", "TUNISIA", "RUSSIA", "UKRAINE",
+    "BELARUS", "IRELAND", "NORWAY", "SWEDEN", "DENMARK", "FINLAND",
+    "ICELAND", "LUXEMBOURG", "MALTA", "CYPRUS", "CROATIA", "SLOVENIA",
+    "SERBIA", "LATVIA", "LITHUANIA", "ESTONIA",
+})
+
+_S5_BL_MARKERS = ("bl_number", "container_number", "seal_number",
+                  "vessel_name", "voyage_number", "clean_on_board_date")
+_S5_AWB_MARKERS = ("awb_number", "mawb_number", "hawb_number", "flight_number",
+                   "airport_of_departure", "airport_of_destination", "chargeable_weight")
+
+_S5_TOTAL_RE = _s5re.compile(
+    r"(?i)(?<![A-Za-z0-9])(?:TOTAL|GRAND\s+TOTAL|NET\s+TOTAL|INVOICE\s+TOTAL)"
+    r"\s+(?:[A-Za-z0-9&/.,\-]+\s+){0,5}(?:VALUE|AMOUNT)\s*[:\-|]?\s*"
+    r"(?:USD|EUR|GBP|AED|SAR|CNY|JPY|PKR|INR|CAD|AUD|CHF)?\s*"
+    r"([0-9][0-9,]*\.?[0-9]{0,2})"
+)
+_S5_TOTAL2_RE = _s5re.compile(
+    r"(?i)(?<![A-Za-z0-9])(?:TOTAL\s+(?:CIF|FOB|CFR|CPT|CIP|EXW|FCA|DDP|DAP|DPU|DDU))"
+    r"\s+(?:[A-Z][A-Z\s.,/&]{1,30}?)\s*[:\-|]?\s*"
+    r"(?:USD|EUR|GBP|AED|SAR|CNY|JPY|PKR|INR|CAD|AUD|CHF)?\s*"
+    r"([0-9][0-9,]*\.?[0-9]{0,2})"
+)
+_S5_ORIGIN_RE = _s5re.compile(
+    r"(?i)\bCOUNTRY\s+OF\s+ORIGIN"
+    r"(?:\s+OF\s+(?:THE\s+)?(?:GOODS|MERCHANDISE|PRODUCTS|COMMODITY|ITEMS))?"
+    r"\s*[:\-|]?\s*([A-Z][A-Z \t\.\-']{1,40}?)(?:[.,;|\n]|$)"
+)
+_S5_MARKS_RE = _s5re.compile(
+    r"(?im)^[ \t]*MARKS?\s*(?:&|AND|/)\s*(?:NUMBERS?|NOS?\.?)"
+    r"(?:\s*/\s*(?:CONTAINER|CNTR|CONT)(?:\s*(?:NO\.?|NUMBER|#))?)?"
+    r"\s*[:\-|]?\s*(.*)$"
+)
+_S5_MARKS_BAD = _s5re.compile(
+    r"(?i)\b(?:vessel|voyage|container\s+no|seal\s+no|gross|net\s+weight|weight|cbm|hs\s+code)\b"
+)
+_S5_STOP_LABEL = _s5re.compile(
+    r"(?i)^(?:CONTAINER|SEAL|VESSEL|VOYAGE|GROSS|NET|WEIGHT|CBM|HS|PORT|DATE|"
+    r"INVOICE|BUYER|SELLER|SHIPPER|CONSIGNEE|NOTIFY|TOTAL|CURRENCY|INCOTERMS|TERMS)\b"
+)
+
+
+def _s5_num(s):
+    try:
+        return float(str(s).replace(",", "").strip())
+    except Exception:
+        return None
+
+
+def _s5_is_sea_context(fields, doc_type, text):
+    dt = str(doc_type or "").upper()
+    if dt == "BILL_OF_LADING":
+        return True
+    for k in _S5_BL_MARKERS:
+        e = fields.get(k)
+        if isinstance(e, dict) and e.get("value"):
+            return True
+    if _s5re.search(r"(?i)\bOCEAN\s+BILL\s+OF\s+LADING\b|\bBILL\s+OF\s+LADING\b", text or ""):
+        return True
+    return False
+
+
+def _s5_fix_total(fields, text):
+    cur = fields.get("total_amount")
+    if isinstance(cur, dict) and cur.get("value"):
+        if _s5_num(cur.get("value")) is not None:
+            return
+    for pat in (_S5_TOTAL_RE, _S5_TOTAL2_RE):
+        m = pat.search(text or "")
+        if not m:
+            continue
+        v = m.group(1).replace(",", "")
+        if _s5_num(v) is None:
+            continue
+        fields["total_amount"] = {"value": v, "confidence": 0.97,
+                                  "source": "deterministic:s5-total",
+                                  "source_snippet": m.group(0)[:120]}
+        cm = _s5re.search(r"(?i)\b(USD|EUR|GBP|AED|SAR|CNY|JPY|PKR|INR|CAD|AUD|CHF)\b", m.group(0))
+        if cm and not (isinstance(fields.get("currency"), dict) and fields["currency"].get("value")):
+            fields["currency"] = {"value": cm.group(1).upper(), "confidence": 0.97,
+                                  "source": "deterministic:s5-currency",
+                                  "source_snippet": cm.group(0)[:120]}
+        return
+
+
+def _s5_fix_origin(fields, text):
+    cur = fields.get("country_of_origin")
+    if isinstance(cur, dict) and cur.get("value"):
+        return
+    m = _S5_ORIGIN_RE.search(text or "")
+    if not m:
+        return
+    v = m.group(1).strip(" ,;.")
+    if not v or len(v.split()) > 4:
+        return
+    if v.upper() in {"N/A", "NA", "NONE", "UNKNOWN", "SAME", "SAME AS CONSIGNEE"}:
+        return
+    fields["country_of_origin"] = {"value": v, "confidence": 0.97,
+                                   "source": "deterministic:s5-origin",
+                                   "source_snippet": v[:120]}
+
+
+def _s5_fix_marks(fields, text):
+    cur = fields.get("marks_and_numbers")
+    if isinstance(cur, dict) and cur.get("value"):
+        return
+    m = _S5_MARKS_RE.search(text or "")
+    if not m:
+        return
+    inline = (m.group(1) or "").strip()
+    cand = ""
+    if inline and not _S5_MARKS_BAD.search(inline):
+        cand = inline
+    else:
+        lines = (text or "").splitlines()
+        start = (text or "").count("\n", 0, m.start())
+        for ln in lines[start + 1: start + 4]:
+            s = ln.strip()
+            if not s:
+                continue
+            if _S5_STOP_LABEL.match(s) and ":" in s:
+                break
+            if _S5_MARKS_BAD.search(s):
+                continue
+            cand = s
+            break
+    if cand and len(cand) >= 3:
+        fields["marks_and_numbers"] = {"value": cand.strip(" ,;|"), "confidence": 0.97,
+                                       "source": "deterministic:s5-marks",
+                                       "source_snippet": cand[:120]}
+
+
+def _s5_country_port_guard(fields, text):
+    for fld, pat in (
+        ("port_of_discharge", r"(?i)\b(?:PORT\s+OF\s+DISCHARGE|PORT\s+OF\s+UNLOADING|DISCHARGE\s+PORT|POD)\s*[:\-|]?\s*([A-Z][A-Z \t,\.\-]{2,60}?)(?:[.,;|\n]|$)"),
+        ("port_of_loading", r"(?i)\b(?:PORT\s+OF\s+LOADING|PORT\s+OF\s+EMBARKATION|LOADING\s+PORT|POL)\s*[:\-|]?\s*([A-Z][A-Z \t,\.\-]{2,60}?)(?:[.,;|\n]|$)"),
+    ):
+        entry = fields.get(fld)
+        if not isinstance(entry, dict) or not entry.get("value"):
+            continue
+        val = str(entry["value"]).strip().upper().strip(" ,;.")
+        if val not in _S5_COUNTRY_NAMES:
+            continue
+        m = _s5re.search(pat, text or "")
+        real = None
+        if m:
+            c = m.group(1).strip(" ,;.")
+            if c and c.upper() not in _S5_COUNTRY_NAMES and c.upper() != val:
+                real = c
+        if real:
+            entry["value"] = real
+            entry["source"] = str(entry.get("source", "deterministic")) + ":s5-country-port-fix"
+        else:
+            fields.pop(fld, None)
+
+
+_S5_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    res = _S5_PREV_EXTRACT(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        dt = str(res.get("document_type") or "").upper()
+        if isinstance(f, dict):
+            is_sea = _s5_is_sea_context(f, dt, txt)
+            is_air = dt == "AIR_WAYBILL" or any(
+                isinstance(f.get(k), dict) and f[k].get("value") for k in _S5_AWB_MARKERS
+                if k != "flight_number"
+            )
+            if is_sea and not is_air:
+                if isinstance(f.get("flight_number"), dict):
+                    f.pop("flight_number", None)
+                res["transport_mode"] = "SEA"
+                res["_transport_mode"] = "SEA"
+            _s5_fix_total(f, txt)
+            _s5_fix_origin(f, txt)
+            _s5_fix_marks(f, txt)
+            _s5_country_port_guard(f, txt)
+    except Exception as exc:
+        logger.warning("[extractor] source=s5 confidence=0.00 decision_reason=%s | skipped", exc)
+    return res
+# ===== END SAFE APPEND v5 =====
+
+# ===== SAFE APPEND v6: currency anchored to TOTAL line (Air/LC frozen) =====
+# Overrides v5's _s5_fix_total so that when a TOTAL ... VALUE line carries an
+# explicit currency (e.g. "USD 40,000.00") and the existing currency came from
+# a payment suffix after a slash (e.g. "/ CAD", "/ LC"), we anchor to the
+# total's currency. Air / LC flows untouched (no TOTAL ... VALUE pattern).
+import re as _s6re
+
+
+def _s6_cur_from_slash(text, cur_val):
+    if not cur_val:
+        return False
+    return bool(_s6re.search(r"(?i)/\s*" + _s6re.escape(cur_val.strip()) + r"\b", text or ""))
+
+
+def _s5_fix_total(fields, text):
+    """v6 override: also fix currency when TOTAL line carries an explicit
+    currency and the current currency came from a slash/payment suffix."""
+    for pat in (_S5_TOTAL_RE, _S5_TOTAL2_RE):
+        m = pat.search(text or "")
+        if not m:
+            continue
+        v = m.group(1).replace(",", "")
+        if _s5_num(v) is None:
+            continue
+        cur_total = fields.get("total_amount")
+        if not (isinstance(cur_total, dict) and cur_total.get("value")):
+            fields["total_amount"] = {"value": v, "confidence": 0.97,
+                                      "source": "deterministic:s6-total",
+                                      "source_snippet": m.group(0)[:120]}
+        cm = _s6re.search(r"(?i)\b(USD|EUR|GBP|AED|SAR|CNY|JPY|PKR|INR|CAD|AUD|CHF)\b", m.group(0))
+        if cm:
+            cmv = cm.group(1).upper()
+            ce = fields.get("currency")
+            oldv = ""
+            if isinstance(ce, dict) and ce.get("value"):
+                oldv = str(ce["value"]).strip().upper()
+            need_override = False
+            if not oldv:
+                need_override = True
+            elif oldv != cmv:
+                if _s6_cur_from_slash(text, oldv) or oldv in ("LC", "TT", "DP", "DA", "COLLECTION", "CREDIT"):
+                    need_override = True
+            if need_override:
+                fields["currency"] = {"value": cmv, "confidence": 0.97,
+                                      "source": "deterministic:s6-currency-anchor",
+                                      "source_snippet": m.group(0)[:120]}
+        return
+# ===== END SAFE APPEND v6 =====

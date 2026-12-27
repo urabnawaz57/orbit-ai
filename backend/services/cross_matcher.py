@@ -1784,3 +1784,62 @@ def run_cross_match(extracted_data, all_text="", *args, **kwargs):
         logger.warning("[cross] source=safe4-sea-prep confidence=0.00 decision_reason=%s | skipped", exc)
     return _S4CM_PREV_RUN_CROSS_MATCH(extracted_data, all_text, *args, **kwargs)
 # ===== END SAFE APPEND v4 =====
+
+# ===== SAFE APPEND v5: cross_matcher reinforcements (Air/LC frozen) =====
+import re as _s5cm_re
+
+_S5CM_COUNTRY_NAMES = frozenset({
+    "UNITED KINGDOM", "UK", "UNITED STATES", "USA", "US", "INDIA", "CHINA",
+    "JAPAN", "KOREA", "GERMANY", "FRANCE", "ITALY", "SPAIN", "NETHERLANDS",
+    "BELGIUM", "SWITZERLAND", "AUSTRIA", "TURKEY", "EGYPT", "UAE",
+    "UNITED ARAB EMIRATES", "SAUDI ARABIA", "KUWAIT", "QATAR", "PAKISTAN",
+    "BANGLADESH", "SINGAPORE", "MALAYSIA", "THAILAND", "VIETNAM",
+    "INDONESIA", "PHILIPPINES", "HONG KONG", "AUSTRALIA", "CANADA",
+    "MEXICO", "BRAZIL", "SOUTH AFRICA", "RUSSIA", "IRELAND", "NORWAY",
+    "SWEDEN", "DENMARK", "FINLAND",
+})
+
+
+def _s5cm_port_guard_in_docs(data):
+    """If a doc's port_of_discharge/port_of_loading equals a country name,
+    drop it so cross_doc does not produce a false conflict."""
+    if not isinstance(data, dict):
+        return
+    for key in ("invoice", "packing_list", "bill_of_lading", "air_waybill"):
+        d = data.get(key)
+        if not isinstance(d, dict):
+            continue
+        f = d.get("fields") if isinstance(d.get("fields"), dict) else d
+        if not isinstance(f, dict):
+            continue
+        for fld in ("port_of_discharge", "port_of_loading"):
+            e = f.get(fld)
+            if not isinstance(e, dict):
+                continue
+            v = str(e.get("value", "")).strip().upper().strip(" ,;.")
+            if v and v in _S5CM_COUNTRY_NAMES:
+                f.pop(fld, None)
+
+
+_S5CM_PREV_RUN_CROSS = run_cross_match
+
+
+def run_cross_match(extracted_data, all_text="", *args, **kwargs):
+    try:
+        if isinstance(extracted_data, dict):
+            # copy to avoid mutating caller state
+            data2 = {}
+            for k, v in extracted_data.items():
+                if isinstance(v, dict):
+                    d2 = dict(v)
+                    if isinstance(v.get("fields"), dict):
+                        d2["fields"] = dict(v["fields"])
+                    data2[k] = d2
+                else:
+                    data2[k] = v
+            _s5cm_port_guard_in_docs(data2)
+            extracted_data = data2
+    except Exception as exc:
+        logger.warning("[cross] source=s5cm-prep confidence=0.00 decision_reason=%s | skipped", exc)
+    return _S5CM_PREV_RUN_CROSS(extracted_data, all_text, *args, **kwargs)
+# ===== END SAFE APPEND v5 =====
