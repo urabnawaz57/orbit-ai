@@ -3327,3 +3327,117 @@ def extract_document(*args, **kwargs):
         logger.warning("[extractor] source=r8c confidence=0.00 decision_reason=%s | edge fixes skipped", exc)
     return res
 
+# -- report 3e6e5bb5: invoice no/date + marks remnant --
+_R3E_HDR_RE = re.compile(r"(?im)^[^\n|]*Invoice\s+No\.?\s*(?:&|and)\s*Date\s*:[ \t]*([^\n]*)$")
+_R3E_DATE_RE = re.compile(
+    r"\b(\d{1,2}[-/ ]?[A-Z]{3}[-/ ]?\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})\b")
+_R3E_LABELISH_RE = re.compile(r"(?i)^(?:exporter\s+ref\s*:?\s*)?$")
+_R3E_MARKS_BAD = {"no", "container no", "no. of containers",
+                  "marks & numbers / container no", "marks and numbers / container no"}
+_R3E_MARKS_ROW_RE = re.compile(
+    r"(?im)^[ \t|]*([A-Z0-9][A-Z0-9 .,\-/#]{2,60}?(?:BALE|BAGS?|CARTONS?|CASES?|PKGS?|"
+    r"C/NO|CNO|DRUMS?|PALLETS?)[ \t]*[\d\-/]+[^\n|]*)$")
+C._HEADER_JUNK.update({"marks & numbers / container no.",
+                       "marks and numbers / container no.", "container no."})
+
+
+def _r3e_bad_inv(v):
+    s = str(v or "").strip()
+    if not s:
+        return True
+    low = s.lower()
+    return ("&" in s) or ("date" in low) or ("exporter" in low) or ("ref" in low) or C.is_junk_value(s)
+
+
+def _r3e_ref_token(tok):
+    t = str(tok or "").strip().strip("|,;")
+    if len(t) < 4 or _R3E_DATE_RE.fullmatch(t) or not re.search(r"\d", t):
+        return ""
+    if re.search(r"(?i)^(exporter|ref|iec|date|invoice)$", t):
+        return ""
+    return t
+
+
+def _r3e_invoice_no_date(fields, text):
+    """Same-line AND stacked 'Invoice No. & Date:' layouts (beside Exporter Ref:).
+    Only fills a missing/label-polluted value; a correct value is never touched."""
+    lines = str(text or "").splitlines()
+    ref = date = ""
+    for i, ln in enumerate(lines):
+        m = _R3E_HDR_RE.match(ln)
+        if not m:
+            continue
+        rest = (m.group(1) or "").strip()
+        if rest and not _R3E_LABELISH_RE.match(rest):
+            toks = rest.replace("|", " ").split()
+            ref = _r3e_ref_token(toks[0]) if toks else ""
+            dm = _R3E_DATE_RE.search(rest)
+            date = dm.group(1) if dm else ""
+            if not date:
+                for nxt in lines[i + 1:i + 3]:
+                    dm = _R3E_DATE_RE.search(nxt)
+                    if dm:
+                        date = dm.group(1)
+                        break
+        else:
+            vals = [x for x in lines[i + 1:i + 4] if x.strip()]
+            if vals:
+                toks = vals[0].replace("|", " ").split()
+                ref = _r3e_ref_token(toks[0]) if toks else ""
+            for nxt in vals[1:]:
+                dm = _R3E_DATE_RE.search(nxt)
+                if dm:
+                    date = dm.group(1)
+                    break
+            if not date and vals:
+                dm = _R3E_DATE_RE.search(vals[0])
+                if dm:
+                    date = dm.group(1)
+        if ref or date:
+            break
+    if ref and _r3e_bad_inv((fields.get("invoice_number") or {}).get("value")):
+        fields["invoice_number"] = {"value": ref, "confidence": C._DIGITAL_CONF,
+                                    "source": "deterministic:inv-no-date",
+                                    "source_snippet": ref[:120]}
+    if date and _r3e_bad_inv((fields.get("invoice_date") or {}).get("value")):
+        fields["invoice_date"] = {"value": date, "confidence": C._DIGITAL_CONF,
+                                  "source": "deterministic:inv-no-date",
+                                  "source_snippet": date[:120]}
+    return fields
+
+
+def _r3e_marks_guard(fields, text):
+    """Wrapped-header remnant 'No.' can never remain as marks_and_numbers.
+    Scoped to this field only, so 'NO' shipment flags stay intact."""
+    e = fields.get("marks_and_numbers")
+    if not isinstance(e, dict):
+        return fields
+    v = str(e.get("value") or "").strip().lower().rstrip(".")
+    if v not in _R3E_MARKS_BAD:
+        return fields
+    m = _R3E_MARKS_ROW_RE.search(text or "")
+    if m:
+        e["value"] = m.group(1).strip()
+        e["source"] = str(e.get("source", "deterministic")) + ":marks-recover"
+    else:
+        fields.pop("marks_and_numbers", None)
+    return fields
+
+
+_R3E_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    res = _R3E_PREV_EXTRACT(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        if isinstance(f, dict) and f:
+            _r3e_invoice_no_date(f, txt)
+            _r3e_marks_guard(f, txt)
+    except Exception as exc:
+        logger.warning("[extractor] source=r3e confidence=0.00 decision_reason=%s | skipped", exc)
+    return res
+

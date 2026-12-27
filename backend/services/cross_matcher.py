@@ -2074,3 +2074,76 @@ def run_cross_match(extracted, all_text="", destination_country="", disabled_rul
     except Exception:
         return res
 
+# -- report 3e6e5bb5: invoice destination presence --
+def _r3e_fields(res):
+    if not isinstance(res, dict):
+        return {}
+    f = res.get("fields")
+    return f if isinstance(f, dict) else res
+
+
+def _r3e_val(f, k):
+    v = (f or {}).get(k)
+    return str(v.get("value") or "") if isinstance(v, dict) else (str(v) if v else "")
+
+
+def _r3e_invoice_destination_gate(res, data):
+    """PRESENCE_INVOICE_*: country_of_destination satisfies destination presence
+    when port_of_discharge is not printed on the invoice. Nothing else changes."""
+    if not isinstance(res, dict):
+        return res
+    inv_f = _r3e_fields((data or {}).get("invoice"))
+    if not _r3e_val(inv_f, "country_of_destination"):
+        return res
+    checks, errors = list(res.get("checks") or []), list(res.get("errors") or [])
+    out_c, out_e = [], []
+    for c in checks:
+        code = str(c.get("code") or c.get("rule_id") or c.get("rule") or "").upper()
+        msg = str(c.get("message") or "")
+        if code.startswith("PRESENCE_INVOICE") and "missing:" in msg and "invoice" in msg.lower():
+            names = [n.strip().rstrip(".") for n in msg.split("missing:", 1)[1].split(",")]
+            keep = [n for n in names if n != "port_of_discharge"]
+            c = dict(c)
+            if keep:
+                c["message"] = msg.split("missing:", 1)[0] + "missing: " + ", ".join(keep) + "."
+            else:
+                c["status"] = "PASS"
+                c["message"] = (msg.split("missing:", 1)[0].strip()
+                                + ": satisfied (country_of_destination present).")
+        out_c.append(c)
+    for e in errors:
+        code = str(e.get("code") or e.get("rule") or "").upper()
+        msg = str(e.get("message") or "")
+        if code.startswith("PRESENCE_INVOICE") and "missing:" in msg and "invoice" in msg.lower():
+            names = [n.strip().rstrip(".") for n in msg.split("missing:", 1)[1].split(",")]
+            keep = [n for n in names if n != "port_of_discharge"]
+            if not keep:
+                continue
+            e = dict(e)
+            e["message"] = msg.split("missing:", 1)[0] + "missing: " + ", ".join(keep) + "."
+        out_e.append(e)
+    fails = sum(1 for x in out_e if str(x.get("type", "")).upper() == "CRITICAL_FAIL")
+    warns = sum(1 for x in out_e if str(x.get("type", "")).upper() in ("WARNING", "INFO"))
+    res = dict(res)
+    res["checks"], res["errors"] = out_c, out_e
+    if isinstance(res.get("executive_summary"), dict):
+        res["executive_summary"] = {"passed": sum(1 for x in out_c if x.get("status") == "PASS"),
+                                    "warnings": warns, "failures": fails,
+                                    "skipped": sum(1 for x in out_c if x.get("status") == "SKIP")}
+    if "status" in res:
+        res["status"] = "FAILED" if fails else ("REVIEW" if warns else "PASSED")
+    if "risk_score" in res:
+        res["risk_score"] = min(100, fails * 30 + warns * 10)
+    return res
+
+
+_R3E_PREV_RUN = run_cross_match
+
+
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None):
+    res = _R3E_PREV_RUN(extracted, all_text, destination_country, disabled_rules)
+    try:
+        return _r3e_invoice_destination_gate(res, extracted)
+    except Exception:
+        return res
+
