@@ -5604,3 +5604,128 @@ def extract_document(*args, **kwargs):
         logger.warning("[extractor] source=total-integrity confidence=0.00 decision_reason=%s | skipped", exc)
     return res
 
+# -- wrapped-unit TOTAL row parser v1 (units on the next line) --
+_WD_WU = {"KG": 1.0, "KGS": 1.0, "KGM": 1.0, "KILO": 1.0, "KILOS": 1.0,
+          "G": 0.001, "GM": 0.001, "GMS": 0.001, "GRAM": 0.001, "GRAMS": 0.001,
+          "MT": 1000.0, "M/T": 1000.0, "TON": 1000.0, "TONS": 1000.0,
+          "TONNE": 1000.0, "TONNES": 1000.0, "T": 1000.0,
+          "LB": 0.45359237, "LBS": 0.45359237, "POUND": 0.45359237, "POUNDS": 0.45359237,
+          "OZ": 0.028349523125}
+_WD_VU = {"CBM", "M3", "M^3"}
+_WD_PU = {"CARTON", "CARTONS", "CTN", "CTNS", "PACKAGE", "PACKAGES", "PKG", "PKGS",
+          "BOX", "BOXES", "BALE", "BALES", "PALLET", "PALLETS", "CRATE", "CRATES",
+          "DRUM", "DRUMS", "BAG", "BAGS", "SACK", "SACKS"}
+_WD_IU = {"UNIT", "UNITS", "PC", "PCS", "PIECE", "PIECES", "SET", "SETS", "PAIR", "PAIRS"}
+_WD_ALL = set(_WD_WU) | _WD_VU | _WD_PU | _WD_IU
+_WD_NUM = re.compile(r"^\d[\d,]*(?:\.\d+)?$")
+
+
+def _wd_is_total(line):
+    t = re.sub(r"[^A-Z0-9 ]", "", str(line or "").upper()).strip()
+    t = t.translate(str.maketrans({"0": "O", "1": "I", "7": "T"}))
+    return t.startswith(("TOTAL", "GRAND TOTAL", "TOT"))
+
+
+def _wd_is_unit_line(line):
+    toks = [t.upper().strip(".,;:") for t in str(line or "").replace("|", " ").split()]
+    return len(toks) >= 2 and all(t in _WD_ALL for t in toks)
+
+
+def _wd_groups(line):
+    """Ordered groups: numeric values (with any INLINE unit) and text runs.
+    'TOTAL 250 100% COTTON ... 12,500.00 KGS 28.50' -> 6 groups."""
+    groups = []
+    for tk in str(line or "").replace("|", " ").split():
+        core = tk.strip(".,;:")
+        u = core.upper()
+        if not groups and _wd_is_total(core):
+            continue
+        if _WD_NUM.fullmatch(core):
+            groups.append({"kind": "num", "num": float(core.replace(",", "")), "unit": ""})
+        elif u in _WD_ALL and groups and groups[-1]["kind"] == "num" and not groups[-1]["unit"]:
+            groups[-1]["unit"] = u
+        elif groups and groups[-1]["kind"] == "text":
+            groups[-1]["text"] += " " + tk
+        else:
+            groups.append({"kind": "text", "text": tk, "unit": ""})
+    return groups
+
+
+def _wd_parse(line, cont):
+    """Zip the continuation UNIT line onto the groups that lack an inline unit.
+    Groups already carrying a unit are skipped, so counts align exactly."""
+    groups = _wd_groups(line)
+    need = [g for g in groups if not (g["kind"] == "num" and g["unit"])]
+    toks = [t.upper().strip(".,;:") for t in str(cont or "").replace("|", " ").split()]
+    if toks and len(toks) == len(need):
+        for g, u in zip(need, toks):
+            g["unit"] = u
+    out, weights, desc = {}, [], []
+    for g in groups:
+        u = g.get("unit", "")
+        if g["kind"] == "text":
+            desc.append((g["text"] + (" " + u if u else "")).strip())
+            continue
+        n = g["num"]
+        if u in _WD_WU:
+            weights.append("%.2f" % (n * _WD_WU[u]))
+        elif u in _WD_VU:
+            out["cbm"] = "%.2f" % n
+        elif u in _WD_PU:
+            out["number_of_packages"] = str(int(n))
+        elif u in _WD_IU:
+            out["quantity"] = str(int(n))
+    if len(weights) >= 2:
+        out["net_weight"], out["gross_weight"] = weights[0], weights[1]
+    elif len(weights) == 1:
+        out["gross_weight"] = weights[0]
+    d = " ".join(x for x in desc if x).strip()
+    if d and len(re.findall(r"[A-Za-z]{2,}", d)) >= 3:
+        out["goods_description"] = d
+    return out
+
+
+def _wd_totals(fields, text, allowed):
+    """Wrapped-unit TOTAL row on ANY page: numbers on one line, units on the
+    next. Last occurrence wins. No pipes required, no hardcoded values."""
+    lines = str(text or "").splitlines()
+    best = None
+    for i, ln in enumerate(lines):
+        if not _wd_is_total(ln):
+            continue
+        nxt = next((x for x in lines[i + 1:i + 4] if x.strip()), "")
+        if _wd_is_unit_line(nxt):
+            best = _wd_parse(ln, nxt)
+    if not best:
+        return fields
+    for fld, v in best.items():
+        if fld not in allowed:
+            continue
+        e = fields.get(fld)
+        if isinstance(e, dict) and str(e.get("value")) == v:
+            continue
+        fields[fld] = {"value": v, "confidence": C._DIGITAL_CONF,
+                       "source": "deterministic:wrapped-total", "source_snippet": v[:120]}
+        logger.info("[extractor] source=wrapped-total confidence=%.2f "
+                    "decision_reason=units re-attached from continuation line | %s=%s",
+                    C._DIGITAL_CONF, fld, v)
+    return fields
+
+
+_WD_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    res = _WD_PREV_EXTRACT(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        if isinstance(f, dict) and f and txt:
+            dt = str(res.get("document_type") or "UNKNOWN").upper()
+            _wd_totals(f, txt, set(C.allowed_fields(dt)) | set(f))
+    except Exception as exc:
+        logger.warning("[extractor] source=wrapped-total confidence=0.00 decision_reason=%s | skipped", exc)
+    return res
+
