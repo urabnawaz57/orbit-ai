@@ -3998,3 +3998,25 @@ def extract_document(*args, **kwargs):
         logger.warning("[extractor] source=recovery-hook confidence=0.00 decision_reason=%s | skipped", exc)
     return res
 
+# -- textract cache hook v1 --
+try:
+    from . import textract_cache as _TC
+except Exception:
+    try:
+        import textract_cache as _TC
+    except Exception:
+        _TC = None
+if _TC is not None and _parser is not None:
+    _TC.install(_parser)
+
+# -- vision fallback guard v1 --
+try:
+    from . import vision_fallback as _VF
+except Exception:
+    try:
+        import vision_fallback as _VF
+    except Exception:
+        _VF = None
+if _VF is not None and _parser is not None:
+    _VF.install_guard(_parser)
+
