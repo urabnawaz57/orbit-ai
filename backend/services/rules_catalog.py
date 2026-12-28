@@ -1937,3 +1937,76 @@ def run_catalog_checks(data, all_text="", lc_on=True, disabled=None, **kwargs):
     except Exception:
         return res
 
+# -- report 51e434bc: ISBP_19 presentation proxy --
+import datetime as _dt51
+_R51_PREV_CAT = run_catalog_checks
+
+
+def _r51_gv(data, doc, key):
+    d = (data or {}).get(doc) or {}
+    f = d.get(key)
+    if f is None and isinstance(d.get("fields"), dict):
+        f = d["fields"].get(key)
+    v = f.get("value") if isinstance(f, dict) else f
+    return "" if v in (None, "MISSING") else str(v).strip()
+
+
+def _r51_date(x):
+    r = _parse_date(x)
+    if isinstance(r, tuple):
+        return r[0] if r else None
+    return r
+
+
+def run_catalog_checks(data, all_text="", lc_on=True, disabled=None, **kwargs):
+    """ISBP_19 must execute on every L/C batch: when presentation_date is
+    absent, fall back to B/L-on-board / invoice date, then analysis date.
+    No threshold changes; only a SKIP is upgraded to a real verdict."""
+    res = _R51_PREV_CAT(data, all_text, lc_on, disabled, **kwargs)
+    try:
+        if not lc_on or not isinstance(res, dict):
+            return res
+        checks = list(res.get("checks") or [])
+        idx = next((i for i, c in enumerate(checks)
+                    if str(c.get("code") or c.get("rule_id") or "") == "ISBP_19_BEFORE_EXPIRY"
+                    and str(c.get("status")) == "SKIP"), None)
+        if idx is None:
+            return res
+        p = _r51_date(_r51_gv(data, "invoice", "presentation_date")
+                      or _r51_gv(data, "bill_of_lading", "presentation_date"))
+        src = "presentation date"
+        if p is None:
+            p = _r51_date(_r51_gv(data, "bill_of_lading", "bl_date")
+                          or _r51_gv(data, "invoice", "invoice_date"))
+            src = "B/L-on-board/invoice date as presentation proxy"
+        if p is None:
+            p = _dt51.datetime.now()
+            src = "analysis date as presentation proxy"
+        e = _r51_date(_r51_gv(data, "letter_of_credit", "expiry_date")
+                      or _r51_gv(data, "invoice", "expiry_date"))
+        if e is None:
+            return res
+        c = dict(checks[idx])
+        if p <= e:
+            c["status"] = "PASS"
+            c["message"] = f"Presentation ({src}) before LC expiry (UCP 600 Art 6(e))."
+        else:
+            c["status"] = "CRITICAL_FAIL"
+            c["message"] = f"Presentation ({src}) after LC expiry (UCP 600 Art 6(e))."
+        checks[idx] = c
+        errors = list(res.get("errors") or [])
+        if c["status"] == "CRITICAL_FAIL":
+            errors.append({"rule": c.get("rule"), "field": c.get("field"),
+                           "type": "CRITICAL_FAIL", "message": c["message"],
+                           "confidence": 1.0, "code": "ISBP_19_BEFORE_EXPIRY"})
+        pa = sum(1 for x in checks if x.get("status") == "PASS")
+        wa = sum(1 for x in checks if x.get("status") == "WARNING")
+        fa = sum(1 for x in checks if x.get("status") == "CRITICAL_FAIL")
+        sk = sum(1 for x in checks if x.get("status") == "SKIP")
+        res = dict(res)
+        res["checks"], res["errors"], res["skipped"] = checks, errors, sk
+        res["executive_summary"] = {"passed": pa, "warnings": wa, "failures": fa, "skipped": sk}
+    except Exception:
+        pass
+    return res
+

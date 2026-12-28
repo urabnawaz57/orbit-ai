@@ -4455,3 +4455,117 @@ def _s8_fix_marks(fields, text):
         e["value"] = new
         e["source"] = str(e.get("source", "deterministic")) + ":s81-marks-clean"
 # ===== END SAFE APPEND v8.1 =====
+
+# -- report 51e434bc: consignee tail strip + lc_number recovery --
+# Extend every live party-cleaner to the consignee_name key as well.
+_FIN_PARTY = _FIN_PARTY + ("consignee_name",)
+_PVC_PARTY_FIELDS = _PVC_PARTY_FIELDS + ("consignee_name",)
+_PARTY_STRIP_FIELDS = _PARTY_STRIP_FIELDS + ("consignee_name",)
+
+_R51_PHRASES = sorted((ph for ph in _PVC_PLACE if " " in ph), key=len, reverse=True)
+_R51_TRUNC = frozenset({"UNITED", "ARAB", "EMIRATES", "STATES", "KINGDOM",
+                        "ARAB EMIRATES", "UAE", "UK", "USA", "DUBAI"})
+
+
+def _r51_strip_place_tail(rest):
+    """Greedy removal of trailing place phrases (multi-word first), then
+    truncated country fragments ('..., DUBAI, UNITED')."""
+    s = str(rest or "").strip(" ,;.")
+    changed = True
+    while changed and s:
+        changed = False
+        up = s.upper()
+        for ph in _R51_PHRASES:
+            if up.endswith(ph) and (len(s) == len(ph) or not s[-len(ph) - 1].isalnum()):
+                s = s[:-len(ph)].strip(" ,;.")
+                changed = True
+                break
+        if changed:
+            continue
+        toks = s.split()
+        if toks and toks[-1].upper() in _R51_TRUNC:
+            s = " ".join(toks[:-1]).strip(" ,;.")
+            changed = True
+    return s
+
+
+def _clean_party_value(raw):
+    """v3: suffix head (unchanged semantics) + multi-word place tail removal,
+    so 'X LLC, DUBAI, UNITED ARAB EMIRATES' == 'X LLC' on every document."""
+    s = str(raw or "").strip()
+    if not s:
+        return s
+    last = None
+    for m in _PVC_SUFFIX.finditer(s):
+        last = m
+    if last is None:
+        return s
+    end = last.end()
+    if s[end:end + 1] == ".":
+        end += 1
+    head = s[:end].strip(" ,;")
+    leftover = _r51_strip_place_tail(s[end:])
+    return (head + " " + leftover).strip() if leftover else head
+
+
+def _fin_strip_tails(v):
+    """Override: also drops truncated trailing country fragments that the
+    anchored tail regex cannot see ('..., DUBAI, UNITED')."""
+    s = str(v or "").strip()
+    prev = None
+    while prev != s:
+        prev = s
+        s = _FIN_TAIL_RE.sub("", s).strip(" ,;")
+        toks = s.split()
+        if toks and toks[-1].upper() in _R51_TRUNC:
+            s = " ".join(toks[:-1]).strip(" ,;")
+    return s
+
+
+_LC_REF_RE = re.compile(
+    r"(?im)^[ \t|]*(?:L/?C\s*(?:REFERENCE|REF|NO\.?|NUMBER)|DOCUMENTARY\s+CREDIT\s*"
+    r"(?:NO\.?|NUMBER|REF)|CREDIT\s+NUMBER|LC\s+REFERENCE)[ \t]*[:#][ \t]*([^\n|]{3,40})")
+_LC_REF_BAD = re.compile(r"(?i)(invoice|bill|booking|container|seal|\bPO\b|contract)")
+
+
+def _r51_lc_number(fields, text, doc_type):
+    """Fill lc_number on Invoice / B/L from 'L/C Reference:' / 'Documentary
+    Credit No:' so UCP_01_LC_NUMBER executes instead of skipping."""
+    if doc_type not in ("INVOICE", "BILL_OF_LADING"):
+        return fields
+    if (fields.get("lc_number") or {}).get("value"):
+        return fields
+    for m in _LC_REF_RE.finditer(text or ""):
+        v = re.split(r"\s{2,}|[|]", m.group(1).strip().strip(".,;:"))[0].strip()
+        if len(v) >= 4 and re.search(r"\d", v) and not _LC_REF_BAD.search(v):
+            fields["lc_number"] = {"value": v, "confidence": C._DIGITAL_CONF,
+                                   "source": "deterministic:lc-ref",
+                                   "source_snippet": v[:120]}
+            break
+    return fields
+
+
+_R51_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    res = _R51_PREV_EXTRACT(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        dt = str(res.get("document_type") or "").upper()
+        if isinstance(f, dict) and f:
+            _r51_lc_number(f, txt, dt)
+            cn = f.get("consignee_name")
+            if isinstance(cn, dict) and cn.get("value") and dt in (
+                    "BILL_OF_LADING", "AIR_WAYBILL", "UNKNOWN"):
+                if not (f.get("consignee") or {}).get("value"):
+                    mir = dict(cn)
+                    mir["source"] = str(mir.get("source", "deterministic")) + ":consignee-mirror"
+                    f["consignee"] = mir
+    except Exception as exc:
+        logger.warning("[extractor] source=r51 confidence=0.00 decision_reason=%s | skipped", exc)
+    return res
+
