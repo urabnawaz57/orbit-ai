@@ -5173,3 +5173,257 @@ def _mp_self_test() -> None:
     assert len(_mp_pages(pl)) == 2 and len(_mp_pages("a\f b\f c")) == 3
     print("multi-page self-test OK (TOTAL priority, signature guard, consignee cleanup, pkg units, seal)")
 
+# -- TOTAL-row authority + weight depth + legal-suffix stop v1 --
+_TP_PAGE = re.compile(r"(?im)(?:\f|^[ \t]*[-=]{0,8}[ \t]*PAGE[ \t]+\d+[ \t]*(?:OF[ \t]+\d+)?[ \t]*[-=]{0,8}[ \t]*$)")
+_TP_UNIT = {
+    "KG": 1.0, "KGS": 1.0, "KGM": 1.0, "KILO": 1.0, "KILOS": 1.0,
+    "KILOGRAM": 1.0, "KILOGRAMS": 1.0,
+    "G": 0.001, "GM": 0.001, "GMS": 0.001, "GR": 0.001, "GRS": 0.001,
+    "GRAM": 0.001, "GRAMS": 0.001,
+    "MT": 1000.0, "M/T": 1000.0, "TON": 1000.0, "TONS": 1000.0,
+    "TONNE": 1000.0, "TONNES": 1000.0, "T": 1000.0,
+    "LB": 0.45359237, "LBS": 0.45359237, "POUND": 0.45359237, "POUNDS": 0.45359237,
+    "OZ": 0.028349523125, "OUNCE": 0.028349523125, "OUNCES": 0.028349523125,
+}
+_TP_URX = re.compile(r"(?i)\b(KGS?|KGM|KILOGRAMS?|KILOS?|GRAMS?|GMS?|GRS?|M/T|MT|TONNES?|TONS?|POUNDS?|LBS?|OUNCES?|OZ|G|T)\b")
+_TP_WNUM = re.compile(r"(?i)([0-9][0-9,.OoIlSBZ]*)\s*(KGS?|KGM|KILOS?|GRAMS?|GMS?|GRS?|M/T|MT|TONNES?|TONS?|LBS?|POUNDS?|OUNCES?|OZ|G|T)?\b")
+_TP_MUL = re.compile(r"(?i)([0-9][0-9,.OoIlSBZ]*)\s*(?:[x\u00d7*]|by)\s*([0-9][0-9,.OoIlSBZ]*)")
+_TP_AT = re.compile(r"(?i)([0-9][0-9,]*)\s*(?:CTNS?|CARTONS?|PKGS?|PACKAGES?|BOXES?|BALES?|PALLETS?|DRUMS?|BAGS?)\s*(?:@|[x\u00d7*])\s*([0-9][0-9,.]*)")
+_TP_PKG = re.compile(r"(?i)\b([0-9][0-9,]*)\s*(?:CARTONS?|CTNS?|PACKAGES?|PKGS?|BOXES?|BALES?|PALLETS?|CRATES?|DRUMS?|BAGS?|SACKS?)\b")
+_TP_CBM = re.compile(r"(?i)\b([0-9][0-9,.]*)\s*(?:CBM|M3|M\^3|CUBIC\s*(?:METERS?|METRES?))\b")
+_TP_VOL_GUARD = re.compile(r"(?i)\b(CBM|M3|CUBIC)\b")
+_TP_OCRNUM = str.maketrans({"O": "0", "o": "0", "D": "0", "l": "1", "I": "1", "|": "1", "S": "5", "B": "8", "Z": "2"})
+_TP_COLS = (
+    ("gross_weight", re.compile(r"(?i)^\s*(?:total\s+)?gross\s*(?:weight|wt\.?|w\.?|g\.?w\.?)\b")),
+    ("net_weight", re.compile(r"(?i)^\s*(?:total\s+)?net\s*(?:weight|wt\.?|w\.?|n\.?w\.?)\b")),
+    ("cbm", re.compile(r"(?i)^\s*(?:total\s+)?(?:cbm|volume|measurement|m3|cubic)\b")),
+    ("number_of_packages", re.compile(r"(?i)^\s*(?:no\.?\s*of\s+|total\s+|number\s+of\s+)?(?:packages?|pkgs?|cartons?|ctns?|boxes?|bales?|pallets?|crates?)\b")),
+)
+_TP_SUFFIX = re.compile(
+    r"(?i)(?<![A-Za-z0-9])(?:"
+    r"CO\.?,?\s*LTD\.?|PVT\.?\s*LTD\.?|SDN\.?\s*BHD\.?|SP\.?\s*Z\s*O\.?O\.?|SAN\.?\s*VE\s*TIC\.?|"
+    r"LIMITED|INCORPORATED|CORPORATION|COMPANY|LTD\.?|LLC|L\.L\.C\.?|LLP|INC\.?|CORP\.?|"
+    r"GMBH|MBH|OHG|KG|AG|SE|S\.?A\.?R\.?L\.?|S\.?A\.?S\.?|S\.?C\.?I\.?|S\.?P\.?A\.?|S\.?R\.?L\.?|"
+    r"S\.?N\.?C\.?|S\.?L\.?|S\.?A\.?|N\.?V\.?|B\.?V\.?|PLC|PTY|PTE|PVT|BHD|OY|APS|AB|AS|A/S|"
+    r"S\.?K\.?A\.?|OOO|OAO|ZAO|PAO|K\.?K\.?|G\.?K\.?|Y\.?K\.?|LTDA|EIRELI|A\.\u015e\.?|FZE|FZCO|"
+    r"EST\.?|PERSERO|CV|PT|"
+    r"\u6709\u9650\u516c\u53f8|\u80a1\u4efd\u6709\u9650\u516c\u53f8|\u682a\u5f0f\u4f1a\u793e|\u6709\u9650\u4f1a\u793e|"
+    r"\u0630\.\u0645\.\u0645|\u0634\.\u0645\.\u062d|\u0634\u0631\u0643\u0629|\u0645\u0624\u0633\u0633\u0629"
+    r")(?![A-Za-z0-9])")
+_TP_PARTY = ("consignee", "consignee_name", "consignee_to_order", "buyer_name", "seller_name",
+             "shipper_name", "shipper", "notify_party", "applicant", "beneficiary")
+
+
+def _tp_pages(text):
+    parts = [x for x in _TP_PAGE.split(str(text or "")) if x and x.strip()]
+    return parts or [str(text or "")]
+
+
+def _tp_rows(text):
+    out = []
+    for pi, page in enumerate(_tp_pages(text)):
+        for line in page.splitlines():
+            if "|" not in line:
+                continue
+            prot = line.replace("\\|", "\x00")
+            cells = [c.replace("\x00", "|").strip() for c in prot.split("|")]
+            cells = [c for c in cells if c]
+            if len(cells) >= 2:
+                out.append((pi, cells))
+    return out
+
+
+def _tp_num(tok):
+    """Numeric parse with OCR confusable folding (5O -> 50, 1l,8OO -> 11800)."""
+    t = re.sub(r"[,\s]", "", str(tok or ""))
+    if not t or not re.search(r"\d", t) or not re.fullmatch(r"[0-9OoDlI|SBZ.]+", t):
+        return None
+    try:
+        return float(t.translate(_TP_OCRNUM))
+    except ValueError:
+        return None
+
+
+def _tp_is_total(cell):
+    """OCR-tolerant TOTAL / GRAND TOTAL / T0TAL / TOTAI detection."""
+    t = re.sub(r"[^A-Z0-9]", "", str(cell or "").upper())
+    t = t.translate(str.maketrans({"0": "O", "1": "I", "7": "T", "5": "S"}))
+    return t.startswith(("TOTAL", "GRANDTOTAL", "TOT", "SUMTOTAL", "TOTALSHIPMENT"))
+
+
+def _tp_weight(cell):
+    """Unit-aware (KG/G/MT/TON/LB/OZ), multiplication-aware (2 x 50, 250 CTNS @ 47.2)."""
+    t = str(cell or "")
+    if _TP_VOL_GUARD.search(t):
+        return None
+    for rx in (_TP_AT, _TP_MUL):
+        m = rx.search(t)
+        if m:
+            a, b = _tp_num(m.group(1)), _tp_num(m.group(2))
+            if a is not None and b is not None:
+                um = _TP_URX.search(t[m.end():]) or _TP_URX.search(t)
+                f = _TP_UNIT.get((um.group(1) if um else "KG").upper().replace("/", ""), 1.0)
+                return "%.2f" % (a * b * f)
+    m = _TP_WNUM.search(t)
+    if not m:
+        return None
+    n = _tp_num(m.group(1))
+    if n is None:
+        return None
+    u = (m.group(2) or "KG").upper().replace("/", "")
+    return "%.2f" % (n * _TP_UNIT.get(u, 1.0))
+
+
+def _tp_cbm(cell):
+    m = _TP_CBM.search(str(cell or ""))
+    if m:
+        n = _tp_num(m.group(1))
+        if n is not None:
+            return "%.2f" % n
+    return None
+
+
+def _tp_pkg(cell):
+    m = _TP_PKG.search(str(cell or ""))
+    if m:
+        n = _tp_num(m.group(1))
+        if n is not None:
+            return str(int(n))
+    return None
+
+
+def _tp_totals(fields, text, allowed):
+    """TOTAL row wins over page-1 line items. Parsed by CELL CONTENT so a
+    TOTAL row with a different cell count than the header still works."""
+    rows = _tp_rows(text)
+    header, hmap = None, {}
+    for k, (_pi, row) in enumerate(rows):
+        cm = {}
+        for j, cell in enumerate(row):
+            if re.search(r"(?i)\brange\b", str(cell)):
+                continue
+            for fld, rx in _TP_COLS:
+                if rx.search(str(cell)):
+                    cm[j] = fld
+                    break
+        if len(cm) >= 2:
+            header, hmap = k, cm
+            break
+    order = [f for _j, f in sorted(hmap.items()) if f in ("net_weight", "gross_weight")]
+    if len(order) != 2:
+        order = ["net_weight", "gross_weight"]
+    last = None
+    for _pi, row in rows[(header + 1) if header is not None else 0:]:
+        if _tp_is_total(row[0]):
+            last = row
+    if last is None:
+        for line in str(text or "").splitlines():
+            cells = line.split()
+            if cells and _tp_is_total(cells[0]) and len(cells) >= 3:
+                last = cells
+    vals = {}
+    if last is not None:
+        if header is not None and len(last) == len(rows[header][1]):
+            for j, fld in hmap.items():
+                cell = last[j]
+                v = (_tp_weight(cell) if fld in ("net_weight", "gross_weight")
+                     else _tp_cbm(cell) if fld == "cbm" else _tp_pkg(cell))
+                if v is None and fld == "cbm":
+                    n = _tp_num(cell)
+                    v = None if n is None else "%.2f" % n
+                if v is None and fld == "number_of_packages" and re.fullmatch(r"[\d,]+", str(cell).strip()):
+                    v = str(int(str(cell).strip().replace(",", "")))
+                if v:
+                    vals[fld] = v
+        else:
+            weights = []
+            for cell in last[1:]:
+                if _tp_cbm(cell):
+                    vals["cbm"] = _tp_cbm(cell)
+                    continue
+                if _tp_pkg(cell):
+                    vals["number_of_packages"] = _tp_pkg(cell)
+                    continue
+                w = _tp_weight(cell)
+                if w and _TP_URX.search(str(cell)):
+                    weights.append(w)
+            for fld, w in zip(order, weights):
+                vals[fld] = w
+    for fld, lab in (("net_weight", r"total\s+net\s+weight"),
+                     ("gross_weight", r"total\s+gross\s+weight"),
+                     ("cbm", r"total\s+(?:volume|cbm|measurement)"),
+                     ("number_of_packages", r"total\s+(?:packages?|cartons?|ctns?|pkgs?)")):
+        if fld in vals:
+            continue
+        for m in re.finditer(r"(?i)" + lab + r"\s*[:\-]?\s*([^\n|]+)", str(text or "")):
+            cell = m.group(1)
+            v = (_tp_weight(cell) if fld in ("net_weight", "gross_weight")
+                 else _tp_cbm(cell) if fld == "cbm" else _tp_pkg(cell))
+            if v:
+                vals[fld] = v
+    for fld, v in vals.items():
+        if fld not in allowed:
+            continue
+        e = fields.get(fld)
+        if isinstance(e, dict) and str(e.get("value")) == v:
+            continue
+        fields[fld] = {"value": v, "confidence": C._DIGITAL_CONF,
+                       "source": "deterministic:total-authority", "source_snippet": v[:120]}
+        logger.info("[extractor] source=total-authority confidence=%.2f "
+                    "decision_reason=TOTAL row outranks line items | %s=%s",
+                    C._DIGITAL_CONF, fld, v)
+    return fields
+
+
+def _tp_party_stop(v):
+    """Terminate a party name at its LAST legal entity suffix; the suffix dot
+    is preserved. A suffix needs >=2 words before it, so prefixes like
+    'PT ABC TRADING' are never truncated."""
+    t = str(v or "").strip()
+    if not t:
+        return t
+    last = None
+    for m in _TP_SUFFIX.finditer(t):
+        if len(t[:m.start()].split()) >= 2:
+            last = m
+    if last is None:
+        return t
+    end = last.end()
+    if t[end:end + 1] == ".":
+        end += 1
+    head = t[:end].strip(" ,;")
+    return head if head and len(head.split()) >= 2 else t
+
+
+def _tp_parties(fields):
+    for fld in _TP_PARTY:
+        e = fields.get(fld)
+        if not isinstance(e, dict) or not e.get("value"):
+            continue
+        nv = _tp_party_stop(e["value"])
+        if nv and nv != str(e["value"]):
+            e["value"] = nv
+            src = str(e.get("source", "deterministic"))
+            if ":suffix-stop" not in src:
+                e["source"] = src + ":suffix-stop"
+    return fields
+
+
+_TP_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    res = _TP_PREV_EXTRACT(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        if isinstance(f, dict) and f and txt:
+            dt = str(res.get("document_type") or "UNKNOWN").upper()
+            _tp_totals(f, txt, set(C.allowed_fields(dt)) | set(f))
+            _tp_parties(f)
+    except Exception as exc:
+        logger.warning("[extractor] source=total-authority confidence=0.00 decision_reason=%s | skipped", exc)
+    return res
+
