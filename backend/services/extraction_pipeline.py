@@ -4797,3 +4797,379 @@ def extract_document(*args, **kwargs):
         pass
     return res
 
+# -- multi-page authoritative extraction v1 (digital == scanned, 2..N pages) --
+_MP_PAGE_RE = re.compile(
+    r"(?im)(?:\f|^[ \t]*[-=]{0,8}[ \t]*PAGE[ \t]+\d+[ \t]*(?:OF[ \t]+\d+)?[ \t]*[-=]{0,8}[ \t]*$)")
+_MP_COLS = (
+    ("gross_weight", re.compile(r"(?i)^\s*(?:total\s+)?gross\s*(?:weight|wt\.?|w\.?|g\.?w\.?)\b")),
+    ("net_weight", re.compile(r"(?i)^\s*(?:total\s+)?net\s*(?:weight|wt\.?|w\.?|n\.?w\.?)\b")),
+    ("cbm", re.compile(r"(?i)^\s*(?:total\s+)?(?:cbm|volume|measurement|m3|cubic)\b")),
+    ("number_of_packages", re.compile(
+        r"(?i)^\s*(?:no\.?\s*of\s+|total\s+|number\s+of\s+)?"
+        r"(?:packages?|pkgs?|cartons?|ctns?|boxes?|bales?|pallets?|crates?)\b")),
+)
+_MP_TOTAL_CELL = re.compile(
+    r"(?i)^\s*(?:(?:grand|shipment)\s+)?total(?:\s+shipment)?(?:\s+summary)?\s*:?\s*$")
+_MP_TOTAL_LABEL = re.compile(
+    r"(?i)^\s*total\s+(?:net\s+weight|gross\s+weight|volume|cbm|packages?|cartons?|ctns?|pkgs?)\b")
+_MP_NUM = re.compile(r"(-?\d[\d,]*(?:\.\d+)?)")
+_MP_PKG_UNIT = r"(?:CARTONS?|CTNS?|PACKAGES?|PKGS?|BOXES?|BALES?|PALLETS?|CRATES?|DRUMS?|BAGS?|SACKS?)"
+_MP_PKG_NUM = re.compile(
+    r"(?i)\b(\d[\d,]*)((?:\s+[A-Za-z][A-Za-z\-]*){0,4})\s+" + _MP_PKG_UNIT + r"\b")
+_MP_PKG_DIRECT = re.compile(r"(?i)\b(\d[\d,]*)\s*" + _MP_PKG_UNIT + r"\b")
+_MP_NONPKG = re.compile(r"(?i)\b(?:UNITS?|PCS|PIECES?|SETS?|PAIRS?)\b")
+_MP_MID_BAD = re.compile(r"(?i)\b(?:UNITS?|PCS|PIECES?|SETS?|KGS?|CBM|NET|GROSS|USD|EUR)\b")
+_MP_SIG = re.compile(
+    r"(?i)(?:&\s*stamp|\bauthori[sz]ed\s+signator(?:y|ies)\b|\bsignator(?:y|ies)\b|"
+    r"\bsignature\b|\bsigned\s+by\b|\bfor\s+and\s+on\s+behalf\s+of\b|\bas\s+agent\b|"
+    r"\bper\s+pro(?:curation)?\b|\bstamp\b)")
+_MP_TAX = re.compile(
+    r"(?i)\b(?:EORI|VAT|TIN|GST|IEC|TRN|EIN|PAN|TAX\s*ID|TEL|PHONE|FAX|EMAIL|E-MAIL|ATTN|MOBILE)\b")
+_MP_ADDR = re.compile(
+    r"(?i)(?:\b\d{1,6}\b[^\n]{0,40}\b(?:STRASSE|STR\.|STREET|ST\.|ROAD|RD\.|AVENUE|AVE\.|LANE|LN\.|"
+    r"WEG|GASSE|PLATZ|KAI|QUAI|RUE|VIA|CALLE|BLOCK|SECTOR|PHASE|PLOT|ZONE)\b|"
+    r"\b[A-Z]{4,}(?:KAI|STRASSE|WEG|GASSE|PLATZ|QUAI)\b|\bP\.?O\.?\s*BOX\b|\bPOSTFACH\b|"
+    r"\b\d{4,6}\b\s+[A-Z]{2,})")
+_MP_REMNANT = re.compile(
+    r"(?i)^\s*/?\s*(?:IMPORTER|CONSIGNEE|BUYER|EXPORTER|MANUFACTURER|SHIPPER|SELLER|"
+    r"BENEFICIARY|SUPPLIER|SENDER|RECEIVER|NOTIFY\s+PARTY|APPLICANT)\b[^\n]{0,30}?(?::|$)")
+_MP_SELLER_LABEL = re.compile(
+    r"(?i)^\s*(?:EXPORTER\s*/\s*MANUFACTURER|EXPORTER|MANUFACTURER|SHIPPER|BENEFICIARY|"
+    r"SELLER|SUPPLIER|SENDER)\b[^\n:]*:[ \t]*(.*)$")
+_MP_CONS_LABEL = re.compile(
+    r"(?i)^\s*(?:CONSIGNEE\s*/\s*IMPORTER|CONSIGNEE|IMPORTER|BUYER|RECEIVER|APPLICANT)\b[^\n:]*:[ \t]*(.*)$")
+_MP_SEAL = re.compile(
+    r"(?i)(?<![A-Za-z0-9])SEAL\s*(?:NO\.?|NUMBER|#)?\s*[:.\-]?\s*([A-Z0-9][A-Z0-9\-]{2,20})")
+_MP_ISO = re.compile(r"^[A-Z]{4}\d{7}$")
+_MP_PARTY_FIELDS = ("seller_name", "shipper_name", "shipper", "buyer_name", "consignee",
+                    "consignee_name", "consignee_to_order", "notify_party", "applicant",
+                    "beneficiary")
+_MP_ISSUER = ("seller_name", "shipper_name", "shipper", "beneficiary")
+
+
+def _mp_pages(text: str) -> List[str]:
+    """Split on form-feed or 'PAGE n (of m)' banners; N pages supported."""
+    parts = [x for x in _MP_PAGE_RE.split(str(text or "")) if x and x.strip()]
+    return parts or [str(text or "")]
+
+
+def _mp_rows(text: str) -> List[Tuple[int, List[str]]]:
+    """Pipe rows across ALL pages, in document order (page index preserved)."""
+    out: List[Tuple[int, List[str]]] = []
+    for pi, page in enumerate(_mp_pages(text)):
+        for row in _fin_rows(page):
+            out.append((pi, row))
+    return out
+
+
+def _mp_num(cell: Any) -> Optional[float]:
+    m = _MP_NUM.search(str(cell or ""))
+    if not m:
+        return None
+    try:
+        return float(m.group(1).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _mp_weight(cell: Any) -> Optional[str]:
+    try:
+        v = _fin_kg(cell)
+        if v:
+            return v
+    except Exception:
+        pass
+    n = _mp_num(cell)
+    return None if n is None else "%.2f" % n
+
+
+def _mp_pkg(cell: Any) -> Optional[str]:
+    """Package count ONLY from package-unit keywords; never UNITS/PCS."""
+    s = str(cell or "")
+    m = _MP_PKG_DIRECT.search(s)
+    if m:
+        return str(int(m.group(1).replace(",", "")))
+    if _MP_NONPKG.search(s):
+        return None
+    if re.fullmatch(r"\s*\d[\d,]*\s*", s):
+        return str(int(s.strip().replace(",", "")))
+    return None
+
+
+def _mp_is_total_row(row: List[str]) -> bool:
+    for c in row[:2]:
+        if _MP_TOTAL_CELL.match(str(c)) or _MP_TOTAL_LABEL.match(str(c)):
+            return True
+    return False
+
+
+def _mp_totals(fields: Dict[str, Any], text: str, allowed: set) -> Dict[str, Any]:
+    """Explicit TOTAL rows/labels (any page, last wins) outrank page-1 line items."""
+    rows = _mp_rows(text)
+    header = None
+    for k, (_pi, row) in enumerate(rows):
+        colmap: Dict[int, str] = {}
+        for j, cell in enumerate(row):
+            cs = str(cell)
+            if re.search(r"(?i)\brange\b", cs):
+                continue
+            for fld, rx in _MP_COLS:
+                if rx.search(cs):
+                    colmap[j] = fld
+                    break
+        if len(colmap) >= 2:
+            header = (k, colmap, len(row))
+            break
+    totals: Dict[str, str] = {}
+    if header:
+        hk, colmap, ncol = header
+        last = None
+        for _pi, row in rows[hk + 1:]:
+            if len(row) == ncol and _mp_is_total_row(row):
+                last = row
+        if last is not None:
+            for j, fld in colmap.items():
+                cell = last[j]
+                if fld in ("gross_weight", "net_weight"):
+                    v = _mp_weight(cell)
+                elif fld == "cbm":
+                    n = _mp_num(cell)
+                    v = None if n is None else "%.2f" % n
+                else:
+                    v = _mp_pkg(cell)
+                if v:
+                    totals[fld] = v
+    for fld, lab in (("net_weight", r"total\s+net\s+weight"),
+                     ("gross_weight", r"total\s+gross\s+weight"),
+                     ("cbm", r"total\s+(?:volume|cbm|measurement)"),
+                     ("number_of_packages", r"total\s+(?:packages?|cartons?|ctns?|pkgs?)")):
+        if fld in totals:
+            continue
+        for m in re.finditer(r"(?i)" + lab + r"\s*[:\-]?\s*([^\n|]+)", text or ""):
+            cell = m.group(1)
+            if fld in ("gross_weight", "net_weight"):
+                v = _mp_weight(cell)
+            elif fld == "cbm":
+                n = _mp_num(cell)
+                v = None if n is None else "%.2f" % n
+            else:
+                v = _mp_pkg(cell)
+            if v:
+                totals[fld] = v
+    for fld, v in totals.items():
+        if fld not in allowed:
+            continue
+        e = fields.get(fld)
+        if isinstance(e, dict) and str(e.get("value")) == v:
+            continue
+        fields[fld] = {"value": v, "confidence": C._DIGITAL_CONF,
+                       "source": "deterministic:total-row", "source_snippet": v[:120]}
+        logger.info("[extractor] source=total-row confidence=%.2f "
+                    "decision_reason=explicit TOTAL outranks line items | %s=%s",
+                    C._DIGITAL_CONF, fld, v)
+    return fields
+
+
+def _mp_company_ok(v: Any) -> bool:
+    s = str(v or "").strip()
+    if not s or len(s.split()) < 2:
+        return False
+    if _MP_SIG.search(s) or _MP_TAX.search(s) or _MP_ADDR.search(s):
+        return False
+    if re.search(r"\d", s) and not _PVC_SUFFIX.search(s):
+        return False
+    try:
+        if C.company_like(s):
+            return True
+    except Exception:
+        pass
+    return bool(_PVC_SUFFIX.search(s))
+
+
+def _mp_header_party(text: str, label_rx: Any, first_page_only: bool) -> str:
+    pages = _mp_pages(text)
+    for page in (pages[:1] if first_page_only else pages):
+        lines = page.splitlines()
+        for i, ln in enumerate(lines):
+            m = label_rx.match(ln.strip().strip("|").strip())
+            if not m:
+                continue
+            inline = _MP_REMNANT.sub("", (m.group(1) or "").strip()).strip(" ,;:")
+            if _mp_company_ok(inline):
+                return inline
+            for nxt in lines[i + 1:i + 6]:
+                cand = _MP_REMNANT.sub("", nxt.strip().strip("|").strip()).strip(" ,;:")
+                if not cand:
+                    continue
+                if _MP_TAX.search(cand) or _MP_ADDR.search(cand) or _MP_SIG.search(cand):
+                    break
+                if ":" in cand and re.match(r"(?i)^[A-Za-z][A-Za-z /&()#.,'\-]{0,40}:", cand):
+                    break
+                if _mp_company_ok(cand):
+                    return cand
+    return ""
+
+
+def _mp_parties(fields: Dict[str, Any], text: str) -> Dict[str, Any]:
+    """Signature blocks never become party names; label remnants / street /
+    EORI-VAT tails are cut; recovery anchors to the page-1 header block."""
+    for fld in _MP_PARTY_FIELDS:
+        e = fields.get(fld)
+        if not isinstance(e, dict) or not e.get("value"):
+            continue
+        v = str(e["value"])
+        if not (_MP_SIG.search(v) or _MP_TAX.search(v) or _MP_ADDR.search(v)
+                or _MP_REMNANT.match(v)):
+            continue
+        m = _MP_SIG.search(v)
+        if m and m.start() > 0:
+            head = v[:m.start()].strip(" ,;&")
+            if _mp_company_ok(head):
+                e["value"] = head
+                e["source"] = str(e.get("source", "deterministic")) + ":sig-cut"
+                continue
+        issuer = fld in _MP_ISSUER
+        cand = _mp_header_party(text, _MP_SELLER_LABEL if issuer else _MP_CONS_LABEL, issuer)
+        if not cand:
+            cand = _mp_header_party(text, _MP_CONS_LABEL if issuer else _MP_SELLER_LABEL, False)
+        val = (X.canonicalize_value(fld, cand) or cand) if cand else ""
+        if val and _mp_company_ok(val):
+            e["value"] = val
+            e["source"] = str(e.get("source", "deterministic")) + ":header-anchor"
+            logger.info("[extractor] source=header-anchor confidence=%.2f "
+                        "decision_reason=signature/address/EORI rejected | %s=%s",
+                        float(e.get("confidence", 0.97)), fld, val[:60])
+        else:
+            fields.pop(fld, None)
+    cn = fields.get("consignee_name")
+    if isinstance(cn, dict) and cn.get("value") and not (fields.get("consignee") or {}).get("value"):
+        fields["consignee"] = dict(cn)
+    return fields
+
+
+def _mp_packages(fields: Dict[str, Any], text: str) -> Dict[str, Any]:
+    """number_of_packages anchored to package units; comma numbers never split."""
+    e = fields.get("number_of_packages")
+    if isinstance(e, dict) and ":total-row" in str(e.get("source", "")):
+        return fields
+    cand, snippet = None, ""
+    for m in _MP_PKG_NUM.finditer(text or ""):
+        if _MP_MID_BAD.search(m.group(2) or ""):
+            continue
+        cand, snippet = str(int(m.group(1).replace(",", ""))), m.group(0)
+        break
+    cur = str((e or {}).get("value") or "").strip()
+    if not cand:
+        frag = bool(cur) and bool(re.search(r"\d,\s*" + re.escape(cur) + r"\b", text or ""))
+        nonpkg = bool(cur) and any(
+            mm.group(1).replace(",", "").endswith(cur) and cur != mm.group(1).replace(",", "")
+            for mm in re.finditer(r"(?i)(\d[\d,]*)\s*(?:UNITS?|PCS|PIECES?|SETS?)\b", text or ""))
+        if frag or nonpkg:
+            fields.pop("number_of_packages", None)
+        return fields
+    if cur == cand:
+        return fields
+    fields["number_of_packages"] = {"value": cand, "confidence": C._DIGITAL_CONF,
+                                    "source": "deterministic:pkg-anchor",
+                                    "source_snippet": snippet[:120]}
+    return fields
+
+
+def _mp_seal(fields: Dict[str, Any], text: str) -> Dict[str, Any]:
+    """A labelled 'Seal:' value always wins over a container-shaped impostor."""
+    cont = re.sub(r"[^A-Z0-9]", "", str((fields.get("container_number") or {}).get("value", "")).upper())
+    best = ""
+    for m in _MP_SEAL.finditer(text or ""):
+        raw = m.group(1).strip()
+        c = re.sub(r"[^A-Z0-9]", "", raw.upper())
+        if not c or c == cont or _MP_ISO.fullmatch(c):
+            continue
+        best = raw
+        break
+    if not best:
+        return fields
+    e = fields.get("seal_number")
+    cur = re.sub(r"[^A-Z0-9]", "", str((e or {}).get("value", "")).upper())
+    if cur and cur != cont and not _MP_ISO.fullmatch(cur):
+        return fields
+    fields["seal_number"] = {"value": best, "confidence": C._DIGITAL_CONF,
+                             "source": "deterministic:seal-anchor", "source_snippet": best[:120]}
+    return fields
+
+
+_MP_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    """Final authority pass: multi-page TOTALs, party anchoring, package units,
+    seal. Text-geometry based => identical on digital PDF and scanned OCR."""
+    res = _MP_PREV_EXTRACT(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        if isinstance(f, dict) and f and txt:
+            dt = str(res.get("document_type") or "UNKNOWN").upper()
+            allowed = set(C.allowed_fields(dt)) | set(f)
+            _mp_totals(f, txt, allowed)
+            _mp_parties(f, txt)
+            _mp_packages(f, txt)
+            _mp_seal(f, txt)
+    except Exception as exc:
+        logger.warning("[extractor] source=multipage confidence=0.00 decision_reason=%s | skipped", exc)
+    return res
+
+
+def _mp_self_test() -> None:
+    """Multi-page (2..N) regressions; digital and OCR must be identical."""
+    pl = ("PACKING LIST\nEXPORTER: CHENAB WEAVING & HOME TEXTILES (PVT) LTD.\n"
+          "| Carton Range | No. of Packages | Net Weight | Gross Weight | CBM |\n"
+          "| 1-50 | 50 CARTONS | 2,080.00 KGS | 2,200.00 KGS | 4.60 CBM |\n"
+          "\f\nPAGE 2 OF 2\n"
+          "| 51-250 | 200 CARTONS | 9,720.00 KGS | 10,300.00 KGS | 23.90 CBM |\n"
+          "| TOTAL | 250 CARTONS | 11,800.00 KGS | 12,500.00 KGS | 28.50 CBM |\n")
+    inv = ("COMMERCIAL INVOICE\nEXPORTER / MANUFACTURER: CHENAB WEAVING & HOME TEXTILES (PVT) LTD.\n"
+           "CONSIGNEE / IMPORTER:\nHANSEATIC HOME LIVING GMBH\nAM SANDTORKAI 48\n"
+           "20457 HAMBURG, GERMANY\nEORI / VAT: DE814920194\n"
+           "Invoice No: CW-2026-118 Invoice Date: 10-DEC-2026\nTotal(USD): USD 85,000.00\n"
+           "\f\nPAGE 2 OF 2\nDeclaration: goods are of Pakistani origin.\n"
+           "Authorized Signatory & Stamp\n")
+    bl = ("OCEAN BILL OF LADING\nVessel/ Voyage: MSC AURORA/ V.412W\n"
+          "| Packages & Description |\n"
+          "| 250 EXPORT CORRUGATED CARTONS 100% COTTON DYED BED LINEN SETS (5,000 UNITS) |\n"
+          "| MSKU9021843 Seal: SL99482 Marks: HHL HAMBURG |\n")
+
+    def run(t, dt, ocr):
+        q = {"text": t, "is_scanned": ocr, "_ocr_text": ocr,
+             "detection": {"detected_type": dt, "slot_mismatch": False, "action": "accept"}}
+        q["_text_confidence" if ocr else "extraction_confidence"] = 0.94 if ocr else 0.99
+        return extract_document(parsed=q, expected_doc_type=dt)["fields"]
+
+    for ocr in (False, True):
+        fp = run(pl, "PACKING_LIST", ocr)
+        assert fp["net_weight"]["value"] == "11800.00", fp.get("net_weight")
+        assert fp["gross_weight"]["value"] == "12500.00", fp.get("gross_weight")
+        assert fp["cbm"]["value"] == "28.50", fp.get("cbm")
+        assert fp["number_of_packages"]["value"] == "250", fp.get("number_of_packages")
+        fi = run(inv, "INVOICE", ocr)
+        assert fi["seller_name"]["value"].startswith("CHENAB WEAVING"), fi.get("seller_name")
+        assert "Stamp" not in fi["seller_name"]["value"]
+        assert fi["consignee"]["value"] == "HANSEATIC HOME LIVING GMBH", fi.get("consignee")
+        fb = run(bl, "BILL_OF_LADING", ocr)
+        assert fb["number_of_packages"]["value"] == "250", fb.get("number_of_packages")
+        assert fb["seal_number"]["value"] == "SL99482", fb.get("seal_number")
+    # direct unit proofs
+    f = {"seller_name": {"value": "& Stamp", "confidence": 0.9}}
+    _mp_parties(f, inv)
+    assert f["seller_name"]["value"].startswith("CHENAB WEAVING")
+    f2 = {"consignee": {"value": "/ IMPORTER: HANSEATIC HOME LIVING GMBH EORI / VAT: DE814920194"}}
+    _mp_parties(f2, inv)
+    assert f2["consignee"]["value"] == "HANSEATIC HOME LIVING GMBH", f2
+    f3 = {"number_of_packages": {"value": "000"}}
+    _mp_packages(f3, bl)
+    assert f3["number_of_packages"]["value"] == "250"
+    assert _mp_pkg("5,000 UNITS") is None and _mp_pkg("250 CARTONS") == "250"
+    assert len(_mp_pages(pl)) == 2 and len(_mp_pages("a\f b\f c")) == 3
+    print("multi-page self-test OK (TOTAL priority, signature guard, consignee cleanup, pkg units, seal)")
+
