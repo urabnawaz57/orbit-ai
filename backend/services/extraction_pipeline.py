@@ -5427,3 +5427,180 @@ def extract_document(*args, **kwargs):
         logger.warning("[extractor] source=total-authority confidence=0.00 decision_reason=%s | skipped", exc)
     return res
 
+# -- TOTAL row column-integrity v2 (blank cells preserved) --
+_T2_PAGE = re.compile(r"(?im)(?:\f|^[ \t]*[-=]{0,8}[ \t]*PAGE[ \t]+\d+[ \t]*(?:OF[ \t]+\d+)?[ \t]*[-=]{0,8}[ \t]*$)")
+_T2_UNIT = {"KG": 1.0, "KGS": 1.0, "KGM": 1.0, "KILO": 1.0, "KILOS": 1.0,
+            "G": 0.001, "GM": 0.001, "GMS": 0.001, "GRS": 0.001, "GRAM": 0.001, "GRAMS": 0.001,
+            "MT": 1000.0, "M/T": 1000.0, "TON": 1000.0, "TONS": 1000.0, "TONNE": 1000.0,
+            "TONNES": 1000.0, "T": 1000.0, "LB": 0.45359237, "LBS": 0.45359237,
+            "POUND": 0.45359237, "POUNDS": 0.45359237, "OZ": 0.028349523125}
+_T2_WCELL = re.compile(r"(?i)^\s*([0-9][0-9,.OoIlSBZ]*)\s*(KGS?|KGM|KILOS?|GRAMS?|GMS?|GRS?|M/T|MT|TONNES?|TONS?|LBS?|POUNDS?|OZ|G|T)\s*$")
+_T2_VCELL = re.compile(r"(?i)^\s*([0-9][0-9,.]*)\s*(?:CBM|M3|M\^3|CUBIC\s*(?:METERS?|METRES?))\s*$")
+_T2_PCELL = re.compile(r"(?i)^\s*([0-9][0-9,]*)\s*(?:CARTONS?|CTNS?|PACKAGES?|PKGS?|BOXES?|BALES?|PALLETS?|CRATES?|DRUMS?|BAGS?|SACKS?)\s*$")
+_T2_NUMUNIT = re.compile(r"(?i)^\s*[0-9][0-9,.]*\s*%?\s*(?:KGS?|KGM|KILOS?|GRAMS?|GMS?|GRS?|M/T|MT|TONNES?|TONS?|LBS?|POUNDS?|OZ|G|T|CBM|M3|UNITS?|PCS|PIECES?|SETS?|PAIRS?|CARTONS?|CTNS?|PKGS?|PACKAGES?|BOXES?|BALES?|PALLETS?|CRATES?|DRUMS?|BAGS?)\s*$")
+_T2_MUL = re.compile(r"(?i)^\s*([0-9][0-9,.]*)\s*(?:[x\u00d7*]|@)\s*([0-9][0-9,.]*)\s*(KGS?|KILOS?|GRAMS?|MT|TONS?|LBS?)?\s*$")
+_T2_OCR = str.maketrans({"O": "0", "o": "0", "D": "0", "l": "1", "I": "1", "|": "1", "S": "5", "B": "8", "Z": "2"})
+_T2_COLS = (("gross_weight", re.compile(r"(?i)^\s*(?:total\s+)?gross\s*(?:weight|wt\.?|w\.?|g\.?w\.?)\b")),
+            ("net_weight", re.compile(r"(?i)^\s*(?:total\s+)?net\s*(?:weight|wt\.?|w\.?|n\.?w\.?)\b")),
+            ("cbm", re.compile(r"(?i)^\s*(?:total\s+)?(?:cbm|volume|measurement|m3|cubic)\b")),
+            ("number_of_packages", re.compile(r"(?i)^\s*(?:no\.?\s*of\s+|total\s+|number\s+of\s+)?(?:packages?|pkgs?|cartons?|ctns?|boxes?|bales?|pallets?|crates?)\b")))
+
+
+def _t2_cells(line):
+    """STRUCTURAL FIX: interior EMPTY cells are PRESERVED so column indices
+    never shift (a blank 'Dimensions (cm)' cell must not move the weights)."""
+    prot = str(line or "").replace("\\|", "\x00")
+    parts = [c.replace("\x00", "|").strip() for c in prot.split("|")]
+    while parts and parts[0] == "":
+        parts.pop(0)
+    while parts and parts[-1] == "":
+        parts.pop()
+    return parts
+
+
+def _t2_rows(text):
+    out = []
+    for pi, page in enumerate(x for x in _T2_PAGE.split(str(text or "")) if x and x.strip()):
+        for line in page.splitlines():
+            if "|" not in line:
+                continue
+            cells = _t2_cells(line)
+            if len(cells) >= 2:
+                out.append((pi, cells))
+    return out
+
+
+def _t2_num(tok):
+    t = re.sub(r"[,\s]", "", str(tok or ""))
+    if not t or not re.search(r"\d", t) or not re.fullmatch(r"[0-9OoDlI|SBZ.]+", t):
+        return None
+    try:
+        return float(t.translate(_T2_OCR))
+    except ValueError:
+        return None
+
+
+def _t2_is_total(cell):
+    t = re.sub(r"[^A-Z0-9]", "", str(cell or "").upper())
+    t = t.translate(str.maketrans({"0": "O", "1": "I", "7": "T", "5": "S"}))
+    return t.startswith(("TOTAL", "GRANDTOTAL", "TOT", "SUMTOTAL"))
+
+
+def _t2_weight(cell):
+    t = str(cell or "").strip()
+    m = _T2_MUL.match(t)
+    if m:
+        a, b = _t2_num(m.group(1)), _t2_num(m.group(2))
+        if a is not None and b is not None:
+            f = _T2_UNIT.get((m.group(3) or "KG").upper().replace("/", ""), 1.0)
+            return "%.2f" % (a * b * f)
+    m = _T2_WCELL.match(t)
+    if not m:
+        return None
+    n = _t2_num(m.group(1))
+    if n is None:
+        return None
+    return "%.2f" % (n * _T2_UNIT.get(m.group(2).upper().replace("/", ""), 1.0))
+
+
+def _t2_desc(cell):
+    t = str(cell or "").strip()
+    if not t or len(t) < 10 or _t2_is_total(t) or _T2_NUMUNIT.match(t):
+        return ""
+    if _T2_WCELL.match(t) or _T2_VCELL.match(t) or _T2_PCELL.match(t):
+        return ""
+    words = re.findall(r"[A-Za-z]{2,}", t)
+    return t if len(words) >= 3 else ""
+
+
+def _t2_totals(fields, text, allowed):
+    """TOTAL row read by CELL CONTENT (unit-bearing), so blank/merged cells
+    can never shift net/gross/cbm. Last TOTAL row across ALL pages wins."""
+    rows = _t2_rows(text)
+    order, header_len = ["net_weight", "gross_weight"], None
+    for _pi, row in rows:
+        hits = []
+        for j, c in enumerate(row):
+            if re.search(r"(?i)\brange\b|\bdimensions?\b", str(c)):
+                continue
+            for fld, rx in _T2_COLS:
+                if rx.search(str(c)):
+                    hits.append((j, fld))
+                    break
+        if len(hits) >= 2:
+            seq = [f for _j, f in sorted(hits) if f in ("net_weight", "gross_weight")]
+            if len(seq) == 2:
+                order = seq
+            header_len = len(row)
+            break
+    last = None
+    for _pi, row in rows:
+        if len(row) >= 3 and _t2_is_total(row[0]):
+            last = row
+    if last is None:
+        return fields
+    weights, vals, desc = [], {}, ""
+    for cell in last[1:]:
+        v = _t2_weight(cell)
+        if v:
+            weights.append(v)
+            continue
+        mv = _T2_VCELL.match(str(cell or "").strip())
+        if mv:
+            n = _t2_num(mv.group(1))
+            if n is not None:
+                vals["cbm"] = "%.2f" % n
+            continue
+        mp = _T2_PCELL.match(str(cell or "").strip())
+        if mp:
+            n = _t2_num(mp.group(1))
+            if n is not None:
+                vals["number_of_packages"] = str(int(n))
+            continue
+        d = _t2_desc(cell)
+        if d and len(d) > len(desc):
+            desc = d
+    for fld, w in zip(order, weights):
+        vals[fld] = w
+    if "cbm" not in vals and header_len == len(last):
+        for _pi, row in rows:
+            if len(row) == header_len:
+                for j, c in enumerate(row):
+                    if any(rx.search(str(c)) for f, rx in _T2_COLS if f == "cbm") and j < len(last):
+                        n = _t2_num(last[j])
+                        if n is not None:
+                            vals["cbm"] = "%.2f" % n
+                break
+    if desc:
+        vals["goods_description"] = desc
+    for fld, v in vals.items():
+        if fld not in allowed:
+            continue
+        e = fields.get(fld)
+        if isinstance(e, dict) and str(e.get("value")) == v:
+            continue
+        fields[fld] = {"value": v, "confidence": C._DIGITAL_CONF,
+                       "source": "deterministic:total-integrity", "source_snippet": v[:120]}
+        logger.info("[extractor] source=total-integrity confidence=%.2f "
+                    "decision_reason=TOTAL row read by content; blank cells preserved | %s=%s",
+                    C._DIGITAL_CONF, fld, v)
+    return fields
+
+
+_T2_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    res = _T2_PREV_EXTRACT(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        if isinstance(f, dict) and f and txt:
+            dt = str(res.get("document_type") or "UNKNOWN").upper()
+            _t2_totals(f, txt, set(C.allowed_fields(dt)) | set(f))
+    except Exception as exc:
+        logger.warning("[extractor] source=total-integrity confidence=0.00 decision_reason=%s | skipped", exc)
+    return res
+

@@ -826,7 +826,7 @@ def analyze_documents(invoice_path: Optional[str] = None,
             pass
 
 
-def _DEDUP_PREV__DEDUP_PREV__self_test() -> None:
+def _self_test() -> None:
     """Offline: no network, no AWS; proves the air-shipment failures are gone."""
     import tempfile
     from types import SimpleNamespace
@@ -972,7 +972,7 @@ if __name__ == "__main__":
     _self_test()
 
 # -- report sync v10: every FAIL/WARN check + internal validation reaches errors/table --
-def _DEDUP_PREV__DEDUP_PREV__sync_report(result):
+def _sync_report(result):
     """Guarantee: summary counts, cross_match.errors and the PDF Issues table
     can never contradict each other. Every CRITICAL_FAIL/WARNING check gets an
     error row; internal validation issues (e.g. container checksum invalid)
@@ -1029,12 +1029,17 @@ def analyze_documents(*args, **kwargs):
     except Exception:
         return res
 
-# -- container checksum dedup v1 --
-def _dedup_container_warnings(res):
-    """Single-report rule: when X12_CONTAINER has flagged the checksum failure,
-    drop the redundant per-document 'container checksum invalid' internal
-    validation entries. X12_CONTAINER itself stays fully active and visible.
-    Non-dict results and X12-absent results pass through byte-identical."""
+
+# -- single-report dedup v3 (container + seal): ONE non-invasive final wrapper --
+def _dedup_findings(res):
+    """Single-report rule, additive only:
+      * X12_CONTAINER already flagged  -> drop per-document
+        'internal validation: container checksum invalid' duplicates.
+      * X13_SEAL already flagged       -> drop superseded SEAL_NUMBER /
+        ISBP_11_SEAL entries describing the SAME seal mismatch.
+    The authoritative rule stays visible. Nothing to drop => byte-identical.
+    Counts are recomputed from CHECKS (errors mirror checks), so one rule
+    is never counted twice."""
     if not isinstance(res, dict):
         return res
     lists = {k: res[k] for k in ("checks", "errors", "warnings", "issues", "findings")
@@ -1042,127 +1047,72 @@ def _dedup_container_warnings(res):
     if not lists:
         return res
 
-    def code_of(e):
+    def code(e):
         return str(e.get("code") or e.get("rule_id") or e.get("rule") or "").upper() \
             if isinstance(e, dict) else ""
 
-    def msg_of(e):
+    def msg(e):
         return str(e.get("message") or e.get("msg") or "") if isinstance(e, dict) else str(e)
 
-    def sev_of(e):
+    def sev(e):
         return str(e.get("status") or e.get("type") or e.get("severity") or "").upper() \
             if isinstance(e, dict) else ""
 
-    x12 = any(code_of(e).startswith("X12_CONTAINER")
-              and sev_of(e) in ("CRITICAL_FAIL", "FAIL", "WARNING", "ERROR")
-              for v in lists.values() for e in v)
-    if not x12:
+    flat = [e for v in lists.values() for e in v]
+    x12 = any(code(e).startswith("X12_CONTAINER") and sev(e) in
+              ("CRITICAL_FAIL", "FAIL", "WARNING", "ERROR") for e in flat)
+    x13 = any(code(e).startswith("X13_SEAL") and sev(e) in
+              ("CRITICAL_FAIL", "FAIL", "ERROR") for e in flat)
+
+    def is_dup(e):
+        c, m = code(e), msg(e).lower()
+        if c.startswith(("X12_CONTAINER", "X13_SEAL")):
+            return False
+        if x12 and "container checksum invalid" in m and (isinstance(e, str) or "internal validation" in m):
+            return True
+        if x13 and c.startswith(("SEAL_NUMBER", "ISBP_11_SEAL")) and "seal" in m \
+                and any(w in m for w in ("mismatch", "differ", "conflict", "!=")):
+            return True
+        return False
+
+    if not any(is_dup(e) for e in flat):
         return res
     out = dict(res)
     for k, v in lists.items():
-        out[k] = [e for e in v
-                  if not ("container checksum invalid" in msg_of(e).lower()
-                          and not code_of(e).startswith("X12_CONTAINER"))]
+        out[k] = [e for e in v if not is_dup(e)]
     checks = out.get("checks") if isinstance(out.get("checks"), list) else None
-    errs = out.get("errors") if isinstance(out.get("errors"), list) else None
-    if checks is not None or errs is not None:
-        base = checks if checks is not None else errs
-        fails = sum(1 for e in base if sev_of(e) in ("CRITICAL_FAIL", "FAIL", "ERROR"))
-        warns = sum(1 for e in base if sev_of(e) in ("WARNING", "INFO"))
+    base = checks if checks is not None else out.get("errors")
+    if isinstance(base, list):
+        fails = sum(1 for c in base if sev(c) in ("CRITICAL_FAIL", "FAIL", "ERROR"))
+        warns = sum(1 for c in base if sev(c) in ("WARNING", "INFO"))
         if isinstance(out.get("executive_summary"), dict):
-            es = out["executive_summary"]
-            if "failures" in es: es["failures"] = fails
-            if "warnings" in es: es["warnings"] = warns
-            if "passed" in es and checks is not None:
-                es["passed"] = sum(1 for c in checks if sev_of(c) == "PASS")
-            if "skipped" in es and checks is not None:
-                es["skipped"] = sum(1 for c in checks if sev_of(c) == "SKIP")
+            es = dict(out["executive_summary"])
+            es["failures"], es["warnings"] = fails, warns
+            if checks is not None:
+                es["passed"] = sum(1 for c in checks if sev(c) == "PASS")
+                es["skipped"] = sum(1 for c in checks if sev(c) == "SKIP")
+            out["executive_summary"] = es
         if "status" in out and fails:
             out["status"] = "FAILED"
-        elif "status" in out and warns and out["status"] == "PASSED":
-            out["status"] = "REVIEW"
         if "risk_score" in out:
             out["risk_score"] = min(100, fails * 30 + warns * 10)
     return out
 
 
-
-def _self_test(*args, **kwargs):
-    """Original aggregator + single-report container dedup."""
-    return _dedup_container_warnings(_DEDUP_PREV__self_test(*args, **kwargs))
-
-
-def _sync_report(*args, **kwargs):
-    """Original aggregator + single-report container dedup."""
-    return _dedup_container_warnings(_DEDUP_PREV__sync_report(*args, **kwargs))
-
-# -- container checksum dedup v2 --
-
 def _dedup_container_warnings(res):
-    """Single-report rule: X12_CONTAINER is authoritative. Any
-    'internal validation: container checksum invalid' duplicate is dropped.
-    Non-dict/list results pass through unchanged."""
-    def code_of(e):
-        return str(e.get("code") or e.get("rule_id") or e.get("rule") or "").upper() \
-            if isinstance(e, dict) else ""
-
-    def msg_of(e):
-        return str(e.get("message") or e.get("msg") or "") if isinstance(e, dict) else str(e)
-
-    def sev_of(e):
-        return str(e.get("status") or e.get("type") or e.get("severity") or "").upper() \
-            if isinstance(e, dict) else ""
-
-    def is_dup(e):
-        m = msg_of(e).lower()
-        if "container checksum invalid" not in m or code_of(e).startswith("X12_CONTAINER"):
-            return False
-        return isinstance(e, str) or "internal validation" in m
-
-    lists = {}
-    if isinstance(res, dict):
-        lists = {k: res[k] for k in ("checks", "errors", "warnings", "issues", "findings")
-                 if isinstance(res.get(k), list)}
-    elif isinstance(res, list):
-        lists = {"_": res}
-    if not lists or not any(is_dup(e) for v in lists.values() for e in v):
-        return res
-    out = dict(res) if isinstance(res, dict) else list(res)
-    for k, v in lists.items():
-        kept = [e for e in v if not is_dup(e)]
-        if k == "_":
-            out = kept
-        else:
-            out[k] = kept
-    if isinstance(out, dict):
-        checks = out.get("checks") if isinstance(out.get("checks"), list) else None
-        errs = out.get("errors") if isinstance(out.get("errors"), list) else None
-        base = checks if checks is not None else errs
-        if base is not None:
-            fails = sum(1 for e in base if sev_of(e) in ("CRITICAL_FAIL", "FAIL", "ERROR"))
-            warns = sum(1 for e in base if sev_of(e) in ("WARNING", "INFO"))
-            if isinstance(out.get("executive_summary"), dict):
-                es = out["executive_summary"]
-                if "failures" in es: es["failures"] = fails
-                if "warnings" in es: es["warnings"] = warns
-                if "passed" in es and checks is not None:
-                    es["passed"] = sum(1 for c in checks if sev_of(c) == "PASS")
-                if "skipped" in es and checks is not None:
-                    es["skipped"] = sum(1 for c in checks if sev_of(c) == "SKIP")
-            if "status" in out and fails:
-                out["status"] = "FAILED"
-            if "risk_score" in out:
-                out["risk_score"] = min(100, fails * 30 + warns * 10)
-    return out
+    """Back-compat alias (older verification scripts call this name)."""
+    return _dedup_findings(res)
 
 
+def _dedup_seal_warnings(res):
+    """Back-compat alias (older verification scripts call this name)."""
+    return _dedup_findings(res)
 
-def _DEDUP_PREV__self_test(*args, **kwargs):
-    """Original + single-report container dedup."""
-    return _dedup_container_warnings(_DEDUP_PREV__DEDUP_PREV__self_test(*args, **kwargs))
+
+_CA_PREV_ANALYZE = analyze_documents
 
 
-def _DEDUP_PREV__sync_report(*args, **kwargs):
-    """Original + single-report container dedup."""
-    return _dedup_container_warnings(_DEDUP_PREV__DEDUP_PREV__sync_report(*args, **kwargs))
+def analyze_documents(*args, **kwargs):
+    """Original pipeline (incl. report-sync v10) + single-report dedup."""
+    return _dedup_findings(_CA_PREV_ANALYZE(*args, **kwargs))
 
