@@ -2510,3 +2510,187 @@ def run_cross_match(extracted, all_text="", destination_country="", disabled_rul
     except Exception:
         return res
 
+# -- additive cross-document identity branch v1 (X13_SEAL, X12_CONTAINER) --
+import re as _xdoc_re
+
+_XDOC_SLOTS = ("invoice", "packing_list", "bill_of_lading", "air_waybill")
+_XDOC_FIELDS = {
+    "seal_number": ("X13_SEAL", "Seal number"),
+    "container_number": ("X12_CONTAINER", "Container number"),
+}
+_XDOC_NULL = {"", "-", "--", "N/A", "NA", "NIL", "NONE", "MISSING", "NULL", "TBA"}
+
+
+def _xdoc_fields(res):
+    if not isinstance(res, dict):
+        return {}
+    f = res.get("fields")
+    return f if isinstance(f, dict) else res
+
+
+def _xdoc_val(f, k):
+    v = (f or {}).get(k)
+    if isinstance(v, dict):
+        return str(v.get("value") or "").strip()
+    return str(v).strip() if v is not None else ""
+
+
+def _xdoc_norm(v):
+    """Path-agnostic identity normalisation: same on digital and OCR."""
+    return _xdoc_re.sub(r"[^A-Z0-9]", "", str(v or "").upper())
+
+
+try:
+    from . import extraction_contracts as _xdoc_C
+except Exception:
+    try:
+        import extraction_contracts as _xdoc_C
+    except Exception:
+        _xdoc_C = None
+
+_XDOC_ISO_SHAPE = _xdoc_re.compile(r"^[A-Z]{4}\d{7}$")
+_XDOC_LV = {}
+_n = 10
+for _ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+    while _n % 11 == 0:
+        _n += 1
+    _XDOC_LV[_ch] = _n
+    _n += 1
+
+
+def _xdoc_iso_ok(code):
+    """ISO 6346 checksum; authoritative helper first, published algorithm as fallback."""
+    try:
+        if _xdoc_C is not None:
+            return bool(_xdoc_C.iso6346_ok(code))
+    except Exception:
+        pass
+    if not _XDOC_ISO_SHAPE.fullmatch(code or ""):
+        return False
+    total = 0
+    for i, ch in enumerate(code[:10]):
+        v = _XDOC_LV[ch] if ch.isalpha() else int(ch)
+        total += v * (2 ** i)
+    cd = total % 11
+    if cd == 10:
+        cd = 0
+    return cd == int(code[10])
+
+
+def _xdoc_trustworthy(field, norm, slot_fields):
+    """Only structurally trustworthy values may drive an identity finding.
+    A checksum-invalid container is already owned by X12's checksum finding,
+    so it must never be re-reported as a cross-document mismatch (this is the
+    engine's existing 'invoice container must not leak' contract)."""
+    if not norm:
+        return False
+    if field == "container_number":
+        return _xdoc_iso_ok(norm)
+    if field == "seal_number":
+        if _XDOC_ISO_SHAPE.fullmatch(norm):
+            return False
+        cv = _xdoc_norm(_xdoc_val(slot_fields, "container_number"))
+        if cv and norm == cv:
+            return False
+        return len(norm) >= 3
+    return True
+
+
+def _xdoc_mismatches(data):
+    d = data if isinstance(data, dict) else {}
+    out = {}
+    for field, (code, label) in _XDOC_FIELDS.items():
+        seen = {}
+        for slot in _XDOC_SLOTS:
+            sf = _xdoc_fields(d.get(slot))
+            raw = _xdoc_val(sf, field)
+            if not raw or raw.upper() in _XDOC_NULL:
+                continue
+            n = _xdoc_norm(raw)
+            if n and _xdoc_trustworthy(field, n, sf):
+                seen.setdefault(n, []).append((slot, raw))
+        if len(seen) > 1:
+            out[field] = (code, label, seen)
+    return out
+
+
+def _xdoc_code(e):
+    return str(e.get("code") or e.get("rule_id") or e.get("rule") or "").upper() \
+        if isinstance(e, dict) else ""
+
+
+def _xdoc_apply(res, data):
+    """ADDITIVE ONLY. The original rule already ran untouched; this appends a
+    cross-document verdict to the SAME rule code. Existing findings/messages are
+    preserved (never replaced), one entry per rule, counts recomputed from checks.
+    No mismatch => the result is returned byte-identical."""
+    if not isinstance(res, dict):
+        return res
+    mm = _xdoc_mismatches(data)
+    if not mm:
+        return res
+    checks = list(res.get("checks") or [])
+    errors = list(res.get("errors") or [])
+    changed = False
+    for _field, (code, label, seen) in mm.items():
+        detail = "; ".join("%s=%s" % (slot, raw) for g in seen.values() for slot, raw in g)
+        msg = "%s mismatch across documents (%s)." % (label, detail)
+        idx = next((i for i, c in enumerate(checks) if _xdoc_code(c) == code), None)
+        if idx is None:
+            checks.append({"rule": label, "rule_id": code, "field": label, "name": label,
+                           "code": code, "status": "CRITICAL_FAIL", "message": msg,
+                           "confidence": 1.0})
+            changed = True
+        else:
+            c = dict(checks[idx])
+            if msg not in str(c.get("message") or ""):
+                old = str(c.get("message") or "").rstrip()
+                c["message"] = (old + " " + msg).strip() if old else msg
+                c["status"] = "CRITICAL_FAIL"
+                c["confidence"] = 1.0
+                checks[idx] = c
+                changed = True
+        ei = next((i for i, e in enumerate(errors) if _xdoc_code(e) == code), None)
+        if ei is None:
+            errors.append({"rule": label, "rule_id": code, "field": label, "code": code,
+                           "type": "CRITICAL_FAIL", "message": msg, "confidence": 1.0})
+            changed = True
+        else:
+            e = dict(errors[ei])
+            if msg not in str(e.get("message") or ""):
+                old = str(e.get("message") or "").rstrip()
+                e["message"] = (old + " " + msg).strip() if old else msg
+                e["type"] = "CRITICAL_FAIL"
+                errors[ei] = e
+                changed = True
+    if not changed:
+        return res
+    out = dict(res)
+    out["checks"], out["errors"] = checks, errors
+    fails = sum(1 for c in checks if str(c.get("status")).upper() in ("CRITICAL_FAIL", "FAIL"))
+    warns = sum(1 for c in checks if str(c.get("status")).upper() == "WARNING")
+    if isinstance(out.get("executive_summary"), dict):
+        es = dict(out["executive_summary"])
+        es["failures"] = fails
+        es["warnings"] = warns
+        es["passed"] = sum(1 for c in checks if str(c.get("status")).upper() == "PASS")
+        es["skipped"] = sum(1 for c in checks if str(c.get("status")).upper() == "SKIP")
+        out["executive_summary"] = es
+    if "status" in out:
+        out["status"] = "FAILED" if fails else ("REVIEW" if warns else "PASSED")
+    if "risk_score" in out:
+        out["risk_score"] = min(100, fails * 30 + warns * 10)
+    return out
+
+
+_XDOC_PREV_RUN = run_cross_match
+
+
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None, **kwargs):
+    """Original engine untouched + additive cross-document identity branch."""
+    res = _XDOC_PREV_RUN(extracted, all_text, destination_country, disabled_rules, **kwargs)
+    try:
+        return _xdoc_apply(res, extracted)
+    except Exception:
+        return res
+
