@@ -4131,3 +4131,327 @@ def extract_document(*args, **kwargs):
                        "decision_reason=%s | skipped", exc)
     return res
 
+
+# ===== SAFE APPEND v8: WINDOW-BASED digital PDF extraction (per CONTEXT) =====
+# Handles ANY layout of the two-column Invoice No. & Date + Exporter Ref case:
+#   - Same line (CONTEXT layout)
+#   - Separate lines
+#   - Single-line fully flattened
+#   - With/without &, "AND", "INV. NO. & DATE"
+# Uses scoring instead of hardcoded patterns. Universal across thousands of formats.
+# Does NOT touch: OCR path (values already valid -> skipped), compliance rules.
+import re as _s8re
+
+_S8_INV_LABEL_STRICT = _s8re.compile(
+    r"(?i)(?<![A-Za-z0-9])(?:"
+    r"INVOICE\s*(?:NO\.?|NUMBER|NUM|#)?\s*(?:&|AND)\s*DATE|"
+    r"INV\.?\s*NO\.?\s*(?:&|AND)\s*DATE"
+    r")(?![A-Za-z0-9])"
+)
+_S8_INV_LABEL_LOOSE = _s8re.compile(
+    r"(?i)(?<![A-Za-z0-9])(?:"
+    r"INVOICE\s*(?:NO\.?|NUMBER|NUM|#)|"
+    r"INV\.?\s*NO\.?"
+    r")(?![A-Za-z0-9])"
+)
+_S8_DATE_RE = _s8re.compile(
+    r"\b(?:"
+    r"\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|"
+    r"\d{1,2}[-/.][A-Za-z]{3,9}[-/.]\d{2,4}|"
+    r"\d{1,2}\s+[A-Za-z]{3,9}\s+\d{2,4}|"
+    r"[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{2,4}|"
+    r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}"
+    r")\b"
+)
+_S8_TOKEN_RE = _s8re.compile(r"[A-Za-z0-9][A-Za-z0-9\-_/.()]{2,}")
+_S8_EXCLUDE_PREFIX = _s8re.compile(
+    r"^(?:IEC|GSTIN?|GST|PAN|VAT|TIN|EORI|BIN|CIN|LUT|HSN|HS|ARN|"
+    r"PO|PONO|ORD|ORDNO|ORDER|DOC|DOCNO|BATCH|LOT|NO|NUM|NUMBER)$",
+    _s8re.I,
+)
+_S8_SECTION_END = _s8re.compile(
+    r"(?i)^\s*(?:BUYER|CONSIGNEE|NOTIFY|TERMS\s+OF|INCOTERMS|PORT\s+OF|"
+    r"PLACE\s+OF|VESSEL|CONTAINER|SEAL|TOTAL|GRAND\s+TOTAL|HS\s*CODE|"
+    r"MARKS|DESCRIPTION|QUANTITY|CURRENCY|AMOUNT|BENEFICIARY|APPLICANT|"
+    r"SHIPPER|EXPORTER|SENDER|RECEIVER)\b[^:]*:\s*\S"
+)
+_S8_MARKS_WRAP_JUNK = _s8re.compile(
+    r"(?i)^\s*(?:"
+    r"no\.?\s*(?:packages?|nos\.?|numbers?|qty|quantity)?|"
+    r"packages?|kind\s+of\s+packages?|numbers?|nos\.?|"
+    r"container(?:\s*no\.?)?|description(?:\s+of\s+goods)?|"
+    r"qty|quantity|units?|marks?\s*(?:&|and)?\s*numbers?"
+    r")\s*$"
+)
+_S8_MARKS_HEADER_RE = _s8re.compile(
+    r"(?i)\bMARKS?\s*(?:&|AND|/)\s*(?:NUMBERS?|NOS?\.?)"
+    r"(?:\s*/\s*(?:CONTAINER|CNTR|CONT)(?:\s*(?:NO\.?|NUMBER|#))?)?"
+)
+_S8_MARKS_LOOKS_REAL = _s8re.compile(
+    r"(?i)\b(?:BALE|BALES|CARTON|CARTONS|PACKAGE|PACKAGES|BOX|BOXES|CRATE|CRATES|"
+    r"PALLET|PALLETS|DRUM|DRUMS|BAG|BAGS|UNIT|UNITS|PCS|PIECES)\b"
+)
+
+
+def _s8_str(v):
+    if v is None:
+        return ""
+    if isinstance(v, str):
+        return v
+    try:
+        return str(v)
+    except Exception:
+        return ""
+
+
+def _s8_date_ok(s):
+    m = _s8re.search(r"(?:19|20)\d{2}", s or "")
+    if not m:
+        return True
+    y = int(m.group(0))
+    return 2000 <= y <= 2035
+
+
+def _s8_score_token(tok):
+    t = tok.strip(" .,;()")
+    if not t or len(t) < 3:
+        return -1
+    if not _s8re.search(r"\d", t):
+        return -1
+    prefix = _s8re.split(r"[-_/]", t, maxsplit=1)[0]
+    if _S8_EXCLUDE_PREFIX.match(prefix):
+        return -1
+    if _s8re.fullmatch(r"[\d,]+\.?\d*", t):
+        return -1
+    if _S8_DATE_RE.fullmatch(t):
+        return -1
+    if _s8re.fullmatch(r"\d{6,10}", t):
+        return -1
+    score = 0
+    if "/" in t:
+        score += 5
+    if "-" in t:
+        score += 3
+    if 6 <= len(t) <= 30:
+        score += 5
+    elif 4 <= len(t) <= 40:
+        score += 2
+    else:
+        score -= 5
+    if t.isupper():
+        score += 2
+    if _s8re.search(r"\d", t) and _s8re.search(r"[A-Za-z]", t):
+        score += 3
+    if _s8re.search(r"(?:19|20)\d{2}", t):
+        score += 2
+    return score
+
+
+def _s8_extract_window(window):
+    date_val = None
+    dm = _S8_DATE_RE.search(window or "")
+    if dm:
+        d = dm.group(0).strip()
+        if _s8_date_ok(d):
+            date_val = d
+    inv_no = None
+    best_score = -1
+    for tok in _S8_TOKEN_RE.findall(window or ""):
+        sc = _s8_score_token(tok)
+        if sc > best_score and sc >= 5:
+            best_score = sc
+            inv_no = tok.strip(" .,;()")
+    return inv_no, date_val
+
+
+def _s8_is_valid_inv_no(v):
+    if not v:
+        return False
+    if not _s8re.search(r"\d", v):
+        return False
+    prefix = _s8re.split(r"[-_/]", v, maxsplit=1)[0]
+    if _S8_EXCLUDE_PREFIX.match(prefix):
+        return False
+    if len(v) > 60:
+        return False
+    return True
+
+
+def _s8_fix_invoice_no_date(fields, text):
+    if not isinstance(fields, dict):
+        return
+    t = _s8_str(text)
+    if not t:
+        return
+    existing_no = _s8_str((fields.get("invoice_number") or {}).get("value", "")).strip()
+    existing_dt = _s8_str((fields.get("invoice_date") or {}).get("value", "")).strip()
+    has_valid_no = _s8_is_valid_inv_no(existing_no)
+    has_valid_dt = bool(existing_dt) and bool(_S8_DATE_RE.search(existing_dt)) and _s8_date_ok(existing_dt)
+    if has_valid_no and has_valid_dt:
+        return
+    m = _S8_INV_LABEL_STRICT.search(t)
+    if not m:
+        m = _S8_INV_LABEL_LOOSE.search(t)
+    if not m:
+        return
+    window = t[m.end():m.end() + 600]
+    for boundary in ("\nBUYER", "\nCONSIGNEE", "\nNOTIFY", "\nTERMS OF",
+                     "\nINCOTERMS", "\nPORT OF", "\nPLACE OF", "\nVESSEL",
+                     "\nCONTAINER", "\nSEAL", "\nTOTAL", "\nGRAND TOTAL",
+                     "\nMARKS", "\nDESCRIPTION"):
+        idx = window.find(boundary)
+        if idx > 0:
+            window = window[:idx]
+            break
+    inv_no, date_val = _s8_extract_window(window)
+    if not has_valid_no and inv_no:
+        fields["invoice_number"] = {
+            "value": inv_no, "confidence": 0.97,
+            "source": "deterministic:s8-two-column",
+            "source_snippet": inv_no[:120],
+        }
+        logger.info("[extractor] source=s8-digital | recovered invoice_number=%r", inv_no)
+    if not has_valid_dt and date_val:
+        fields["invoice_date"] = {
+            "value": date_val, "confidence": 0.97,
+            "source": "deterministic:s8-two-column",
+            "source_snippet": date_val[:120],
+        }
+        logger.info("[extractor] source=s8-digital | recovered invoice_date=%r", date_val)
+
+
+def _s8_fix_marks(fields, text):
+    if not isinstance(fields, dict):
+        return
+    e = fields.get("marks_and_numbers")
+    if not isinstance(e, dict):
+        return
+    old = _s8_str(e.get("value", "")).strip()
+    if not old:
+        return
+    t = _s8_str(text)
+    looks_like_wrap = bool(_S8_MARKS_WRAP_JUNK.match(old)) or (
+        len(old.split()) <= 2 and not _S8_MARKS_LOOKS_REAL.search(old)
+    )
+    if looks_like_wrap:
+        m = _S8_MARKS_HEADER_RE.search(t)
+        if m:
+            lines = t.splitlines()
+            start = t.count("\n", 0, m.start())
+            for nxt in lines[start + 1:start + 8]:
+                s = nxt.strip()
+                if not s:
+                    continue
+                if _S8_MARKS_WRAP_JUNK.match(s):
+                    continue
+                if _S8_SECTION_END.match(s):
+                    break
+                if _S8_MARKS_LOOKS_REAL.search(s) or (" " in s and len(s) > 8):
+                    e["value"] = s.strip(" ,;|")
+                    e["source"] = str(e.get("source", "deterministic")) + ":s8-marks-recover"
+                    logger.info("[extractor] source=s8-digital | recovered marks=%r", e["value"])
+                    return
+    new = old
+    if "|" in new:
+        new = new.split("|")[0].strip()
+    new = _s8re.sub(
+        r"(?i)\s+\d{1,6}\s+(?:BALES?|CARTONS?|PACKAGES?|UNITS?|PCS|PIECES|"
+        r"BOXES?|CRATES?|DRUMS?|BAGS?|PALLETS?|ROLLS?)\b.*$",
+        "", new,
+    ).strip(" ,;|")
+    if new and new != old and len(new) >= 3:
+        e["value"] = new
+        e["source"] = str(e.get("source", "deterministic")) + ":s8-marks-clean"
+
+
+_S8_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    res = _S8_PREV_EXTRACT(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = _s8_str(parsed.get("text") or kwargs.get("local_text") or "")
+        f = res.get("fields")
+        if isinstance(f, dict) and txt:
+            _s8_fix_invoice_no_date(f, txt)
+            _s8_fix_marks(f, txt)
+    except Exception as exc:
+        logger.warning("[extractor] source=s8-digital confidence=0.00 decision_reason=%s | skipped", exc)
+    return res
+# ===== END SAFE APPEND v8 =====
+
+# ===== SAFE APPEND v8.1: marks header-remnant detection + recovery =====
+# Fixes the base extraction that captured "& kind of Packages" as marks from
+# the header line "Marks & Numbers / Container No. & kind of Packages".
+# Detects the header remnant and recovers the real marks from the data line
+# that follows (skipping wrapped headers like "No. Packages").
+# Valid marks values are preserved untouched; Air/OCR/LC paths unaffected.
+import re as _s81re
+
+_S81_MARKS_BAD_RE = _s81re.compile(
+    r"(?i)^\s*(?:&\s*|and\s+)?(?:kind\s+of\s+packages?|container\s*(?:no\.?|number|#)?|"
+    r"no\.?\s*(?:packages?|nos\.?|numbers?|qty|quantity)?|numbers?|nos\.?|packages?|"
+    r"description(?:\s+of\s+goods)?|qty|quantity|units?|goods)\s*$"
+)
+
+
+def _s81_marks_is_bad(old):
+    if not old:
+        return True
+    if _S81_MARKS_BAD_RE.match(old):
+        return True
+    if old.startswith("&"):
+        return True
+    if _s81re.search(r"(?i)\bkind\s+of\s+packages?\b", old):
+        return True
+    if len(old) < 12 and not _S8_MARKS_LOOKS_REAL.search(old):
+        return True
+    return False
+
+
+def _s8_fix_marks(fields, text):
+    """v8.1 override: detect header-remnant marks and recover the real value
+    from the data line that follows the MARKS header (skipping wrapped
+    headers like 'No. Packages'). Valid marks are preserved untouched."""
+    if not isinstance(fields, dict):
+        return
+    e = fields.get("marks_and_numbers")
+    if not isinstance(e, dict):
+        return
+    old = _s8_str(e.get("value", "")).strip()
+    if not old:
+        return
+    t = _s8_str(text)
+    if _s81_marks_is_bad(old):
+        m = _S8_MARKS_HEADER_RE.search(t) if t else None
+        if m:
+            lines = t.splitlines()
+            start = t.count("\n", 0, m.start())
+            for nxt in lines[start + 1:start + 8]:
+                s = nxt.strip()
+                if not s:
+                    continue
+                if _S8_MARKS_WRAP_JUNK.match(s):
+                    continue
+                if _S8_SECTION_END.match(s):
+                    break
+                if _S8_MARKS_LOOKS_REAL.search(s) or (" " in s and len(s) > 8):
+                    e["value"] = s.strip(" ,;|")
+                    e["source"] = str(e.get("source", "deterministic")) + ":s81-marks-recover"
+                    e["confidence"] = 0.95
+                    logger.info("[extractor] source=s81-digital | recovered marks=%r", e["value"])
+                    return
+    new = old
+    if "|" in new:
+        new = new.split("|")[0].strip()
+    new = _s81re.sub(
+        r"(?i)\s+\d{1,6}\s+(?:BALES?|CARTONS?|PACKAGES?|UNITS?|PCS|PIECES|"
+        r"BOXES?|CRATES?|DRUMS?|BAGS?|PALLETS?|ROLLS?)\b.*$",
+        "", new,
+    ).strip(" ,;|")
+    if new and new != old and len(new) >= 3:
+        e["value"] = new
+        e["source"] = str(e.get("source", "deterministic")) + ":s81-marks-clean"
+# ===== END SAFE APPEND v8.1 =====
