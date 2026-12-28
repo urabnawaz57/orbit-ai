@@ -1888,3 +1888,52 @@ def run_catalog_checks(extracted, all_text="", *args, **kwargs):
         logger.warning("[catalog] source=s7rc confidence=0.00 decision_reason=%s | skipped", exc)
     return result
 # ===== END SAFE APPEND v7 =====
+
+
+# -- unified transport mode v1: single source of truth (mandated semantics) --
+try:
+    from . import transport_mode as _TM
+except Exception:
+    try:
+        import transport_mode as _TM
+    except Exception:
+        _TM = None
+
+if _TM is not None:
+    def _ag_is_air(data):
+        return _TM.is_air_shipment(data)
+
+    def _is_air(data):
+        return _TM.is_air_shipment(data)
+
+    def is_air_shipment(data):
+        return _TM.is_air_shipment(data)
+
+    def _is_air_shipment(data, modes=None):
+        return _TM.is_air_shipment(data)
+
+    def _ag_is_sea(data):
+        return _TM.is_sea_shipment(data)
+
+    def _is_sea(data):
+        return _TM.is_sea_shipment(data)
+
+    def is_sea_shipment(data):
+        return _TM.is_sea_shipment(data)
+
+    def _is_sea_shipment(data, modes=None):
+        return _TM.is_sea_shipment(data)
+
+_TM_PREV_CAT = run_catalog_checks
+
+
+def run_catalog_checks(data, all_text="", lc_on=True, disabled=None, **kwargs):
+    res = _TM_PREV_CAT(data, all_text, lc_on, disabled, **kwargs)
+    if _TM is None:
+        return res
+    try:
+        return _TM.reconcile(res, data,
+                             lambda clean: _TM_PREV_CAT(clean, all_text, lc_on, disabled, **kwargs))
+    except Exception:
+        return res
+

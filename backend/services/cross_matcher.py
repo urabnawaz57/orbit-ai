@@ -2267,3 +2267,246 @@ def run_cross_match(extracted, all_text="", destination_country="", disabled_rul
     try: return _fa_dest_gate(res, extracted)
     except Exception: return res
 
+
+# ===== SAFE APPEND v9: SEA lock — strip aliased air fields + un-skip wrongly-skipped SEA rules =====
+# Fixes report 3c545971: SEA B/L rules skipped as AIR because:
+#   (a) extraction_pipeline._alias_fields creates awb_number/mawb_number/hawb_number
+#       from bl_number -> transport_doc_number -> awb_number (spurious AIR signal)
+#   (b) LC slot has transport_mode = UNKNOWN -> base transport gate misreads as AIR
+# Solution: single source of truth for transport, aggressive strip of AIR markers
+# from docs/text when SEA, then re-run any SEA rule that base wrongly skipped.
+# Air-only and LC-only paths (when no B/L) untouched.
+import re as _s9cm_re
+import logging as _s9cm_logging
+
+_s9cm_logger = _s9cm_logging.getLogger(__name__)
+
+_S9CM_BL_MARKERS = ("bl_number", "container_number", "seal_number",
+                    "vessel_name", "voyage_number", "bl_date", "clean_on_board_date")
+_S9CM_AWB_MARKERS = ("awb_number", "mawb_number", "hawb_number", "flight_number",
+                     "airport_of_departure", "airport_of_destination",
+                     "chargeable_weight")
+_S9CM_AIR_FIELDS = ("flight_number", "awb_number", "mawb_number", "hawb_number",
+                    "airport_of_departure", "airport_of_destination",
+                    "chargeable_weight")
+_S9CM_SEA_RULES = frozenset({
+    "PRESENCE_BILL_OF_LADING", "PRESENCE_BILL_OF_LADING_SECONDARY",
+    "X12_CONTAINER", "X13_SEAL", "X14_VESSEL", "X14_VOYAGE", "X05_PRESENTATION_PERIOD",
+    "X18_INCOTERMS_FREIGHT",
+})
+_S9CM_AIR_TEXT_RE = _s9cm_re.compile(
+    r"(?i)\bAIR\s*WAYBILL\b|\bAIRWAY\s+BILL\b|\bMAWB\b|\bHAWB\b|"
+    r"\bAIRPORT\s+OF\s+(?:DEPARTURE|DESTINATION|LOADING)\b|\bCHARGEABLE\s+WEIGHT\b"
+)
+
+
+def _s9cm_get_fields(doc):
+    if not isinstance(doc, dict):
+        return None
+    f = doc.get("fields")
+    return f if isinstance(f, dict) else doc
+
+
+def _s9cm_has(fields, markers):
+    if not isinstance(fields, dict):
+        return False
+    for k in markers:
+        e = fields.get(k)
+        if isinstance(e, dict) and e.get("value"):
+            return True
+        if e not in (None, "", []):
+            return True
+    return False
+
+
+def _s9cm_is_sea(data):
+    if not isinstance(data, dict):
+        return False
+    bl = data.get("bill_of_lading")
+    awb = data.get("air_waybill")
+    bl_present = isinstance(bl, dict) and (
+        str(bl.get("document_type") or "").upper() == "BILL_OF_LADING"
+        or _s9cm_has(_s9cm_get_fields(bl), _S9CM_BL_MARKERS)
+    )
+    awb_present = isinstance(awb, dict) and (
+        str(awb.get("document_type") or "").upper() == "AIR_WAYBILL"
+        or _s9cm_has(_s9cm_get_fields(awb), _S9CM_AWB_MARKERS)
+    )
+    return bl_present and not awb_present
+
+
+def _s9cm_is_air(data):
+    if not isinstance(data, dict):
+        return False
+    bl = data.get("bill_of_lading")
+    awb = data.get("air_waybill")
+    bl_present = isinstance(bl, dict) and (
+        str(bl.get("document_type") or "").upper() == "BILL_OF_LADING"
+        or _s9cm_has(_s9cm_get_fields(bl), _S9CM_BL_MARKERS)
+    )
+    awb_present = isinstance(awb, dict) and (
+        str(awb.get("document_type") or "").upper() == "AIR_WAYBILL"
+        or _s9cm_has(_s9cm_get_fields(awb), _S9CM_AWB_MARKERS)
+    )
+    return awb_present and not bl_present
+
+
+def _s9cm_preprocess(data, text):
+    """Set consistent transport_mode on every doc; strip air markers when SEA."""
+    if not isinstance(data, dict):
+        return data, text
+    is_sea = _s9cm_is_sea(data)
+    is_air = _s9cm_is_air(data)
+    data2 = {}
+    for k, v in data.items():
+        if isinstance(v, dict):
+            d2 = dict(v)
+            if is_sea:
+                d2["transport_mode"] = "SEA"
+                d2["_transport_mode"] = "SEA"
+                f = d2.get("fields")
+                if isinstance(f, dict):
+                    f2 = dict(f)
+                    for ak in _S9CM_AIR_FIELDS:
+                        if ak in f2:
+                            f2.pop(ak, None)
+                    d2["fields"] = f2
+            elif is_air:
+                d2["transport_mode"] = "AIR"
+                d2["_transport_mode"] = "AIR"
+            data2[k] = d2
+        else:
+            data2[k] = v
+    text2 = text or ""
+    if is_sea:
+        text2 = _S9CM_AIR_TEXT_RE.sub("", text2)
+    return data2, text2
+
+
+def _s9cm_severity(status):
+    return {"CRITICAL_FAIL": 2, "WARNING": 1, "PASS": 0, "SKIP": -1}.get(str(status), -1)
+
+
+def _s9cm_unskip_sea_rules(result, data_p, text_p):
+    """Re-run SEA-only rules that base skipped with an 'air'/'transport' reason."""
+    try:
+        RULE_FNS_l = globals().get("RULE_FNS") or {}
+        RULE_SCOPE_l = globals().get("RULE_SCOPE") or {}
+        present_fn = globals().get("_present_docs")
+        if not RULE_FNS_l or not callable(present_fn):
+            return
+        present = present_fn(data_p)
+        for c in result.get("checks", []):
+            code = c.get("code")
+            if code not in _S9CM_SEA_RULES:
+                continue
+            if c.get("status") != "SKIP":
+                continue
+            msg_l = str(c.get("message", "")).lower()
+            if "air" not in msg_l and "transport" not in msg_l:
+                continue
+            fn = RULE_FNS_l.get(code)
+            if not callable(fn):
+                continue
+            scope = RULE_SCOPE_l.get(code, ("invoice", "packing_list", "bill_of_lading"))
+            avail = tuple(k for k in scope if k in present)
+            need = 1 if len(scope) == 1 else (2 if len(scope) >= 3 else len(scope))
+            if len(avail) < need:
+                continue
+            scoped = {k: data_p.get(k) for k in avail}
+            local = []
+            def add(rid, status, message):
+                local.append({"status": status, "message": message})
+            try:
+                fn(scoped, text_p, "", add)
+            except Exception:
+                continue
+            if not local:
+                continue
+            worst = max(local, key=lambda x: _s9cm_severity(x["status"]))
+            c["status"] = worst["status"]
+            c["message"] = worst["message"]
+            c["_s9_re_run"] = True
+        # Re-derive summary
+        derive_l = globals().get("_derive")
+        if callable(derive_l):
+            try:
+                status, risk, summary = derive_l(result["checks"])
+                result["status"] = status
+                result["risk_score"] = risk
+                result["executive_summary"] = summary
+                result["errors"] = [
+                    {"rule": c["rule"], "code": c["code"], "field": c["field"],
+                     "type": c["status"], "message": c["message"],
+                     "confidence": c.get("confidence", 1.0)}
+                    for c in result["checks"] if c["status"] not in ("PASS", "SKIP")
+                ]
+            except Exception:
+                pass
+    except Exception as exc:
+        _s9cm_logger.warning("[cross] source=s9cm-unskip confidence=0.00 decision_reason=%s | skipped", exc)
+
+
+_S9CM_PREV_RUN = run_cross_match
+
+
+def run_cross_match(extracted_data, all_text="", *args, **kwargs):
+    data_p, text_p = _s9cm_preprocess(extracted_data, all_text)
+    result = _S9CM_PREV_RUN(data_p, text_p, *args, **kwargs)
+    try:
+        if _s9cm_is_sea(extracted_data) and isinstance(result, dict) and isinstance(result.get("checks"), list):
+            _s9cm_unskip_sea_rules(result, data_p, text_p)
+    except Exception as exc:
+        _s9cm_logger.warning("[cross] source=s9cm confidence=0.00 decision_reason=%s | skipped", exc)
+    return result
+# ===== END SAFE APPEND v9 =====
+
+
+# -- unified transport mode v1: single source of truth (mandated semantics) --
+try:
+    from . import transport_mode as _TM
+except Exception:
+    try:
+        import transport_mode as _TM
+    except Exception:
+        _TM = None
+
+if _TM is not None:
+    def _ag_is_air(data):
+        return _TM.is_air_shipment(data)
+
+    def _is_air(data):
+        return _TM.is_air_shipment(data)
+
+    def is_air_shipment(data):
+        return _TM.is_air_shipment(data)
+
+    def _is_air_shipment(data, modes=None):
+        return _TM.is_air_shipment(data)
+
+    def _ag_is_sea(data):
+        return _TM.is_sea_shipment(data)
+
+    def _is_sea(data):
+        return _TM.is_sea_shipment(data)
+
+    def is_sea_shipment(data):
+        return _TM.is_sea_shipment(data)
+
+    def _is_sea_shipment(data, modes=None):
+        return _TM.is_sea_shipment(data)
+
+_TM_PREV_RUN = run_cross_match
+
+
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None, **kwargs):
+    res = _TM_PREV_RUN(extracted, all_text, destination_country, disabled_rules, **kwargs)
+    if _TM is None:
+        return res
+    try:
+        return _TM.reconcile(res, extracted,
+                             lambda clean: _TM_PREV_RUN(clean, all_text, destination_country,
+                                                        disabled_rules, **kwargs))
+    except Exception:
+        return res
+
