@@ -4673,3 +4673,75 @@ def extract_document(*args, **kwargs):
                        "decision_reason=%s | skipped", exc)
     return res
 
+# -- OCR parity repairs v2 (marks anchor + trailing restore; digital untouched) --
+_OCR_MARKS_CUT_RE = re.compile(
+    r"(?i)\b\d+\s*(?:PIECES|PCS|SETS|PAIRS|CARTONS|CTNS|BALES?|DRUMS?|PALLETS?)\b")
+_OCR_MARKS_MARKER = re.compile(r"(?i)(C/NO|CNO|CTN|NO\.|MARKS|BALE|PKG|/)")
+
+
+def _ocr_anchor_marks(fields, text):
+    """Column bleed: keep only the marks column head (must contain a marks
+    marker) and drop the description/quantity tail that OCR merged in."""
+    e = fields.get("marks_and_numbers")
+    if not isinstance(e, dict) or not e.get("value"):
+        return fields
+    v = str(e["value"])
+    m = _OCR_MARKS_CUT_RE.search(v)
+    if not m or m.start() == 0:
+        return fields
+    head = v[:m.start()].strip(" ,;|")
+    if head and _OCR_MARKS_MARKER.search(head):
+        e["value"] = head
+        e["source"] = str(e.get("source", "deterministic")) + ":ocr-marks-anchor"
+    return fields
+
+
+def _ocr_restore_trailing(fields, text):
+    """Word truncation: a token absent from the source text but present there
+    with 1-3 trailing letters (STAINLES -> STAINLESS) is restored. Tokens that
+    already appear verbatim in the text are never touched."""
+    txt = text or ""
+    if not txt:
+        return fields
+    for fld in ("goods_description", "marks_and_numbers"):
+        e = fields.get(fld)
+        if not isinstance(e, dict) or not e.get("value"):
+            continue
+        toks, changed, out = str(e["value"]).split(), False, []
+        for t in toks:
+            nt = t
+            if re.fullmatch(r"[A-Za-z]{5,}", t) and not re.search(r"\b" + re.escape(t) + r"\b", txt):
+                cand = None
+                for mm in re.finditer(r"\b" + re.escape(t) + r"[A-Za-z]{1,3}\b", txt):
+                    c = mm.group(0)
+                    if c != t and (cand is None or len(c) > len(cand)):
+                        cand = c
+                if cand:
+                    nt, changed = cand, True
+            out.append(nt)
+        if changed:
+            e["value"] = " ".join(out)
+            e["source"] = str(e.get("source", "deterministic")) + ":ocr-trailing-restore"
+    return fields
+
+
+_OCRPAR_PREV = extract_document
+
+
+def extract_document(*args, **kwargs):
+    """SCANNED-ONLY parity repairs; digital returns byte-identical."""
+    res = _OCRPAR_PREV(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        if not (parsed.get("is_scanned") or parsed.get("_ocr_text") or kwargs.get("is_scanned")):
+            return res
+        f = res.get("fields")
+        if isinstance(f, dict) and f:
+            txt = parsed.get("text") or kwargs.get("local_text") or ""
+            _ocr_anchor_marks(f, txt)
+            _ocr_restore_trailing(f, txt)
+    except Exception as exc:
+        logger.warning("[extractor] source=ocr-parity confidence=0.00 decision_reason=%s | skipped", exc)
+    return res
+
