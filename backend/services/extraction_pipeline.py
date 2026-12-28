@@ -4745,3 +4745,55 @@ def extract_document(*args, **kwargs):
         logger.warning("[extractor] source=ocr-parity confidence=0.00 decision_reason=%s | skipped", exc)
     return res
 
+# -- container checksum single-report v1 (X12_CONTAINER owns it) --
+_MC_OWN_PREV = _math_check
+
+
+def _math_check(fields, text, doc_type="INVOICE", tables=None):
+    """X12_CONTAINER is the authoritative container-checksum rule (same
+    ownership convention as COVERED/SUPERSEDED). The per-document internal
+    sanity pass must NOT re-report it, otherwise one defect prints 4 times.
+    The fact is preserved additively as math['container_checksum_invalid']."""
+    res = _MC_OWN_PREV(fields, text, doc_type, tables)
+    try:
+        if not isinstance(res, dict):
+            return res
+        issues = list(res.get("issues") or [])
+        bad = any("container checksum invalid" in str(i).lower() for i in issues)
+        if bad:
+            issues = [i for i in issues if "container checksum invalid" not in str(i).lower()]
+            res = dict(res)
+            res["issues"] = issues
+            res["ok"] = not issues
+            res["container_checksum_invalid"] = True
+    except Exception:
+        pass
+    return res
+
+
+_MC_OWN_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    """Both digital and OCR: never surface the duplicate checksum warning."""
+    res = _MC_OWN_PREV_EXTRACT(*args, **kwargs)
+    try:
+        if isinstance(res, dict):
+            rf = res.get("_review_fields")
+            if isinstance(rf, list):
+                res["_review_fields"] = [x for x in rf
+                                         if "container checksum invalid" not in str(x).lower()]
+                res["_review_required"] = bool(res["_review_fields"])
+            pl = res.get("_pipeline")
+            if isinstance(pl, dict) and isinstance(pl.get("math"), dict):
+                mi = pl["math"].get("issues")
+                if isinstance(mi, list) and any(
+                        "container checksum invalid" in str(x).lower() for x in mi):
+                    pl["math"]["issues"] = [x for x in mi
+                                            if "container checksum invalid" not in str(x).lower()]
+                    pl["math"]["container_checksum_invalid"] = True
+                    pl["math"]["ok"] = not pl["math"]["issues"]
+    except Exception:
+        pass
+    return res
+

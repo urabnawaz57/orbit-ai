@@ -826,7 +826,7 @@ def analyze_documents(invoice_path: Optional[str] = None,
             pass
 
 
-def _DEDUP_PREV__self_test() -> None:
+def _DEDUP_PREV__DEDUP_PREV__self_test() -> None:
     """Offline: no network, no AWS; proves the air-shipment failures are gone."""
     import tempfile
     from types import SimpleNamespace
@@ -972,7 +972,7 @@ if __name__ == "__main__":
     _self_test()
 
 # -- report sync v10: every FAIL/WARN check + internal validation reaches errors/table --
-def _DEDUP_PREV__sync_report(result):
+def _DEDUP_PREV__DEDUP_PREV__sync_report(result):
     """Guarantee: summary counts, cross_match.errors and the PDF Issues table
     can never contradict each other. Every CRITICAL_FAIL/WARNING check gets an
     error row; internal validation issues (e.g. container checksum invalid)
@@ -1095,4 +1095,74 @@ def _self_test(*args, **kwargs):
 def _sync_report(*args, **kwargs):
     """Original aggregator + single-report container dedup."""
     return _dedup_container_warnings(_DEDUP_PREV__sync_report(*args, **kwargs))
+
+# -- container checksum dedup v2 --
+
+def _dedup_container_warnings(res):
+    """Single-report rule: X12_CONTAINER is authoritative. Any
+    'internal validation: container checksum invalid' duplicate is dropped.
+    Non-dict/list results pass through unchanged."""
+    def code_of(e):
+        return str(e.get("code") or e.get("rule_id") or e.get("rule") or "").upper() \
+            if isinstance(e, dict) else ""
+
+    def msg_of(e):
+        return str(e.get("message") or e.get("msg") or "") if isinstance(e, dict) else str(e)
+
+    def sev_of(e):
+        return str(e.get("status") or e.get("type") or e.get("severity") or "").upper() \
+            if isinstance(e, dict) else ""
+
+    def is_dup(e):
+        m = msg_of(e).lower()
+        if "container checksum invalid" not in m or code_of(e).startswith("X12_CONTAINER"):
+            return False
+        return isinstance(e, str) or "internal validation" in m
+
+    lists = {}
+    if isinstance(res, dict):
+        lists = {k: res[k] for k in ("checks", "errors", "warnings", "issues", "findings")
+                 if isinstance(res.get(k), list)}
+    elif isinstance(res, list):
+        lists = {"_": res}
+    if not lists or not any(is_dup(e) for v in lists.values() for e in v):
+        return res
+    out = dict(res) if isinstance(res, dict) else list(res)
+    for k, v in lists.items():
+        kept = [e for e in v if not is_dup(e)]
+        if k == "_":
+            out = kept
+        else:
+            out[k] = kept
+    if isinstance(out, dict):
+        checks = out.get("checks") if isinstance(out.get("checks"), list) else None
+        errs = out.get("errors") if isinstance(out.get("errors"), list) else None
+        base = checks if checks is not None else errs
+        if base is not None:
+            fails = sum(1 for e in base if sev_of(e) in ("CRITICAL_FAIL", "FAIL", "ERROR"))
+            warns = sum(1 for e in base if sev_of(e) in ("WARNING", "INFO"))
+            if isinstance(out.get("executive_summary"), dict):
+                es = out["executive_summary"]
+                if "failures" in es: es["failures"] = fails
+                if "warnings" in es: es["warnings"] = warns
+                if "passed" in es and checks is not None:
+                    es["passed"] = sum(1 for c in checks if sev_of(c) == "PASS")
+                if "skipped" in es and checks is not None:
+                    es["skipped"] = sum(1 for c in checks if sev_of(c) == "SKIP")
+            if "status" in out and fails:
+                out["status"] = "FAILED"
+            if "risk_score" in out:
+                out["risk_score"] = min(100, fails * 30 + warns * 10)
+    return out
+
+
+
+def _DEDUP_PREV__self_test(*args, **kwargs):
+    """Original + single-report container dedup."""
+    return _dedup_container_warnings(_DEDUP_PREV__DEDUP_PREV__self_test(*args, **kwargs))
+
+
+def _DEDUP_PREV__sync_report(*args, **kwargs):
+    """Original + single-report container dedup."""
+    return _dedup_container_warnings(_DEDUP_PREV__DEDUP_PREV__sync_report(*args, **kwargs))
 
