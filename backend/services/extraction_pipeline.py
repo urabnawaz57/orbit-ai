@@ -4020,3 +4020,114 @@ except Exception:
 if _VF is not None and _parser is not None:
     _VF.install_guard(_parser)
 
+# -- digital-only two-issue fix v1 (stacked invoice + marks remnant) --
+_INV_STACKED_HDR = re.compile(
+    r"(?im)^\s*Invoice\s+No\.?\s*&\s*Date\s*:[^\n:]*:[ \t]*$")
+_INV_DATE_RE = re.compile(
+    r"\b(\d{1,2}[-/ ]?[A-Za-z]{3,9}[-/ ]?\d{2,4}|\d{4}-\d{1,2}-\d{1,2}|"
+    r"\d{1,2}\.\d{1,2}\.\d{4})\b")
+_MARKS_REMNANTS = {"no", "no.", "number", "num", "num."}
+_MARKS_HEADER_RE = re.compile(
+    r"(?im)^\s*(?:Marks?\s*(?:&|and)?\s*Numbers?|Container)\b")
+_MARKS_DATA_RE = re.compile(
+    r"(?im)^\s*([A-Z0-9][A-Z0-9 .,\-/#]{2,60}?)"
+    r"(?:BALE|BAGS?|CARTONS?|CASES?|PKGS?|C/NO|CNO|DRUMS?|PALLETS?|CTNS?)[ \t]*"
+    r"[\d\-/]+[^\n]*$")
+
+
+def _digital_fix_invoice_no_date(fields, text):
+    """Stacked two-column header: 'Invoice No. & Date: Exporter Ref:' on one
+    line, values on next lines. Captures first token of the value line as
+    invoice_number and first date found as invoice_date. No-op when fields
+    already hold a correct (non-label, non-date-only) value."""
+    if not _INV_STACKED_HDR.search(text or ""):
+        return fields
+    existing_no = fields.get("invoice_number", {}).get("value", "")
+    existing_dt = fields.get("invoice_date", {}).get("value", "")
+    no_bad = (not existing_no
+              or len(existing_no) < 4
+              or "Exporter" in existing_no
+              or "Ref" in existing_no
+              or _INV_DATE_RE.fullmatch(existing_no))
+    dt_bad = (not existing_dt
+              or "Date" in existing_dt
+              or "Ref" in existing_dt)
+    if not (no_bad or dt_bad):
+        return fields
+    lines = str(text).splitlines()
+    for i, ln in enumerate(lines):
+        if not _INV_STACKED_HDR.match(ln.strip()):
+            continue
+        for nxt in lines[i + 1:i + 5]:
+            v = nxt.strip()
+            if not v or ":" in v or v.lower() in _MARKS_REMNANTS:
+                continue
+            toks = re.split(r"[ \t|]+", v)
+            if toks and no_bad:
+                first = toks[0].strip(" ,;:")
+                if (len(first) >= 4
+                        and re.search(r"\d", first)
+                        and not _INV_DATE_RE.fullmatch(first)
+                        and "Exporter" not in first
+                        and "Ref" not in first
+                        and first.lower() not in _MARKS_REMNANTS):
+                    fields["invoice_number"] = {
+                        "value": first, "confidence": C._DIGITAL_CONF,
+                        "source": "deterministic:stacked-inv",
+                        "source_snippet": first[:120]}
+            if dt_bad:
+                dm = _INV_DATE_RE.search(v)
+                if dm:
+                    fields["invoice_date"] = {
+                        "value": dm.group(1), "confidence": C._DIGITAL_CONF,
+                        "source": "deterministic:stacked-inv",
+                        "source_snippet": dm.group(1)[:120]}
+                    break
+            if not dt_bad and not no_bad:
+                break
+        break
+    return fields
+
+
+def _digital_fix_marks_remnant(fields, text):
+    """When marks_and_numbers holds a header remnant like 'No.' immediately
+    after a 'Marks & Numbers' / 'Container' header, recover the next real
+    marks data row (BALE / CARTON / etc.). Only fires on digital text."""
+    e = fields.get("marks_and_numbers")
+    if not isinstance(e, dict):
+        return fields
+    v = str(e.get("value") or "").strip().lower().rstrip(".")
+    if v not in _MARKS_REMNANTS:
+        return fields
+    m = _MARKS_DATA_RE.search(text or "")
+    if m:
+        e["value"] = m.group(1).strip()
+        e["source"] = str(e.get("source", "deterministic")) + ":marks-digital-recover"
+        e["source_snippet"] = m.group(1).strip()[:120]
+    else:
+        fields.pop("marks_and_numbers", None)
+    return fields
+
+
+_PREV_DIGITAL_FIX = extract_document
+
+
+def extract_document(*args, **kwargs):
+    """Digital-only post-pass: fixes pdfplumber-flattened two-column headers
+    and wrapped 'No.' header remnants. Never touches scanned/OCR path."""
+    res = _PREV_DIGITAL_FIX(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        if parsed.get("is_scanned") or parsed.get("_ocr_text"):
+            return res
+        f = res.get("fields")
+        if isinstance(f, dict) and f:
+            txt = parsed.get("text") or kwargs.get("local_text") or ""
+            _digital_fix_invoice_no_date(f, txt)
+            _digital_fix_marks_remnant(f, txt)
+    except Exception as exc:
+        logger.warning("[extractor] source=digital-fix confidence=0.00 "
+                       "decision_reason=%s | skipped", exc)
+    return res
+
