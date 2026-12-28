@@ -5729,3 +5729,193 @@ def extract_document(*args, **kwargs):
         logger.warning("[extractor] source=wrapped-total confidence=0.00 decision_reason=%s | skipped", exc)
     return res
 
+# -- shipment-summary authority v1 (quantity + description hygiene, N pages) --
+_SM_PAGE = re.compile(r"(?im)(?:\f|^[ \t]*[-=]{0,8}[ \t]*PAGE[ \t]+\d+[ \t]*(?:OF[ \t]+\d+)?[ \t]*[-=]{0,8}[ \t]*$)")
+_SM_ITEM = {"UNIT", "UNITS", "PC", "PCS", "PIECE", "PIECES", "SET", "SETS", "PAIR", "PAIRS"}
+_SM_PACK = {"CARTON", "CARTONS", "CTN", "CTNS", "PACKAGE", "PACKAGES", "PKG", "PKGS",
+            "BOX", "BOXES", "BALE", "BALES", "PALLET", "PALLETS", "CRATE", "CRATES",
+            "DRUM", "DRUMS", "BAG", "BAGS", "SACK", "SACKS"}
+_SM_WT = {"KG", "KGS", "KGM", "KILO", "KILOS", "G", "GM", "GMS", "GRAM", "GRAMS",
+          "MT", "TON", "TONS", "TONNE", "TONNES", "T", "LB", "LBS", "POUND", "POUNDS", "OZ"}
+_SM_VOL = {"CBM", "M3", "M^3"}
+_SM_UNITS = _SM_ITEM | _SM_PACK | _SM_WT | _SM_VOL
+_SM_NUM = re.compile(r"^\d[\d,]*(?:\.\d+)?$")
+_SM_CUR = re.compile(r"(?i)\b(USD|EUR|GBP|AED|SAR|PKR|INR|CNY|JPY|CHF|CAD|AUD)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)\b")
+_SM_HEAD = re.compile(r"(?i)^\s*(?:grand\s+total|total\s+shipment\s+summary|total\s+shipment|shipment\s+summary|grand\s+total|totals|total)\b")
+_SM_JUNK_WORDS = {"TOTAL", "TOTALS", "GRAND", "SHIPMENT", "SHIPMENTS", "SUMMARY", "AMOUNT",
+                  "VALUE", "USD", "EUR", "GBP", "AED", "SAR", "PKR", "INR", "CNY", "JPY",
+                  "CHF", "CAD", "AUD", "NET", "GROSS"}
+_SM_STOP = {"DESCRIPTION", "GOODS", "QUANTITY", "QTY", "UNIT", "UNITS", "PRICE", "AMOUNT",
+            "MARKS", "NUMBERS", "NUMBER", "PACKAGE", "PACKAGES", "CARTONS", "CARTON",
+            "WEIGHT", "GROSS", "NET", "CBM", "HS", "CODE", "TOTAL", "REMARKS",
+            "DIMENSIONS", "RANGE", "OF", "NO", "THE", "AND", "SET", "SETS", "PCS", "PIECES"}
+_SM_BAD_LINE = re.compile(r"(?i)\b(DECLAR\w*|CERTIF\w*|WE\s+HEREBY|SIGNATOR\w*|STAMP|AUTHORIZ\w*|AUTHORIS\w*|TERMS\s+AND\s+CONDITIONS)\b")
+_SM_DESC_COL = re.compile(r"(?i)\b(description|particulars|commodity|nature\s+of\s+goods)\b")
+
+
+def _sm_pages(text):
+    parts = [x for x in _SM_PAGE.split(str(text or "")) if x and x.strip()]
+    return parts or [str(text or "")]
+
+
+def _sm_cells(line):
+    prot = str(line or "").replace("\\|", "\x00")
+    parts = [c.replace("\x00", "|").strip() for c in prot.split("|")]
+    while parts and parts[0] == "":
+        parts.pop(0)
+    while parts and parts[-1] == "":
+        parts.pop()
+    return parts
+
+
+def _sm_is_summary(line):
+    t = re.sub(r"[^A-Za-z0-9 ]", " ", str(line or "")).strip().upper()
+    t = t.translate(str.maketrans({"0": "O", "1": "I", "7": "T", "5": "S"}))
+    return bool(_SM_HEAD.match(t))
+
+
+def _sm_is_junk_desc(v):
+    toks = re.findall(r"[A-Za-z]+", str(v or "").upper())
+    return bool(toks) and all(t in _SM_JUNK_WORDS for t in toks)
+
+
+def _sm_pairs(line, cont):
+    """(number, unit) pairs; a unit-continuation line is zipped onto the
+    numbers that lack an inline unit. Works with pipes OR plain spaces."""
+    pairs, pending = [], None
+    for tk in str(line or "").replace("|", " ").split():
+        core = tk.strip(".,;:")
+        if _SM_NUM.fullmatch(core):
+            if pending is not None:
+                pairs.append([pending, ""])
+            pending = core
+        elif core.upper() in _SM_UNITS and pending is not None:
+            pairs.append([pending, core.upper()])
+            pending = None
+        elif pending is not None:
+            pairs.append([pending, ""])
+            pending = None
+    if pending is not None:
+        pairs.append([pending, ""])
+    ctoks = [t.upper().strip(".,;:") for t in str(cont or "").replace("|", " ").split()]
+    if ctoks and all(t in _SM_UNITS for t in ctoks):
+        need = [pr for pr in pairs if not pr[1]]
+        if len(need) == len(ctoks):
+            for pr, u in zip(need, ctoks):
+                pr[1] = u
+    return pairs
+
+
+def _sm_summary_values(text):
+    """Last TOTAL / TOTAL SHIPMENT SUMMARY row across ALL pages wins."""
+    out = {}
+    for page in _sm_pages(text):
+        lines = page.splitlines()
+        for i, ln in enumerate(lines):
+            if not _sm_is_summary(ln):
+                continue
+            nxt = next((x for x in lines[i + 1:i + 4] if x.strip()), "")
+            cont = nxt if nxt and all(t.upper().strip(".,;:") in _SM_UNITS
+                                      for t in nxt.replace("|", " ").split()) else ""
+            for num, unit in _sm_pairs(ln, cont):
+                n = float(num.replace(",", ""))
+                if unit in _SM_ITEM:
+                    out["quantity"] = str(int(n))
+                elif unit in _SM_PACK:
+                    out["number_of_packages"] = str(int(n))
+            m = None
+            for m in _SM_CUR.finditer(ln):
+                pass
+            if m:
+                out["total_amount"] = m.group(2)
+                out.setdefault("currency", m.group(1).upper())
+    return out
+
+
+def _sm_desc_ok(cand):
+    t = str(cand or "").strip()
+    if not t or _sm_is_junk_desc(t) or _SM_BAD_LINE.search(t):
+        return False
+    words = re.findall(r"[A-Za-z]{2,}", t)
+    if len(words) < 4:
+        return False
+    if re.match(r"(?i)^[A-Za-z][A-Za-z /&()#.,'\-]{0,40}:", t):
+        return False
+    meaningful = [w for w in words if w.upper() not in _SM_STOP]
+    return len(meaningful) >= 3
+
+
+def _sm_best_description(text):
+    """Prefer the Description column's longest real item row (any page);
+    fall back to the longest free-text cargo line. Never a summary label."""
+    best = ""
+    for page in _sm_pages(text):
+        rows = [_sm_cells(ln) for ln in page.splitlines() if "|" in ln]
+        rows = [r for r in rows if len(r) >= 2]
+        for i, row in enumerate(rows):
+            di = next((j for j, c in enumerate(row) if _SM_DESC_COL.search(c)), None)
+            if di is None:
+                continue
+            for r in rows[i + 1:]:
+                if _sm_is_summary(" ".join(r[:1])) or di >= len(r):
+                    continue
+                cand = r[di]
+                if _sm_desc_ok(cand) and len(cand) > len(best):
+                    best = cand
+    if best:
+        return best
+    for page in _sm_pages(text):
+        for ln in page.splitlines():
+            for cand in (_sm_cells(ln) if "|" in ln else [ln]):
+                if _sm_is_summary(cand):
+                    continue
+                if _sm_desc_ok(cand) and len(cand) > len(best):
+                    best = cand.strip()
+    return best
+
+
+def _sm_apply(fields, text, allowed):
+    vals = _sm_summary_values(text)
+    for fld, v in vals.items():
+        if fld not in allowed:
+            continue
+        e = fields.get(fld)
+        if isinstance(e, dict) and str(e.get("value")) == v:
+            continue
+        fields[fld] = {"value": v, "confidence": C._DIGITAL_CONF,
+                       "source": "deterministic:shipment-summary", "source_snippet": v[:120]}
+        logger.info("[extractor] source=shipment-summary confidence=%.2f "
+                    "decision_reason=summary row outranks line item | %s=%s",
+                    C._DIGITAL_CONF, fld, v)
+    cur = (fields.get("goods_description") or {}).get("value")
+    if "goods_description" in allowed and (not cur or _sm_is_junk_desc(cur)):
+        cand = _sm_best_description(text)
+        if cand:
+            fields["goods_description"] = {"value": cand, "confidence": C._DIGITAL_CONF,
+                                           "source": "deterministic:desc-recover",
+                                           "source_snippet": cand[:120]}
+            logger.info("[extractor] source=desc-recover confidence=%.2f "
+                        "decision_reason=summary label rejected; real item description kept | %s",
+                        C._DIGITAL_CONF, cand[:70])
+        elif cur and _sm_is_junk_desc(cur):
+            fields.pop("goods_description", None)
+    return fields
+
+
+_SM_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    res = _SM_PREV_EXTRACT(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        if isinstance(f, dict) and f and txt:
+            dt = str(res.get("document_type") or "UNKNOWN").upper()
+            _sm_apply(f, txt, set(C.allowed_fields(dt)) | set(f))
+    except Exception as exc:
+        logger.warning("[extractor] source=shipment-summary confidence=0.00 decision_reason=%s | skipped", exc)
+    return res
+

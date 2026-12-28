@@ -1181,3 +1181,76 @@ def _dedup_findings(res):
             out["risk_score"] = min(100, fails * 30 + warns * 10)
     return out
 
+# -- SEAL_NUMBER/X13_SEAL single-report dedup (TITLE-normalised) --
+import re as _sm_re
+
+
+def _dedup_findings(res):
+    """Catalogue rows carry a TITLE ('Seal Number'); cross-match rows carry a
+    CODE ('SEAL_NUMBER'). Normalising both to alphanumerics is what makes the
+    duplicate match. X13_SEAL stays fully visible; nothing else is touched."""
+    if not isinstance(res, dict):
+        return res
+    lists = {k: res[k] for k in ("checks", "errors", "warnings", "issues", "findings")
+             if isinstance(res.get(k), list)}
+    if not lists:
+        return res
+
+    def nc(e):
+        raw = str(e.get("code") or e.get("rule_id") or e.get("rule") or e.get("name") or "") \
+            if isinstance(e, dict) else ""
+        return _sm_re.sub(r"[^A-Z0-9]", "", raw.upper())
+
+    def msg(e):
+        return str(e.get("message") or e.get("msg") or "") if isinstance(e, dict) else str(e)
+
+    def sev(e):
+        return str(e.get("status") or e.get("type") or e.get("severity") or "").upper() \
+            if isinstance(e, dict) else ""
+
+    flat = [e for v in lists.values() for e in v]
+    x13 = any(nc(e).startswith("X13SEAL") and sev(e) in ("CRITICAL_FAIL", "FAIL", "ERROR") for e in flat)
+    x12 = any(nc(e).startswith("X12CONTAINER") and sev(e) in ("CRITICAL_FAIL", "FAIL", "WARNING", "ERROR") for e in flat)
+
+    def dup(e):
+        c, m = nc(e), msg(e).lower()
+        if c.startswith(("X13SEAL", "X12CONTAINER")):
+            return False
+        if x13 and c.startswith(("SEALNUMBER", "ISBP11SEAL")) and "seal" in m \
+                and any(w in m for w in ("mismatch", "differ", "conflict", "!=")):
+            return True
+        if x12 and "container checksum invalid" in m and (isinstance(e, str) or "internal validation" in m):
+            return True
+        return False
+
+    if not any(dup(e) for e in flat):
+        return res
+    out = dict(res)
+    for k, v in lists.items():
+        out[k] = [e for e in v if not dup(e)]
+    checks = out.get("checks") if isinstance(out.get("checks"), list) else None
+    base = checks if checks is not None else out.get("errors")
+    if isinstance(base, list):
+        fails = sum(1 for c in base if sev(c) in ("CRITICAL_FAIL", "FAIL", "ERROR"))
+        warns = sum(1 for c in base if sev(c) in ("WARNING", "INFO"))
+        if isinstance(out.get("executive_summary"), dict):
+            es = dict(out["executive_summary"])
+            es["failures"], es["warnings"] = fails, warns
+            if checks is not None:
+                es["passed"] = sum(1 for c in checks if sev(c) == "PASS")
+                es["skipped"] = sum(1 for c in checks if sev(c) == "SKIP")
+            out["executive_summary"] = es
+        if "status" in out and fails:
+            out["status"] = "FAILED"
+        if "risk_score" in out:
+            out["risk_score"] = min(100, fails * 30 + warns * 10)
+    return out
+
+
+_SM_PREV_ANALYZE = analyze_documents
+
+
+def analyze_documents(*args, **kwargs):
+    """Original pipeline + single-report dedup (no renames, capture at end)."""
+    return _dedup_findings(_SM_PREV_ANALYZE(*args, **kwargs))
+
