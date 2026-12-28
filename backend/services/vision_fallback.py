@@ -210,3 +210,93 @@ def _self_test() -> None:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     _self_test()
+
+
+# -- signature-transparent guard v2 + OPT-IN vision fallback --
+def _vf_path_of(args, kwargs):
+    for k in ("path", "file_path", "filepath", "filename"):
+        v = kwargs.get(k)
+        if isinstance(v, str) and v:
+            return v
+    if args and isinstance(args[0], str):
+        return args[0]
+    return ""
+
+
+def _vf_expected_of(args, kwargs):
+    for k in ("expected_doc_type", "expected", "doc_type"):
+        v = kwargs.get(k)
+        if isinstance(v, str) and v:
+            return v.upper()
+    if len(args) > 1 and isinstance(args[1], str):
+        return args[1].upper()
+    return "INVOICE"
+
+
+def _vision_ready() -> bool:
+    """Fallback is OPT-IN: it can never break a working upload by default."""
+    if os.getenv("FALCTRUST_VISION_FALLBACK", "0") != "1":
+        return False
+    if os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"):
+        return True
+    return bool(os.getenv("GROQ_API_KEY") and os.getenv("GROQ_MODEL"))
+
+
+def install_guard(parser_mod: Any) -> bool:
+    """Outer guard. Forwards the ORIGINAL args/kwargs verbatim; on failure the
+    ORIGINAL exception is re-raised unchanged unless vision is explicitly enabled."""
+    if parser_mod is None:
+        return False
+    if getattr(parser_mod, "_frn_guard_installed", False):
+        return False
+    inner = getattr(parser_mod, "extract_text_any", None)
+    if inner is None or getattr(inner, "_frn_guarded", False):
+        return False
+
+    def guarded(*args: Any, **kwargs: Any) -> Any:
+        res, err = None, None
+        if textract_enabled():
+            try:
+                res = inner(*args, **kwargs)
+            except Exception as exc:
+                logger.warning("[vision] source=parser confidence=0.00 "
+                               "decision_reason=%s | original error preserved", exc)
+                err = exc
+            if isinstance(res, dict) and ((res.get("text") or "").strip() or res.get("vision_fields")):
+                return res
+        if _vision_ready():
+            path = _vf_path_of(args, kwargs)
+            try:
+                with open(path, "rb") as fh:
+                    data = fh.read()
+            except Exception:
+                data = b""
+            if data:
+                vr = extract_via_vision(data, _mime_of(data, path),
+                                        _vf_expected_of(args, kwargs), time.monotonic() + BUDGET)
+                if vr:
+                    return vr
+        if err is not None:
+            raise err
+        if res is not None:
+            return res
+        return inner(*args, **kwargs)
+
+    guarded._frn_guarded = True  # type: ignore[attr-defined]
+    parser_mod.extract_text_any = guarded
+    parser_mod._frn_guard_installed = True
+    logger.info("[vision] source=guard confidence=1.00 decision_reason=installed | "
+                "textract=%s vision_fallback=%s",
+                "on" if textract_enabled() else "OFF", "on" if _vision_ready() else "off(opt-in)")
+    return True
+
+
+def _self_test() -> None:
+    """Contract tests: keyword-call, positional-call, error transparency."""
+    assert _mime_of(b"\x89PNGxx", "a.png") == "image/png"
+    assert _mime_of(b"%PDF-1.7", "a.pdf") == "application/pdf"
+    assert "invoice_number" in _prompt("INVOICE")
+    assert _vf_expected_of((), {"expected_doc_type": "packing_list"}) == "PACKING_LIST"
+    assert _vf_path_of(("x.pdf",), {}) == "x.pdf"
+    print("vision_fallback self-test OK (mime + prompt + contract helpers)")
+

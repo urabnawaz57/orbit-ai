@@ -195,3 +195,61 @@ def _self_test() -> None:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     _self_test()
+
+
+# -- signature-transparent install v2 (commander keyword-call safe) --
+def _tc_path_of(args, kwargs):
+    for k in ("path", "file_path", "filepath", "filename"):
+        v = kwargs.get(k)
+        if isinstance(v, str) and v:
+            return v
+    if args and isinstance(args[0], str):
+        return args[0]
+    return ""
+
+
+def install(parser_mod: Any) -> bool:
+    """Wrap extract_text_any WITHOUT touching its calling contract.
+    All args/kwargs are forwarded verbatim; nothing is injected positionally."""
+    if not enabled() or parser_mod is None:
+        return False
+    if getattr(parser_mod, "_frn_cache_installed", False):
+        return False
+    inner = getattr(parser_mod, "extract_text_any", None)
+    if inner is None or getattr(inner, "_frn_cached", False):
+        return False
+
+    def cached(*args: Any, **kwargs: Any) -> Any:
+        t0 = time.monotonic()
+        try:
+            path = _tc_path_of(args, kwargs)
+            data = _read(path) if path else b""
+            if not data:
+                return inner(*args, **kwargs)
+            key = key_for(data)
+            hit = get(key)
+            if isinstance(hit, dict):
+                hit = dict(hit)
+                hit["_cache_hit"] = True
+                logger.info("[cache] source=textract-cache confidence=1.00 "
+                            "decision_reason=sha256 hit; zero Textract call | key=%s elapsed=%.3f",
+                            key[:12], time.monotonic() - t0)
+                return hit
+            res = inner(*args, **kwargs)
+            if isinstance(res, dict):
+                put(key, res)
+                logger.info("[cache] source=textract-cache confidence=1.00 "
+                            "decision_reason=miss stored | key=%s", key[:12])
+            return res
+        except Exception as exc:
+            logger.warning("[cache] source=textract-cache confidence=0.00 "
+                           "decision_reason=%s | passthrough (original contract)", exc)
+            return inner(*args, **kwargs)
+
+    cached._frn_cached = True  # type: ignore[attr-defined]
+    parser_mod.extract_text_any = cached
+    parser_mod._frn_cache_installed = True
+    logger.info("[cache] source=textract-cache confidence=1.00 "
+                "decision_reason=installed signature-transparent | version=%d", CACHE_VERSION)
+    return True
+
