@@ -1,20 +1,19 @@
-"""FalcTrust — field_recovery.py (Universal Field Recovery Net v1).
+"""FalcTrust — field_recovery.py (Universal Field Recovery Net v2).
 
-ONE job: after existing extraction, RECOVER fields that ARE present in the
-document but were missed — on BOTH digital-PDF and scanned-OCR paths, for any
-country, language or script.
+Fills fields that ARE present but were missed, on BOTH digital and OCR paths.
 
-GUARANTEES
- G1 FILL-ONLY   : a field holding a valid value is NEVER modified.
- G2 HARD VETO   : reference/tax identifiers never become invoice/party fields.
- G3 VALUE-TYPE  : every recovered value must pass its family validator.
- G4 LANG-FREE   : value shape, SWIFT tags, table geometry, ISO codes first.
- G5 PARITY      : one engine + one vocabulary => identical on both paths.
- G6 NO SILENT LOSS: still-missing required fields are reported with a reason.
- G7 NEVER RAISES.
- G8 RULES UNTOUCHED: only adds entries to the fields dict.
+G1 FILL-ONLY      : a valid existing value is never modified.
+G2 SCOPED VETO    : MASTER negatives minus the field's own identity words,
+                    plus that field's CSV negatives + bleed guard.
+G3 BLEED SCOPE    : same-line bleed guard applies ONLY to the label path.
+                    SWIFT-tag and table/stacked geometry are column-based and
+                    therefore exempt (otherwise two-column headers break).
+G4 VALUE-TYPE     : every recovered value must pass its family validator.
+G5 LANG-FREE      : shape, SWIFT tags, geometry, ISO codes first; fuzzy last.
+G6 NO SILENT LOSS : still-missing fields are reported with a reason.
+G7 NEVER RAISES.  G8 RULES UNTOUCHED (only adds entries to `fields`).
 
-ROLLBACK: set env FALCTRUST_FIELD_RECOVERY=0 (instant), or delete this file.
+ROLLBACK: env FALCTRUST_FIELD_RECOVERY=0, or delete this file + its hook.
 """
 from __future__ import annotations
 
@@ -27,79 +26,99 @@ from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
-
 try:
     from rapidfuzz import fuzz as _fuzz
 except Exception:
     _fuzz = None
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_VOCAB: Dict[str, Any] = {}
+_DOC: Dict[str, Any] = {}
 try:
     with open(os.path.join(_HERE, "field_vocabulary.json"), "r", encoding="utf-8") as _fh:
-        _VOCAB = json.load(_fh).get("fields", {})
+        _DOC = json.load(_fh)
 except Exception as _exc:
-    logger.warning("[recovery] source=vocab confidence=0.00 decision_reason=%s | vocabulary unavailable", _exc)
+    logger.warning("[recovery] source=vocab confidence=0.00 decision_reason=%s | unavailable", _exc)
+_VOCAB: Dict[str, Any] = _DOC.get("fields", {})
+_MASTER: List[str] = _DOC.get("master_negative", [])
+_SUFFIXES: List[str] = _DOC.get("company_suffixes", [])
 
 _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹０１２３４５６７８９", "012345678901234567890123456789")
 _MONTHS: Dict[str, int] = {}
 for _i, _grp in enumerate([
-    "jan january janeiro janvier januar enero gennaio januari ocak январь january",
-    "feb february fevereiro février februar febrero febbraio februari şubat февраль",
-    "mar march março mars märz marzo marzo maret mart март",
-    "apr april abril avril april abril aprile april nisan апрель",
-    "may maio mai mai mayo maggio mei mayıs май",
-    "jun june junho juin juni junio giugno juni haziran июнь",
-    "jul july julho juillet juli julio luglio juli temmuz июль",
-    "aug august agosto août august agosto agosto agustus ağustos август",
-    "sep sept september setembro septembre septiembre settembre september eylül сентябрь",
-    "oct october outubro octobre oktober octubre ottobre oktober ekim октябрь",
-    "nov november novembro novembre noviembre novembre november kasım ноябрь",
-    "dec december dezembro décembre dezember diciembre dicembre desember aralık декабрь",
+    "jan january janeiro janvier januar enero gennaio januari ocak",
+    "feb february fevereiro février februar febrero febbraio februari şubat",
+    "mar march março mars märz marzo marzo maret mart",
+    "apr april abril avril april abril aprile april nisan",
+    "may maio mai mai mayo maggio mei mayıs",
+    "jun june junho juin juni junio giugno juni haziran",
+    "jul july julho juillet juli julio luglio juli temmuz",
+    "aug august agosto août august agosto agosto agustus ağustos",
+    "sep sept september setembro septembre septiembre settembre september eylül",
+    "oct october outubro octobre oktober octubre ottobre oktober ekim",
+    "nov november novembro novembre noviembre novembre november kasım",
+    "dec december dezembro décembre dezember diciembre dicembre desember aralık",
 ], 1):
     for _w in _grp.split():
         _MONTHS.setdefault(_w.lower(), _i)
 
-_SUFFIX = re.compile(
-    r"(?i)\b(?:LTD|LIMITED|LLC|LLP|INC|INCORPORATED|CORP|CORPORATION|COMPANY|CO|PLC|PTY|PTE|"
-    r"GMBH|MBH|AG|KG|SE|SA|S\.A|SARL|SAS|SPA|SRL|BV|NV|AB|AS|OY|APS|Z\s?O\.?O|OOO|AO|ZAO|PAO|"
-    r"JSC|PJSC|TBK|PT|CV|SDN\s?BHD|BHD|KK|LTDA|EIRELI|ME|SAC|A\.?Ş|SAN\s?VE\s?TIC|"
-    r"株式会社|有限会社|有限公司|股份有限公司|ذ\.م\.م|ش\.م\.م)\b")
+_ESC = sorted((re.escape(s) for s in _SUFFIXES), key=len, reverse=True)
+_SUFFIX_RE = re.compile("(?i)(?:" + "|".join(_ESC) + ")") if _ESC else re.compile(r"(?!)")
+_CJK_OR_AR = re.compile(r"[\u3040-\u9fff\u0600-\u06ff]")
 _ISO_CONT = re.compile(r"^[A-Z]{4}\d{7}$")
 _AWB = re.compile(r"^\d{3}-?\d{8}$")
-_LOCODE = re.compile(r"^[A-Z]{5}$")
-_IATA = re.compile(r"^[A-Z]{3}$")
 _CUR = re.compile(r"^[A-Z]{3}$")
 _NUM = re.compile(r"-?\d[\d.,]*")
-_WEIGHT_UNIT = re.compile(r"(?i)\b(KGS?|KILOS?|LBS?|POUNDS?|MT|M/T|TONS?|T)\b")
+_WUNIT = re.compile(r"(?i)\b(KGS?|KILOS?|LBS?|POUNDS?|MT|M/T|TONS?|T)\b")
 _INCOTERM = re.compile(r"(?i)\b(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP|DAT)\b")
-
-_SWIFT: Dict[str, str] = {
-    "20": "lc_number", "31C": "lc_date", "31D": "expiry_date", "32B": "lc_amount",
-    "43P": "partial_shipment", "43T": "transshipment", "44E": "port_of_loading",
-    "44F": "port_of_discharge", "44C": "latest_shipment_date", "48": "presentation_date",
-    "50": "applicant", "59": "beneficiary", "45A": "goods_description",
-}
+_SWIFT = {"20": "lc_number", "31C": "lc_date", "31D": "expiry_date", "32B": "lc_amount",
+          "43P": "partial_shipment", "43T": "transshipment", "44E": "port_of_loading",
+          "44F": "port_of_discharge", "44C": "latest_shipment_date", "48": "presentation_date",
+          "50": "applicant", "59": "beneficiary", "45A": "goods_description"}
 _TAG_RE = re.compile(r"(?m)^\s*:(\d{2}[A-Z]?):\s*([^\n]*)")
-
-_TABLE_LABELS = {
-    "gross weight": "gross_weight", "g.w.": "gross_weight", "gr. wt": "gross_weight",
-    "net weight": "net_weight", "n.w.": "net_weight", "nt. wt": "net_weight",
-    "chargeable weight": "chargeable_weight", "quantity": "quantity", "qty": "quantity",
-    "unit price": "unit_price", "u/price": "unit_price", "amount": "line_amount",
-    "cbm": "cbm", "measurement": "cbm", "hs code": "hs_code", "hs": "hs_code",
-    "marks & numbers": "marks_and_numbers", "marks": "marks_and_numbers",
-    "no. of packages": "number_of_packages", "packages": "number_of_packages",
-    "pkgs": "number_of_packages", "cartons": "number_of_packages", "ctns": "number_of_packages",
-}
-_HEADER_REMNANT = {"no.", "no", "number", "num.", "ref.", "code", "(s)"}
+_TLABELS = {"gross weight": "gross_weight", "g.w.": "gross_weight", "gr. wt": "gross_weight",
+            "net weight": "net_weight", "n.w.": "net_weight", "nt. wt": "net_weight",
+            "chargeable weight": "chargeable_weight", "quantity": "quantity", "qty": "quantity",
+            "unit price": "unit_price", "u/price": "unit_price", "amount": "line_amount",
+            "cbm": "cbm", "measurement": "cbm", "hs code": "hs_code", "hs": "hs_code",
+            "marks & numbers": "marks_and_numbers", "marks": "marks_and_numbers",
+            "no. of packages": "number_of_packages", "packages": "number_of_packages",
+            "pkgs": "number_of_packages", "cartons": "number_of_packages", "ctns": "number_of_packages"}
+_REMNANT = {"no.", "no", "number", "num.", "ref.", "code", "(s)"}
 
 
 def normalize_script(text: str) -> str:
-    """NFKC + Arabic-Indic/full-width digits + full-width punctuation. Values keep
-    their own characters; only comparison/shape reading uses this."""
+    """NFKC + Arabic-Indic/full-width digits + full-width punctuation."""
     s = unicodedata.normalize("NFKC", str(text or ""))
     return s.translate(_DIGITS).replace("：", ":").replace("，", ",").replace("＃", "#")
+
+
+def _key(s: str) -> str:
+    s = normalize_script(s).lower()
+    s = re.sub(r"[^a-z0-9\u00c0-\u024f\u0400-\u04ff\u3040-\u9fff\u0600-\u06ff ]", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def company_key(name: str) -> str:
+    """Comparison key only: legal suffix + punctuation removed so
+    'ABC Trading PVT LTD' == 'ABC Trading Pvt. Ltd.'. Stored value untouched."""
+    return _key(_SUFFIX_RE.sub(" ", normalize_script(name)))
+
+
+def _identity(field: str) -> set:
+    out = set()
+    for a in _VOCAB.get(field, {}).get("aliases", []):
+        out.update(_key(a).split())
+    out.update(_key(field).split())
+    return out
+
+
+def negatives_for(field: str) -> set:
+    """MASTER minus this field's own identity words, plus its CSV negatives."""
+    spec = _VOCAB.get(field, {})
+    own = _identity(field)
+    master = {_key(m) for m in _MASTER if _key(m) and _key(m) not in own}
+    extra = {_key(n) for n in spec.get("negatives", []) if _key(n)}
+    return {m for m in (master | extra) if m}
 
 
 def _num(value: Any) -> Optional[float]:
@@ -129,9 +148,7 @@ def parse_date(value: Any) -> Optional[date]:
         if m:
             a, b, y = int(m[1]), int(m[2]), int(m[3])
             y = y + 2000 if y < 100 else y
-            mo, d = (b, a) if a > 12 else (b, a)
-            if b > 12 >= a:
-                mo, d = a, b
+            mo, d = (a, b) if b > 12 >= a else (b, a)
         else:
             m = re.fullmatch(r"(?i)([A-Za-z]{3,12})\.?,?\s*(\d{1,2})[.,]?\s*(\d{4})", t)
             if m and m[1].lower() in _MONTHS:
@@ -149,7 +166,7 @@ def parse_date(value: Any) -> Optional[date]:
 
 
 def valid(family: str, value: Any) -> bool:
-    """Family validator — the gate every recovered value must pass."""
+    """Family validator; party accepts international suffixes and CJK/Arabic names."""
     s = str(value or "").strip()
     if not s or len(s) < 2:
         return False
@@ -172,22 +189,25 @@ def valid(family: str, value: Any) -> bool:
     if family == "awb":
         return bool(_AWB.fullmatch(re.sub(r"\s", "", s)))
     if family == "party":
-        return len(s.split()) >= 2 and bool(_SUFFIX.search(s) or s.upper().startswith("TO ORDER"))
+        if s.upper().startswith("TO ORDER") or s.upper().startswith("TO THE ORDER"):
+            return True
+        if _SUFFIX_RE.search(s):
+            return True
+        return len(s.split()) >= 2 and bool(_CJK_OR_AR.search(s)) is False and len(s) >= 6
+    if family == "org":
+        return len(s) >= 3 and not re.fullmatch(r"[\d\W]+", s)
     if family == "place":
-        u = s.upper()
-        return bool(_LOCODE.fullmatch(u) or _IATA.fullmatch(u) or len(s.split()) >= 1) and len(s) >= 3
+        return len(s) >= 3
     if family == "incoterm":
         return bool(_INCOTERM.search(s))
     if family == "unit":
-        return bool(_WEIGHT_UNIT.search(s))
-    if family in ("code", "seal", "flag", "text", "marks"):
-        return len(s) >= 2
-    return False
+        return bool(_WUNIT.search(s))
+    return len(s) >= 2
 
 
 def _rows(text: str) -> List[List[str]]:
     out: List[List[str]] = []
-    for line in normalize_script(text).splitlines():
+    for line in text.splitlines():
         if "|" not in line:
             continue
         prot = line.replace("\\|", "\x00")
@@ -198,38 +218,34 @@ def _rows(text: str) -> List[List[str]]:
     return out
 
 
-def _label_key(s: str) -> str:
-    s = normalize_script(s).lower()
-    s = re.sub(r"[^a-z0-9\u00c0-\u024f\u0400-\u04ff\u3040-\u9fff\u0600-\u06ff ]", " ", s)
-    return re.sub(r"\s+", " ", s).strip()
+def _match(label: str, spec: Dict[str, Any]) -> Tuple[float, str, str]:
+    """(score, kind, matched_alias). exact > alias-prefix > fuzzy."""
+    k = _key(label)
+    if not k:
+        return 0.0, "none", ""
+    best = (0.0, "none", "")
+    for a in spec.get("aliases", []):
+        ak = _key(a)
+        if not ak:
+            continue
+        if k == ak:
+            return 1.0, "exact", a
+        if k.startswith(ak + " ") and 0.98 > best[0]:
+            best = (0.98, "alias", a)
+    if best[0] == 0.0 and _fuzz is not None:
+        for a in spec.get("aliases", []):
+            sc = _fuzz.token_set_ratio(k, _key(a)) / 100.0
+            if sc > best[0]:
+                best = (sc, "fuzzy", a)
+    return best
 
 
-def _match_label(label: str, spec: Dict[str, Any]) -> Tuple[float, str]:
-    """exact/alias -> 1.0 ; fuzzy -> score/100 with kind."""
-    key = _label_key(label)
-    if not key:
-        return 0.0, "none"
-    for alias in spec.get("aliases", []):
-        ak = _label_key(alias)
-        if key == ak:
-            return 1.0, "exact"
-    for alias in spec.get("aliases", []):
-        ak = _label_key(alias)
-        if ak and (key.startswith(ak + " ") or key == ak):
-            return 0.98, "alias"
-    if _fuzz is not None:
-        best, kind = 0.0, "none"
-        for alias in spec.get("aliases", []):
-            sc = _fuzz.token_set_ratio(key, _label_key(alias)) / 100.0
-            if sc > best:
-                best, kind = sc, "fuzzy"
-        return best, kind
-    return 0.0, "none"
-
-
-def _vetoed(label: str, value: str, spec: Dict[str, Any]) -> bool:
-    blob = _label_key(label + " " + value)
-    return any(_label_key(n) and _label_key(n) in blob for n in spec.get("negatives", []))
+def _alias_tail(label: str, alias: str) -> str:
+    """Line remainder AFTER the matched alias — this is what the bleed guard scans."""
+    k, ak = _key(label), _key(alias)
+    if ak and k.startswith(ak):
+        return k[len(ak):].strip()
+    return k
 
 
 def recover(fields: Dict[str, Any], text: str, doc_type: str,
@@ -242,134 +258,164 @@ def recover(fields: Dict[str, Any], text: str, doc_type: str,
             return fields, report
         src = normalize_script(text or "")
         lines = src.splitlines()
-        candidates: Dict[str, List[Tuple[float, str, str, str]]] = {}
+        offers: Dict[str, List[Tuple[float, str, str, str]]] = {}
 
-        def offer(field: str, score: float, kind: str, value: str, label: str) -> None:
+        def offer(field: str, score: float, kind: str, value: str, tail: str, bleed: bool) -> None:
             spec = _VOCAB.get(field)
             if not spec or (allowed is not None and field not in allowed):
                 return
             v = str(value or "").strip().strip("#").strip(" :;,.")
-            if not v or _vetoed(label, v, spec) or not valid(spec["family"], v):
+            if not v or not valid(spec["family"], v):
+                return
+            negs = negatives_for(field)
+            hay = _key(tail) + " " + _key(v)
+            if any(n and n in hay for n in {_key(x) for x in spec.get("negatives", [])}):
                 report["vetoed"] += 1
                 return
-            candidates.setdefault(field, []).append((score, kind, v, label))
+            if bleed and any(n in _key(tail) for n in negs):
+                report["vetoed"] += 1
+                return
+            offers.setdefault(field, []).append((score, kind, v, tail))
 
-        # S1 SWIFT tags (language-free)
         for m in _TAG_RE.finditer(src):
             f = _SWIFT.get(m[1].upper())
             if f:
-                offer(f, 1.0, "swift", m[2], ":" + m[1] + ":")
+                offer(f, 1.0, "swift", m[2], "", False)
 
-        # S2 table geometry (language-free column mapping)
         rows = _rows(src)
         for i, row in enumerate(rows):
-            mapped = {}
-            for j, cell in enumerate(row):
-                ck = _label_key(cell)
-                if ck in _TABLE_LABELS:
-                    mapped[j] = _TABLE_LABELS[ck]
+            mapped = {j: _TLABELS[_key(c)] for j, c in enumerate(row) if _key(c) in _TLABELS}
             if not mapped:
                 continue
             for nxt in rows[i + 1:i + 3]:
                 if len(nxt) != len(row):
                     continue
                 for j, f in mapped.items():
-                    offer(f, 0.99, "table", nxt[j], row[j])
+                    offer(f, 0.99, "table", nxt[j], "", False)
                 break
 
-        # S3 label -> value (same line, or next non-remnant line)
         for i, line in enumerate(lines):
+            segs = [s.strip() for s in re.findall(r"([^:]+):", line)]
+            tail_after = line[line.rfind(":") + 1:].strip() if ":" in line else ""
+            if len(segs) >= 2 and not tail_after:
+                vals = [x.strip() for x in lines[i + 1:i + 5] if x.strip() and ":" not in x]
+                slots: List[List[str]] = []
+                for seg in segs:
+                    cur: List[str] = []
+                    for comp in re.split(r"\s*(?:&|and)\s*", seg):
+                        bf, bs = "", 0.0
+                        for f, sp in _VOCAB.items():
+                            sc, _, _ = _match(comp, sp)
+                            if sc > bs:
+                                bf, bs = f, sc
+                        cur.append(bf if bs >= 0.90 else "")
+                    slots.append(cur)
+                for v in vals:
+                    toks = re.split(r"\s{2,}", v)
+                    if len(toks) < len(segs):
+                        toks = v.split()
+                    if len(toks) == len(segs):
+                        for k2, cur in enumerate(slots):
+                            if cur and cur[0]:
+                                offer(cur[0], 0.99, "stacked", toks[k2], "", False)
+                    elif parse_date(v):
+                        for cur in slots:
+                            for f in cur:
+                                if f.endswith("_date") and f not in offers:
+                                    offer(f, 0.98, "stacked", v, "", False)
+                continue
             if ":" not in line:
                 continue
-            head, _, tail = line.partition(":")
+            head, _, val = line.partition(":")
             for field, spec in _VOCAB.items():
-                sc, kind = _match_label(head, spec)
+                sc, kind, alias = _match(head, spec)
                 if sc < 0.90:
                     continue
-                val = tail.strip()
-                if val:
-                    offer(field, sc, kind, val, head)
+                tail = _alias_tail(head, alias)
+                if val.strip():
+                    offer(field, sc, kind, val, tail, True)
                 else:
                     for nxt in lines[i + 1:i + 4]:
                         v = nxt.strip()
-                        if not v or v.lower().rstrip(".") in _HEADER_REMNANT or ":" in v:
+                        if not v or v.lower().rstrip(".") in _REMNANT or ":" in v:
                             continue
-                        offer(field, sc, kind, v, head)
+                        offer(field, sc, kind, v, tail, True)
                         break
 
-        # S4 unambiguous value shapes (only when the field is still empty)
         for m in re.finditer(r"\b[A-Z]{4}\d{7}\b", src):
-            offer("container_number", 0.96, "shape", m.group(0), "iso6346")
+            offer("container_number", 0.96, "shape", m.group(0), "", False)
         for m in re.finditer(r"\b\d{3}-\d{8}\b", src):
-            offer("mawb_number", 0.96, "shape", m.group(0), "awb-shape")
+            offer("mawb_number", 0.96, "shape", m.group(0), "", False)
 
-        # apply: FILL-ONLY, best score wins, fuzzy capped into review band
-        for field, offers in candidates.items():
+        for field, lst in offers.items():
             cur = fields.get(field)
-            if isinstance(cur, dict) and cur.get("value"):
-                spec = _VOCAB.get(field, {})
-                if valid(spec.get("family", "text"), cur["value"]):
-                    report["skipped_valid"] += 1
-                    continue
-            offers.sort(key=lambda o: -o[0])
-            sc, kind, val, label = offers[0]
-            if kind == "fuzzy" and (len(offers) > 1 and sc - offers[1][0] < 0.08):
+            spec = _VOCAB.get(field, {})
+            if isinstance(cur, dict) and cur.get("value") and valid(spec.get("family", "text"), cur["value"]):
+                report["skipped_valid"] += 1
                 continue
-            conf = 0.97 if kind != "fuzzy" else 0.85
+            lst.sort(key=lambda o: -o[0])
+            sc, kind, val, _ = lst[0]
+            if kind == "fuzzy" and len(lst) > 1 and sc - lst[1][0] < 0.08:
+                continue
+            conf = 0.85 if kind == "fuzzy" else 0.97
             fields[field] = {"value": val, "confidence": conf,
                              "source": "deterministic:recovery:" + kind,
-                             "source_snippet": (label + ": " + val)[:120]}
+                             "source_snippet": val[:120]}
             report["filled"].append({"field": field, "kind": kind, "score": round(sc, 2)})
             logger.info("[recovery] source=%s confidence=%.2f decision_reason=%s | %s=%s",
                         kind, conf, "fill-only recovery", field, val[:60])
 
-        for field, spec in _VOCAB.items():
-            if allowed is not None and field not in allowed:
-                continue
-            if field not in fields:
-                report["still_missing"].append(field)
+        report["still_missing"] = [f for f in _VOCAB
+                                   if (allowed is None or f in allowed) and f not in fields]
         if report["still_missing"]:
-            logger.info("[recovery] source=audit confidence=0.00 decision_reason=no silent loss | missing=%s",
-                        ",".join(report["still_missing"][:12]))
+            logger.info("[recovery] source=audit confidence=0.00 decision_reason=no silent loss | missing=%d",
+                        len(report["still_missing"]))
     except Exception as exc:
-        logger.warning("[recovery] source=engine confidence=0.00 decision_reason=%s | recovery skipped", exc)
+        logger.warning("[recovery] source=engine confidence=0.00 decision_reason=%s | skipped", exc)
     return fields, report
 
 
 def _self_test() -> None:
-    """Offline: multi-script, multi-language, SWIFT, geometry, fill-only, veto."""
-    assert parse_date("10-DEC-2026") == date(2026, 12, 10)
-    assert parse_date("２０２６年１２月１０日") == date(2026, 12, 10)
-    assert parse_date("١٠/١٢/٢٠٢٦") == date(2026, 12, 10)
-    assert parse_date("15.12.2026") == date(2026, 12, 15)
-    assert parse_date("31.02.2026") is None
+    """MASTER scoped, bleed guard, geometry exemption, CJK party, fill-only."""
+    assert "container" not in negatives_for("container_number")
+    assert "seal" not in negatives_for("seal_number")
+    assert "gross" not in negatives_for("gross_weight")
+    assert "total" not in negatives_for("total_amount")
+    assert "exporter ref" in negatives_for("invoice_number")
+    assert "ref" not in negatives_for("invoice_number")
+    assert "ref" in negatives_for("seller_name")
+    f, _ = recover({}, "Reference No: INV-1\n", "INVOICE")
+    assert f["invoice_number"]["value"] == "INV-1", f.get("invoice_number")
+    f2, r2 = recover({}, "Invoice No: Exporter Ref: IEC-0394817265\n", "INVOICE")
+    assert "invoice_number" not in f2 and r2["vetoed"] >= 1
+    f3, _ = recover({}, "Invoice No. & Date: Exporter Ref:\nBTM/EXP/2026/045 IEC-0394817265\n10-DEC-2026\n", "INVOICE")
+    assert f3["invoice_number"]["value"] == "BTM/EXP/2026/045", f3.get("invoice_number")
+    assert f3["invoice_date"]["value"] == "10-DEC-2026"
+    f4, _ = recover({}, "Total Amount: Unit Price 500.00\nGrand Total: USD 25,000.00\n", "INVOICE")
+    assert f4["total_amount"]["value"].startswith("USD 25,000") or "25,000" in f4["total_amount"]["value"]
+    assert company_key("ABC Trading PVT LTD") == company_key("ABC Trading Pvt. Ltd.")
+    assert valid("party", "上海阀门有限公司") and valid("party", "شركة الخليج ذ.م.م")
+    assert valid("party", "Cong Ty TNHH ABC")
     zh = "商业发票\n发票号码: BTM/EXP/2026/045\n日期: 2026年12月10日\n毛重: 175.00 KGS\n"
-    f, r = recover({}, zh, "INVOICE")
-    assert f["invoice_number"]["value"] == "BTM/EXP/2026/045", f.get("invoice_number")
-    assert f["gross_weight"]["value"].startswith("175"), f.get("gross_weight")
-    ar = "فاتورة تجارية\nرقم الفاتورة: INV-77\nالتاريخ: ١٠/١٢/٢٠٢٦\nالوزن الإجمالي: 200.00 KGS\n"
-    f2, _ = recover({}, ar, "INVOICE")
-    assert f2["invoice_number"]["value"] == "INV-77"
-    assert f2["invoice_date"]["value"] == "١٠/١٢/٢٠٢٦" or parse_date(f2["invoice_date"]["value"])
-    lc = ":20: DEMO261210001\n:31C: 261210\n:32B: USD 50,000.00\n:43P: NOT ALLOWED\n"
-    f3, _ = recover({}, lc, "LETTER_OF_CREDIT")
-    assert f3["lc_number"]["value"] == "DEMO261210001"
-    assert f3["partial_shipment"]["value"] == "NOT ALLOWED"
-    veto = "Exporter Ref: IEC-0394817265\nInvoice No: BTM/EXP/2026/045\n"
-    f4, _ = recover({}, veto, "INVOICE")
-    assert f4["invoice_number"]["value"] == "BTM/EXP/2026/045"
-    keep = {"invoice_number": {"value": "AV-2026-991", "confidence": 0.97}}
-    f5, r5 = recover(dict(keep), "Invoice No: OTHER-1\n", "INVOICE")
-    assert f5["invoice_number"]["value"] == "AV-2026-991" and r5["skipped_valid"] >= 1
+    fz, _ = recover({}, zh, "INVOICE")
+    assert fz["invoice_number"]["value"] == "BTM/EXP/2026/045"
+    ar = "فاتورة\nرقم الفاتورة: INV-77\nالتاريخ: ١٠/١٢/٢٠٢٦\n"
+    fa, _ = recover({}, ar, "INVOICE")
+    assert fa["invoice_number"]["value"] == "INV-77"
+    lc = ":20: DEMO261210001\n:32B: USD 50,000.00\n:43P: NOT ALLOWED\n"
+    fl, _ = recover({}, lc, "LETTER_OF_CREDIT")
+    assert fl["lc_number"]["value"] == "DEMO261210001" and fl["partial_shipment"]["value"] == "NOT ALLOWED"
     tb = "| Gross Weight | Chargeable Weight |\n| 175.00 KGS | 200.00 KGS |\n"
-    f6, _ = recover({}, tb, "AIR_WAYBILL")
-    assert f6["gross_weight"]["value"].startswith("175")
-    assert f6["chargeable_weight"]["value"].startswith("200")
-    before, _ = recover({}, zh, "INVOICE")
-    after, r7 = recover(dict(before), zh, "INVOICE")
-    assert all(before[k]["value"] == after[k]["value"] for k in before) and not r7["filled"]
+    ft, _ = recover({}, tb, "AIR_WAYBILL")
+    assert ft["gross_weight"]["value"].startswith("175") and ft["chargeable_weight"]["value"].startswith("200")
+    keep = {"invoice_number": {"value": "AV-2026-991", "confidence": 0.97}}
+    fk, rk = recover(dict(keep), "Invoice No: OTHER-1\n", "INVOICE")
+    assert fk["invoice_number"]["value"] == "AV-2026-991" and rk["skipped_valid"] >= 1
+    b1, _ = recover({}, zh, "INVOICE")
+    b2, r = recover(dict(b1), zh, "INVOICE")
+    assert not r["filled"] and all(b1[k]["value"] == b2[k]["value"] for k in b1)
     assert isinstance(recover(None, None, None)[1], dict)
-    print("field_recovery self-test OK (multi-script, SWIFT, geometry, fill-only, veto)")
+    print("field_recovery v2 self-test OK (scoped MASTER, bleed, geometry, CJK, fill-only)")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,153 @@
 {
- "version": 1,
+ "version": 2,
+ "master_negative": [
+  "VAT",
+  "GST",
+  "TIN",
+  "IEC",
+  "HSN",
+  "SAC",
+  "PO",
+  "PR",
+  "SO",
+  "Contract",
+  "LC",
+  "L/C",
+  "Credit",
+  "Booking",
+  "Container",
+  "Seal",
+  "IMO",
+  "MMSI",
+  "FAX",
+  "TEL",
+  "PHONE",
+  "EMAIL",
+  "Reg",
+  "Registration",
+  "License",
+  "Permit",
+  "Certificate",
+  "CBM",
+  "Qty",
+  "Unit",
+  "Price",
+  "Rate",
+  "Tax",
+  "Duty",
+  "Discount",
+  "Subtotal",
+  "Total",
+  "Net",
+  "Gross",
+  "Weight",
+  "Volume",
+  "Marks",
+  "Ref",
+  "Reference"
+ ],
+ "bleed": {
+  "total_amount": [
+   "Unit Price",
+   "Tax",
+   "Discount",
+   "Subtotal"
+  ],
+  "lc_amount": [
+   "Unit Price",
+   "Tax",
+   "Discount",
+   "Subtotal"
+  ],
+  "invoice_date": [
+   "Delivery",
+   "Shipment",
+   "Expiry",
+   "Valid Until",
+   "Maturity"
+  ]
+ },
+ "company_suffixes": [
+  "LTD",
+  "LIMITED",
+  "LLC",
+  "INC",
+  "INCORPORATED",
+  "CORP",
+  "CORPORATION",
+  "COMPANY",
+  "CO",
+  "PLC",
+  "LLP",
+  "GMBH",
+  "AG",
+  "KG",
+  "OHG",
+  "SE",
+  "S.A.",
+  "S.A.R.L",
+  "S.A.S",
+  "S.C.I",
+  "S.P.A.",
+  "S.R.L.",
+  "S.L.",
+  "S.N.C",
+  "B.V.",
+  "N.V.",
+  "BV",
+  "NV",
+  "OY",
+  "AB",
+  "AS",
+  "A/S",
+  "APS",
+  "PVT",
+  "PVT LTD",
+  "SDN BHD",
+  "BHD",
+  "SDN",
+  "A.S.",
+  "A.Ş.",
+  "SAN.",
+  "TIC.",
+  "LTD. ŞTİ.",
+  "SP. Z O.O.",
+  "S.K.A.",
+  "OOO",
+  "OAO",
+  "ZAO",
+  "PAO",
+  "AO",
+  "K.K.",
+  "G.K.",
+  "Y.K.",
+  "株式会社",
+  "有限会社",
+  "有限公司",
+  "股份有限公司",
+  "ذ.م.م",
+  "ش.م.ح",
+  "شركة",
+  "مؤسسة",
+  "S.A.L",
+  "EST.",
+  "FZE",
+  "FZCO",
+  "LTDA",
+  "EIRELI",
+  "ME",
+  "SAC",
+  "PT",
+  "CV",
+  "PERSERO",
+  "CÔNG TY TNHH",
+  "CO., LTD",
+  "CORP.",
+  "& CO.",
+  "JSC",
+  "PJSC",
+  "TBK"
+ ],
  "fields": {
   "invoice_number": {
    "family": "code",
@@ -17,30 +165,23 @@
     "Proforma No",
     "Tax Inv No",
     "发票号码",
-    "发票号",
     "請求書番号",
     "رقم الفاتورة",
     "Número de factura",
     "Numéro de facture",
     "Rechnungsnummer",
-    "Número da fatura",
     "Nomor faktur",
-    "Fatura No",
-    "Номер счета"
+    "Fatura No"
    ],
    "negatives": [
+    "Contract No",
     "Exporter Ref",
     "Exporter Reference",
+    "GST No",
     "IEC",
-    "VAT",
-    "TIN",
-    "GST",
     "PO No",
-    "Contract No",
-    "L/C No",
-    "Booking No",
-    "B/L No",
-    "AWB No"
+    "TIN",
+    "VAT No"
    ]
   },
   "invoice_date": {
@@ -55,23 +196,23 @@
     "Inv Date",
     "Date of Issue",
     "日期",
-    "开票日期",
     "日付",
     "التاريخ",
     "Fecha",
-    "Date",
     "Datum",
     "Data",
     "Tanggal",
-    "Tarih",
-    "Дата"
+    "Tarih"
    ],
    "negatives": [
+    "Delivery",
     "Delivery Date",
-    "Shipment Date",
+    "Expiry",
     "Expiry Date",
-    "Valid Until",
-    "Maturity"
+    "Maturity",
+    "Shipment",
+    "Shipment Date",
+    "Valid Until"
    ]
   },
   "seller_name": {
@@ -90,30 +231,22 @@
     "卖方",
     "出口商",
     "輸出者",
-    "売主",
     "البائع",
-    "المصدر",
     "Vendedor",
     "Exportador",
     "Vendeur",
     "Exportateur",
     "Verkäufer",
-    "Exporteur",
     "Penjual",
-    "Eksportir",
-    "Satıcı",
-    "İhracatçı",
-    "Продавец",
-    "Экспортер"
+    "Satıcı"
    ],
    "negatives": [
     "Buyer",
-    "Importer",
-    "Notify Party",
     "Carrier",
-    "Forwarder",
     "Exporter Ref",
-    "Exporter Reference"
+    "Forwarder",
+    "Importer",
+    "Notify Party"
    ]
   },
   "buyer_name": {
@@ -130,29 +263,19 @@
     "Party B",
     "Drawee",
     "买方",
-    "进口商",
     "輸入者",
-    "買主",
     "المشتري",
-    "المستورد",
     "Comprador",
-    "Importador",
     "Acheteur",
-    "Importateur",
     "Käufer",
-    "Importeur",
     "Pembeli",
-    "Importir",
-    "Alıcı",
-    "İthalatçı",
-    "Покупатель",
-    "Импортер"
+    "Alıcı"
    ],
    "negatives": [
-    "Seller",
-    "Exporter",
     "Carrier",
-    "Exporter Ref"
+    "Exporter",
+    "Exporter Ref",
+    "Seller"
    ]
   },
   "consignee": {
@@ -160,6 +283,7 @@
    "aliases": [
     "Consignee",
     "Consigned To",
+    "To Order",
     "收货人",
     "荷受人",
     "المرسل إليه",
@@ -167,12 +291,32 @@
     "Consignataire",
     "Empfänger",
     "Penerima",
-    "Alıcı",
-    "Получатель"
+    "Alıcı"
    ],
    "negatives": [
     "Notify Party",
-    "Carrier"
+    "Shipper"
+   ]
+  },
+  "shipper_name": {
+   "family": "party",
+   "aliases": [
+    "Shipper",
+    "Consignor",
+    "Exporter",
+    "Sender",
+    "发货人",
+    "荷送人",
+    "الشاحن",
+    "Remitente",
+    "Expéditeur",
+    "Versender",
+    "Pengirim",
+    "Gönderici"
+   ],
+   "negatives": [
+    "Consignee",
+    "Notify Party"
    ]
   },
   "notify_party": {
@@ -180,17 +324,19 @@
    "aliases": [
     "Notify Party",
     "Notify",
+    "Party to be notified",
     "通知方",
     "着荷通知先",
     "طرف الإخطار",
     "Notificar",
     "Notifier",
-    "Zu benachrichtigen",
     "Pihak yang diberitahu",
-    "İhbar tarafı",
-    "Уведомить"
+    "İhbar tarafı"
    ],
-   "negatives": []
+   "negatives": [
+    "Applicant",
+    "Beneficiary"
+   ]
   },
   "applicant": {
    "family": "party",
@@ -198,6 +344,7 @@
     "Applicant",
     "Account Party",
     "Ordering Customer",
+    "Bill To",
     "申请人",
     "依頼人",
     "الطالب",
@@ -205,29 +352,32 @@
     "Demandeur",
     "Auftraggeber",
     "Pemohon",
-    "Amir",
-    "Заявитель"
+    "Amir"
    ],
    "negatives": [
-    "Beneficiary"
+    "Beneficiary",
+    "Carrier",
+    "Notify Party"
    ]
   },
   "beneficiary": {
    "family": "party",
    "aliases": [
     "Beneficiary",
+    "Supplier",
+    "Drawer",
     "受益人",
     "受益者",
     "المستفيد",
     "Beneficiario",
     "Bénéficiaire",
     "Begünstigter",
-    "Penerima manfaat",
-    "Lehtar",
-    "Бенефициар"
+    "Lehtar"
    ],
    "negatives": [
-    "Applicant"
+    "Applicant",
+    "Carrier",
+    "Notify Party"
    ]
   },
   "port_of_loading": {
@@ -239,23 +389,19 @@
     "Place of Receipt",
     "Origin Port",
     "Loading Port",
-    "From",
     "装运港",
-    "起运港",
     "積出港",
     "ميناء الشحن",
     "Puerto de carga",
     "Port de chargement",
     "Verladehafen",
-    "Porto de embarque",
     "Pelabuhan muat",
-    "Yükleme limanı",
-    "Порт погрузки"
+    "Yükleme limanı"
    ],
    "negatives": [
-    "Port of Discharge",
     "Destination",
     "Final Delivery",
+    "Port of Discharge",
     "Via"
    ]
   },
@@ -268,24 +414,20 @@
     "Place of Delivery",
     "Final Destination",
     "Discharge Port",
-    "To",
     "Destination",
     "目的港",
-    "卸货港",
     "揚港",
     "ميناء التفريغ",
     "Puerto de descarga",
     "Port de déchargement",
     "Löschhafen",
-    "Porto de descarga",
     "Pelabuhan bongkar",
-    "Boşaltma limanı",
-    "Порт выгрузки"
+    "Boşaltma limanı"
    ],
    "negatives": [
-    "Port of Loading",
     "Origin",
     "Place of Receipt",
+    "Port of Loading",
     "Via"
    ]
   },
@@ -303,10 +445,8 @@
     "País de origen",
     "Pays d'origine",
     "Ursprungsland",
-    "País de origem",
     "Negara asal",
-    "Menşe ülke",
-    "Страна происхождения"
+    "Menşe ülke"
    ],
    "negatives": [
     "Country of Destination",
@@ -321,17 +461,35 @@
     "Final Destination",
     "Destination Country",
     "目的国",
-    "仕向国",
     "بلد المقصد",
     "País de destino",
-    "Pays de destination",
     "Bestimmungsland",
-    "Negara tujuan",
-    "Varış ülkesi",
-    "Страна назначения"
+    "Varış ülkesi"
    ],
    "negatives": [
     "Country of Origin"
+   ]
+  },
+  "country_of_export": {
+   "family": "place",
+   "aliases": [
+    "Country of Export",
+    "Shipped From",
+    "Export Country"
+   ],
+   "negatives": [
+    "Country of Import"
+   ]
+  },
+  "country_of_import": {
+   "family": "place",
+   "aliases": [
+    "Country of Import",
+    "Shipped To",
+    "Import Country"
+   ],
+   "negatives": [
+    "Country of Export"
    ]
   },
   "airport_of_departure": {
@@ -343,15 +501,14 @@
     "起飞机场",
     "出発空港",
     "مطار المغادرة",
-    "Aeropuerto de salida",
     "Aéroport de départ",
     "Abflughafen",
-    "Bandara keberangkatan",
-    "Kalkış havalimanı",
-    "Аэропорт вылета"
+    "Bandara keberangkatan"
    ],
    "negatives": [
-    "Airport of Destination"
+    "Airport of Destination",
+    "Flight No",
+    "Routing"
    ]
   },
   "airport_of_destination": {
@@ -359,18 +516,17 @@
    "aliases": [
     "Airport of Destination",
     "Destination Airport",
+    "Final Destination Airport",
     "到达机场",
     "到着空港",
     "مطار الوصول",
-    "Aeropuerto de destino",
     "Aéroport de destination",
     "Zielflughafen",
-    "Bandara tujuan",
-    "Varış havalimanı",
-    "Аэропорт назначения"
+    "Bandara tujuan"
    ],
    "negatives": [
-    "Airport of Departure"
+    "Airport of Departure",
+    "Routing"
    ]
   },
   "gross_weight": {
@@ -383,6 +539,7 @@
     "Gr.Wt",
     "Gross Wt",
     "Total Gross Weight",
+    "Total Wt",
     "Gross",
     "毛重",
     "総重量",
@@ -390,18 +547,16 @@
     "Peso bruto",
     "Poids brut",
     "Bruttogewicht",
-    "Peso bruto",
     "Berat kotor",
-    "Brüt ağırlık",
-    "Вес брутто"
+    "Brüt ağırlık"
    ],
    "negatives": [
-    "Volume",
     "CBM",
+    "Chargeable Weight",
     "Dimensions",
     "Measurement",
     "Tare Weight",
-    "Chargeable Weight"
+    "Volume"
    ]
   },
   "net_weight": {
@@ -421,17 +576,15 @@
     "Peso neto",
     "Poids net",
     "Nettogewicht",
-    "Peso líquido",
     "Berat bersih",
-    "Net ağırlık",
-    "Вес нетто"
+    "Net ağırlık"
    ],
    "negatives": [
-    "Volume",
     "CBM",
+    "Chargeable Weight",
     "Dimensions",
     "Tare Weight",
-    "Chargeable Weight"
+    "Volume"
    ]
   },
   "chargeable_weight": {
@@ -440,15 +593,12 @@
     "Chargeable Weight",
     "Volume Weight",
     "Chg Wt",
+    "As Agreed",
     "计费重量",
-    "課金重量",
     "الوزن المحتسب",
     "Peso facturable",
     "Poids taxable",
-    "Gebührengewicht",
-    "Berat yang dikenakan",
-    "Ücretlendirilebilir ağırlık",
-    "Оплачиваемый вес"
+    "Gebührengewicht"
    ],
    "negatives": [
     "Gross Weight",
@@ -460,47 +610,68 @@
    "family": "unit",
    "aliases": [
     "Weight Unit",
-    "Unit",
     "KGS",
     "LBS",
     "MT",
     "TONS",
+    "KG",
+    "KILOS",
+    "POUNDS",
+    "M/T",
     "重量单位",
-    "単位",
     "وحدة الوزن",
     "Unidad",
-    "Unité",
     "Einheit",
-    "Satuan",
-    "Birim",
-    "Единица"
+    "Birim"
    ],
    "negatives": [
-    "Volume",
-    "CBM"
+    "CBM",
+    "Dimensions",
+    "Volume"
    ]
   },
   "cbm": {
    "family": "volume",
    "aliases": [
     "CBM",
+    "Cubic Meters",
+    "Cubic Metres",
     "Volume",
     "Measurement",
     "M3",
-    "Cubic Metres",
     "体积",
-    "容積",
     "الحجم",
     "Volumen",
     "Volume",
-    "Volumen",
-    "Volume",
-    "Hacim",
-    "Объем"
+    "Hacim"
    ],
    "negatives": [
-    "Weight",
-    "Gross Weight"
+    "Gross Weight",
+    "Qty",
+    "Weight"
+   ]
+  },
+  "cbm_per_carton": {
+   "family": "volume",
+   "aliases": [
+    "CBM per Carton",
+    "Volume per Pkg",
+    "CBM/Carton"
+   ],
+   "negatives": [
+    "Total CBM"
+   ]
+  },
+  "dimensions": {
+   "family": "text",
+   "aliases": [
+    "Dimensions",
+    "L x W x H",
+    "Size"
+   ],
+   "negatives": [
+    "CBM",
+    "Weight"
    ]
   },
   "number_of_packages": {
@@ -512,20 +683,21 @@
     "Packages",
     "Pkgs",
     "PKG",
-    "No. of Pkgs",
+    "Cartons",
+    "CTNS",
+    "Total CTNS",
+    "Say Total",
     "件数",
-    "包装数",
     "عدد الطرود",
-    "Número de bultos",
-    "Nombre de colis",
+    "Nombre de bultos",
     "Anzahl Packstücke",
-    "Jumlah kemasan",
-    "Paket sayısı",
-    "Количество мест"
+    "Jumlah kemasan"
    ],
    "negatives": [
+    "Gross Weight",
     "Number of Copies",
-    "Quantity"
+    "Quantity",
+    "Unit Price"
    ]
   },
   "quantity": {
@@ -535,19 +707,18 @@
     "Qty",
     "Q'ty",
     "Total Quantity",
-    "数量",
+    "Total Pkgs",
     "数量",
     "الكمية",
     "Cantidad",
     "Quantité",
     "Menge",
     "Jumlah",
-    "Miktar",
-    "Количество"
+    "Miktar"
    ],
    "negatives": [
-    "Unit Price",
     "Gross Weight",
+    "Unit Price",
     "Volume"
    ]
   },
@@ -558,15 +729,11 @@
     "Units",
     "PCS",
     "Pieces",
-    "件数",
     "個数",
     "عدد الوحدات",
     "Unidades",
-    "Unités",
     "Stück",
-    "Unit",
-    "Adet",
-    "Штук"
+    "Adet"
    ],
    "negatives": []
   },
@@ -585,13 +752,12 @@
     "Prix unitaire",
     "Stückpreis",
     "Harga satuan",
-    "Birim fiyat",
-    "Цена за единицу"
+    "Birim fiyat"
    ],
    "negatives": [
-    "Total Amount",
+    "Discount",
     "Tax Rate",
-    "Discount"
+    "Total Amount"
    ]
   },
   "line_amount": {
@@ -602,18 +768,15 @@
     "Line Value",
     "Line Amount",
     "金额",
-    "金額",
     "المبلغ",
     "Importe",
     "Montant",
     "Betrag",
-    "Jumlah",
-    "Tutar",
-    "Сумма"
+    "Tutar"
    ],
    "negatives": [
-    "Total Invoice Value",
-    "Grand Total"
+    "Grand Total",
+    "Total Invoice Value"
    ]
   },
   "total_amount": {
@@ -633,15 +796,14 @@
     "Importe total",
     "Montant total",
     "Gesamtbetrag",
-    "Valor total",
-    "Jumlah total",
-    "Toplam tutar",
-    "Общая сумма"
+    "Toplam tutar"
    ],
    "negatives": [
-    "Unit Price",
+    "Discount",
+    "Subtotal",
+    "Tax",
     "Tax Amount",
-    "Discount"
+    "Unit Price"
    ]
   },
   "lc_amount": {
@@ -650,21 +812,91 @@
     "Credit Amount",
     "L/C Value",
     "LC Amount",
-    "Currency Code Amount",
+    "Amount",
     "信用证金额",
-    "信用状金額",
     "مبلغ الاعتماد",
     "Importe del crédito",
     "Montant du crédit",
-    "Akkreditivbetrag",
-    "Nilai LC",
-    "Akreditif tutarı",
-    "Сумма аккредитива"
+    "Akkreditivbetrag"
    ],
    "negatives": [
+    "Discount",
     "Invoice Amount",
-    "Unit Price",
-    "Tax"
+    "Invoice Total",
+    "Subtotal",
+    "Tax",
+    "Unit Price"
+   ]
+  },
+  "net_total": {
+   "family": "money",
+   "aliases": [
+    "Net Total",
+    "Net Amount"
+   ],
+   "negatives": [
+    "Gross Total"
+   ]
+  },
+  "gross_total": {
+   "family": "money",
+   "aliases": [
+    "Gross Total",
+    "Gross Amount"
+   ],
+   "negatives": [
+    "Net Total"
+   ]
+  },
+  "tax_amount": {
+   "family": "money",
+   "aliases": [
+    "Tax",
+    "VAT",
+    "GST",
+    "Duty",
+    "Sales Tax",
+    "Tax Amount"
+   ],
+   "negatives": [
+    "Total Amount"
+   ]
+  },
+  "discount": {
+   "family": "money",
+   "aliases": [
+    "Discount",
+    "Less: Discount",
+    "Rebate",
+    "Discount Amount"
+   ],
+   "negatives": [
+    "Total Amount"
+   ]
+  },
+  "freight_amount": {
+   "family": "money",
+   "aliases": [
+    "Freight Amount",
+    "Ocean Freight",
+    "Air Freight",
+    "Freight Cost"
+   ],
+   "negatives": [
+    "Total Amount"
+   ]
+  },
+  "insurance_amount": {
+   "family": "money",
+   "aliases": [
+    "Insurance Amount",
+    "CIF Value",
+    "Cover",
+    "Insured Value"
+   ],
+   "negatives": [
+    "Freight",
+    "Total"
    ]
   },
   "currency": {
@@ -673,20 +905,24 @@
     "Currency",
     "ISO Code",
     "Currency Code",
+    "USD",
+    "EUR",
+    "GBP",
+    "AED",
+    "CNY",
     "货币",
     "通貨",
     "العملة",
     "Moneda",
     "Devise",
     "Währung",
-    "Mata uang",
-    "Para birimi",
-    "Валюта"
+    "Mata uang"
    ],
    "negatives": [
-    "Weight",
+    "CBM",
+    "Qty",
     "Volume",
-    "CBM"
+    "Weight"
    ]
   },
   "hs_code": {
@@ -698,24 +934,22 @@
     "Commodity Code",
     "ITC(HS)",
     "HSN",
+    "SAC",
     "Schedule B",
     "Tariff No",
     "商品编码",
-    "海关编码",
     "HSコード",
     "رمز النظام المنسق",
     "Código SA",
     "Code SH",
     "HS-Code",
-    "Kode HS",
-    "HS Kodu",
-    "Код ТН ВЭД"
+    "Kode HS"
    ],
    "negatives": [
-    "Invoice No",
-    "Reference No",
     "Container No",
-    "License No"
+    "Invoice No",
+    "License No",
+    "Reference No"
    ]
   },
   "goods_description": {
@@ -732,17 +966,16 @@
     "品名",
     "وصف البضائع",
     "Descripción de mercancías",
-    "Description des marchandises",
     "Warenbeschreibung",
     "Deskripsi barang",
-    "Mal tanımı",
-    "Описание товара"
+    "Mal tanımı"
    ],
    "negatives": [
-    "Marks & Numbers",
     "HS Code",
-    "Total Amount",
-    "Remarks"
+    "Marks",
+    "Marks & Numbers",
+    "Remarks",
+    "Total Amount"
    ]
   },
   "marks_and_numbers": {
@@ -760,9 +993,7 @@
     "Marcas",
     "Marques",
     "Versandzeichen",
-    "Tanda pengiriman",
-    "Sevk işaretleri",
-    "Маркировка"
+    "Tanda pengiriman"
    ],
    "negatives": [
     "Description of Goods",
@@ -784,17 +1015,28 @@
     "取引条件",
     "شروط التسليم",
     "Condiciones de entrega",
-    "Conditions de livraison",
     "Lieferbedingungen",
-    "Syarat pengiriman",
-    "Teslim koşulları",
-    "Условия поставки"
+    "Teslim koşulları"
    ],
    "negatives": [
-    "Payment Terms",
-    "Validity",
     "Bank Details",
-    "Commission"
+    "Commission",
+    "Payment Terms",
+    "Validity"
+   ]
+  },
+  "payment_terms": {
+   "family": "text",
+   "aliases": [
+    "Payment Terms",
+    "Tenor",
+    "Usance",
+    "At Sight",
+    "Terms of Payment"
+   ],
+   "negatives": [
+    "Freight",
+    "Incoterms"
    ]
   },
   "container_number": {
@@ -808,18 +1050,42 @@
     "集装箱号",
     "コンテナ番号",
     "رقم الحاوية",
-    "Número de contenedor",
-    "Numéro de conteneur",
+    "Contenedor",
+    "Conteneur",
     "Containernummer",
-    "Nomor kontainer",
-    "Konteyner no",
-    "Номер контейнера"
+    "Konteyner no"
    ],
    "negatives": [
-    "Booking No",
     "Bill of Lading No",
+    "Booking No",
     "Reference No",
-    "Vessel Name",
+    "Seal No",
+    "Vessel Name"
+   ]
+  },
+  "container_size": {
+   "family": "text",
+   "aliases": [
+    "Container Size",
+    "Size Type",
+    "20GP",
+    "40HQ",
+    "40GP"
+   ],
+   "negatives": [
+    "CBM",
+    "Seal No"
+   ]
+  },
+  "container_type": {
+   "family": "text",
+   "aliases": [
+    "Container Type",
+    "FCL",
+    "LCL",
+    "O/O"
+   ],
+   "negatives": [
     "Seal No"
    ]
   },
@@ -829,20 +1095,31 @@
     "Seal No",
     "Seal Number",
     "Seal",
+    "CNTR Seal",
     "封条号",
     "シール番号",
     "رقم الختم",
-    "Número de precinto",
-    "Numéro de plomb",
+    "Precinto",
+    "Plomb",
     "Siegelnummer",
-    "Nomor segel",
-    "Mühür no",
-    "Номер пломбы"
+    "Mühür no"
    ],
    "negatives": [
-    "Container No",
+    "B/L No",
     "Booking No",
-    "B/L No"
+    "Container No"
+   ]
+  },
+  "carton_range": {
+   "family": "text",
+   "aliases": [
+    "Carton Range",
+    "Ctn Nos",
+    "Carton Nos",
+    "From-To"
+   ],
+   "negatives": [
+    "Total Packages"
    ]
   },
   "vessel_name": {
@@ -851,23 +1128,34 @@
     "Vessel",
     "Ocean Vessel",
     "Name of Vessel",
-    "Vessel Name",
     "M/V",
     "S/S",
-    "船名",
+    "Intended Vessel",
     "船名",
     "اسم السفينة",
     "Buque",
     "Navire",
     "Schiffsname",
     "Nama kapal",
-    "Gemi adı",
-    "Название судна"
+    "Gemi adı"
    ],
    "negatives": [
+    "Carrier",
     "Port of Loading",
-    "Voyage No",
-    "Carrier"
+    "Voyage No"
+   ]
+  },
+  "vessel_imo": {
+   "family": "code",
+   "aliases": [
+    "IMO Number",
+    "Vessel IMO",
+    "IMO No",
+    "IMO"
+   ],
+   "negatives": [
+    "Vessel Name",
+    "Voyage"
    ]
   },
   "voyage_number": {
@@ -877,20 +1165,18 @@
     "Voyage Number",
     "Voy. No",
     "Voyage",
+    "Voy",
+    "V.",
     "航次",
-    "航海番号",
     "رقم الرحلة",
     "Viaje",
-    "Voyage",
     "Reise",
-    "Pelayaran",
-    "Sefer",
-    "Рейс"
+    "Sefer"
    ],
    "negatives": [
-    "Vessel Name",
+    "B/L No",
     "Container No",
-    "B/L No"
+    "Vessel Name"
    ]
   },
   "bl_number": {
@@ -899,22 +1185,19 @@
     "B/L No",
     "Bill of Lading Number",
     "B/L Number",
-    "Bill of Lading No",
     "Master B/L",
     "House B/L",
+    "8/L No",
+    "6/L No",
     "提单号",
-    "船荷証券番号",
     "رقم بوليصة الشحن",
-    "Conocimiento",
     "Connaissement",
-    "Konnossement",
-    "Nomor B/L",
-    "Konişmento no",
-    "Номер коносамента"
+    "Conocimiento",
+    "Konnossement"
    ],
    "negatives": [
-    "Container No",
     "Booking No",
+    "Container No",
     "Seal No"
    ]
   },
@@ -922,23 +1205,21 @@
    "family": "date",
    "aliases": [
     "B/L Date",
-    "Date of Issue",
     "On Board Date",
+    "Date of Issue",
     "Shipped on Board",
+    "On Board",
     "提单日期",
-    "船積日",
     "تاريخ بوليصة الشحن",
     "Fecha de embarque",
     "Date d'embarquement",
-    "Konnossementsdatum",
-    "Tanggal B/L",
-    "Konişmento tarihi",
-    "Дата коносамента"
+    "Konnossementsdatum"
    ],
    "negatives": [
-    "Vessel Sailing",
     "ETA",
-    "Expiry Date"
+    "Expiry Date",
+    "Presentation",
+    "Vessel Sailing"
    ]
   },
   "mawb_number": {
@@ -950,20 +1231,15 @@
     "Air Waybill Number",
     "AWB No",
     "AWB",
-    "主运单号",
-    "マスターAWB",
-    "رقم بوليصة الشحن الجوي",
     "LTA",
-    "Numéro LTA",
-    "Luftfrachtbriefnummer",
-    "Nomor AWB",
-    "Hava yolu konişmentosu",
-    "Номер AWB"
+    "主运单号",
+    "رقم بوليصة الشحن الجوي",
+    "Luftfrachtbriefnummer"
    ],
    "negatives": [
-    "HAWB No",
+    "Booking Ref",
     "Flight No",
-    "Booking Ref"
+    "HAWB No"
    ]
   },
   "hawb_number": {
@@ -973,18 +1249,11 @@
     "HAWB No",
     "House Air Waybill",
     "分运单号",
-    "ハウスAWB",
-    "رقم البوليصة الفرعية",
-    "HAWB No",
-    "Numéro LTA maison",
-    "House-Luftfrachtbrief",
-    "Nomor HAWB",
-    "Ev konişmentosu",
-    "Номер HAWB"
+    "رقم البوليصة الفرعية"
    ],
    "negatives": [
-    "MAWB No",
-    "Flight No"
+    "Flight No",
+    "MAWB No"
    ]
   },
   "flight_number": {
@@ -992,21 +1261,92 @@
    "aliases": [
     "Flight No",
     "Flight",
-    "Aircraft",
     "FL",
+    "Carrier Flight",
+    "Aircraft Type",
     "航班号",
     "便名",
     "رقم الرحلة",
     "Vuelo",
     "Vol",
     "Flugnummer",
-    "Nomor penerbangan",
-    "Uçuş no",
-    "Номер рейса"
+    "Uçuş no"
    ],
    "negatives": [
-    "Vessel Name",
+    "Date of Issue",
+    "Vessel Name"
+   ]
+  },
+  "booking_number": {
+   "family": "code",
+   "aliases": [
+    "Booking No",
+    "Booking Ref",
+    "BKG",
+    "Booking Number"
+   ],
+   "negatives": [
+    "B/L No"
+   ]
+  },
+  "carrier_name": {
+   "family": "org",
+   "aliases": [
+    "Carrier",
+    "Shipping Line",
+    "Line",
+    "Operator",
+    "Carrier Name"
+   ],
+   "negatives": [
+    "Vessel Name"
+   ]
+  },
+  "forwarder_name": {
+   "family": "org",
+   "aliases": [
+    "Forwarder",
+    "Freight Agent",
+    "NVOCC",
+    "Forwarder Name"
+   ],
+   "negatives": [
+    "Carrier"
+   ]
+  },
+  "place_of_issue": {
+   "family": "place",
+   "aliases": [
+    "Place of Issue",
+    "Issued At"
+   ],
+   "negatives": [
     "Date of Issue"
+   ]
+  },
+  "eta": {
+   "family": "date",
+   "aliases": [
+    "ETA",
+    "Estimated Arrival",
+    "Arrival Date",
+    "Estimated Time of Arrival"
+   ],
+   "negatives": [
+    "B/L Date",
+    "ETD"
+   ]
+  },
+  "etd": {
+   "family": "date",
+   "aliases": [
+    "ETD",
+    "Estimated Departure",
+    "Sailing Date",
+    "Estimated Time of Departure"
+   ],
+   "negatives": [
+    "ETA"
    ]
   },
   "lc_number": {
@@ -1018,22 +1358,19 @@
     "DC No",
     "L/C#",
     "Doc Credit",
+    "Credit No",
+    "LC Ref",
     "Credit Number",
     "信用证号",
-    "信用状番号",
     "رقم الاعتماد",
-    "Número de crédito",
     "Numéro de crédit",
-    "Akkreditivnummer",
-    "Nomor LC",
-    "Akreditif no",
-    "Номер аккредитива"
+    "Akkreditivnummer"
    ],
    "negatives": [
-    "PO No",
     "Contract No",
+    "IEC",
     "Invoice No",
-    "IEC"
+    "PO No"
    ]
   },
   "lc_date": {
@@ -1044,19 +1381,15 @@
     "L/C Date",
     "Issued On",
     "开证日期",
-    "発行日",
     "تاريخ الإصدار",
     "Fecha de emisión",
     "Date d'émission",
-    "Ausstellungsdatum",
-    "Tanggal terbit",
-    "Düzenleme tarihi",
-    "Дата выпуска"
+    "Ausstellungsdatum"
    ],
    "negatives": [
     "Expiry Date",
-    "Shipment Date",
-    "Presentation"
+    "Presentation",
+    "Shipment Date"
    ]
   },
   "expiry_date": {
@@ -1071,15 +1404,12 @@
     "تاريخ الانتهاء",
     "Fecha de vencimiento",
     "Date limite",
-    "Ablaufdatum",
-    "Tanggal kadaluarsa",
-    "Son geçerlilik",
-    "Срок действия"
+    "Ablaufdatum"
    ],
    "negatives": [
+    "B/L Date",
     "Issue Date",
-    "Presentation Date",
-    "B/L Date"
+    "Presentation Date"
    ]
   },
   "presentation_date": {
@@ -1088,18 +1418,13 @@
     "Presentation Date",
     "Date Presented",
     "交单日",
-    "提示日",
     "تاريخ التقديم",
     "Fecha de presentación",
-    "Date de présentation",
-    "Vorlagedatum",
-    "Tanggal presentasi",
-    "İbraz tarihi",
-    "Дата представления"
+    "Vorlagedatum"
    ],
    "negatives": [
-    "Expiry Date",
     "B/L Date",
+    "Expiry Date",
     "Issue Date"
    ]
   },
@@ -1109,15 +1434,12 @@
     "Number of Original B/Ls",
     "Number of Originals",
     "Originals",
-    "No. of Originals",
+    "Three Originals",
+    "3/3",
     "正本份数",
-    "原本数",
     "عدد الأصول",
     "Nombre d'originaux",
-    "Anzahl Originale",
-    "Jumlah asli",
-    "Orijinal sayısı",
-    "Число оригиналов"
+    "Anzahl Originale"
    ],
    "negatives": [
     "Number of Copies",
@@ -1132,19 +1454,15 @@
     "On Board",
     "Apparent Good Order",
     "已装船",
-    "船積済",
     "شحن على ظهر السفينة",
     "Embarcado",
     "Embarqué",
-    "An Bord",
-    "Telah dimuat",
-    "Yüklendi",
-    "Погружено на борт"
+    "An Bord"
    ],
    "negatives": [
-    "Foul B/L",
     "Claused",
     "Damaged",
+    "Foul B/L",
     "Unclean"
    ]
   },
@@ -1154,19 +1472,18 @@
     "Signed",
     "Signed by",
     "Carrier Signature",
+    "Master Signature",
+    "Agent for Carrier",
     "As Agent",
-    "For and on behalf of",
     "签署",
-    "署名",
     "التوقيع",
     "Firmado",
     "Signé",
     "Unterschrift",
-    "Ditandatangani",
-    "İmza",
-    "Подпись"
+    "İmza"
    ],
    "negatives": [
+    "Stamp Only",
     "Typed Name",
     "Unsigned"
    ]
@@ -1179,14 +1496,10 @@
     "Freight Payable at Destination",
     "Freight Terms",
     "运费条款",
-    "運賃条件",
     "شروط الشحن",
-    "Flete pagado",
     "Fret payé",
-    "Frachtbedingungen",
-    "Syarat freight",
-    "Navlun koşulları",
-    "Условия фрахта"
+    "Flete pagado",
+    "Frachtbedingungen"
    ],
    "negatives": [
     "Cargo Value",
@@ -1198,42 +1511,77 @@
    "family": "flag",
    "aliases": [
     "Partial Shipments",
+    "Partial Shipments Allowed",
     "Partial Shipment",
     "Part Shipments",
     "分批装运",
-    "分割船積",
     "الشحن الجزئي",
     "Embarques parciales",
-    "Envois partiels",
     "Teillieferungen",
-    "Pengiriman parsial",
-    "Kısmi sevkiyat",
-    "Частичная отгрузка"
+    "Kısmi sevkiyat"
    ],
    "negatives": [
-    "Transshipment",
-    "Full Shipment"
+    "Full Shipment",
+    "Transshipment"
    ]
   },
   "transshipment": {
    "family": "flag",
    "aliases": [
     "Transshipment",
+    "Transshipment Allowed",
     "Transhipment",
     "With Transshipment",
     "转运",
-    "積替",
     "إعادة الشحن",
     "Transbordo",
     "Transbordement",
     "Umschlag",
-    "Transshipment",
-    "Aktarma",
-    "Перевалка"
+    "Aktarma"
    ],
    "negatives": [
-    "Partial Shipment",
-    "Direct Routing"
+    "Direct Routing",
+    "Partial Shipment"
+   ]
+  },
+  "proforma_number": {
+   "family": "code",
+   "aliases": [
+    "Proforma Invoice No",
+    "PI No",
+    "Proforma Ref",
+    "Proforma Number"
+   ],
+   "negatives": [
+    "Commercial Invoice No"
+   ]
+  },
+  "po_number": {
+   "family": "code",
+   "aliases": [
+    "PO No",
+    "Purchase Order",
+    "Buyer Ref",
+    "Order No",
+    "PO Number"
+   ],
+   "negatives": [
+    "Invoice No",
+    "LC No"
+   ]
+  },
+  "contract_number": {
+   "family": "code",
+   "aliases": [
+    "Contract No",
+    "Sales Contract",
+    "Agreement No",
+    "S/C No",
+    "Contract Number"
+   ],
+   "negatives": [
+    "Invoice No",
+    "PO No"
    ]
   }
  }
