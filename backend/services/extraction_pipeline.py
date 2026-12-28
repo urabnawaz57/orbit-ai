@@ -3960,3 +3960,41 @@ def extract_document(*args, **kwargs):
         logger.warning("[extractor] source=digital-flatten confidence=0.00 decision_reason=%s | skipped", exc)
     return _DF_PREV_EXTRACT(*args, **kwargs)
 
+# -- FIELD RECOVERY NET hook v1 (fill-only, env kill-switch) --
+import os as _frn_os
+try:
+    from . import field_recovery as _FRN
+except Exception:
+    try:
+        import field_recovery as _FRN
+    except Exception:
+        _FRN = None
+_FRN_ON = _frn_os.getenv("FALCTRUST_FIELD_RECOVERY", "1") != "0"
+_FRN_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    """Existing pipeline + fill-only universal recovery. Rules untouched."""
+    res = _FRN_PREV_EXTRACT(*args, **kwargs)
+    if _FRN is None or not _FRN_ON:
+        return res
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        if isinstance(f, dict) and txt:
+            dt = str(res.get("document_type") or "UNKNOWN").upper()
+            allowed = set(C.allowed_fields(dt)) | set(f)
+            vf = parsed.get("vision_fields")
+            _, rep = _FRN.recover(f, txt, dt, allowed, vf if isinstance(vf, dict) else None)
+            res["_recovery"] = rep
+            if rep.get("filled"):
+                res["_review_fields"] = sorted(set(res.get("_review_fields", []))
+                                               | {x["field"] for x in rep["filled"] if x["kind"] == "fuzzy"})
+                res["confidence_avg"] = round(
+                    sum(i.get("confidence", 0.0) for i in f.values()) / max(1, len(f)), 2)
+    except Exception as exc:
+        logger.warning("[extractor] source=recovery-hook confidence=0.00 decision_reason=%s | skipped", exc)
+    return res
+
