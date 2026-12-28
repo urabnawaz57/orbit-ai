@@ -4569,3 +4569,107 @@ def extract_document(*args, **kwargs):
         logger.warning("[extractor] source=r51 confidence=0.00 decision_reason=%s | skipped", exc)
     return res
 
+# -- OCR-only line-merge repairs v1 (digital path untouched) --
+_OCR_CUR = r"(?:USD|EUR|GBP|AED|SAR|PKR|INR|CNY|JPY|CHF|CAD|AUD)"
+_OCR_CUR_AMT_RE = re.compile(
+    r"(?im)^[ \t|]*(" + _OCR_CUR + r")[ \t|]*\r?\n[ \t|]*([\d][\d,]{0,12}\.\d{1,2})[ \t|]*$")
+_OCR_TOTAL_CUR_RE = re.compile(
+    r"(?i)total[^\n]{0,40}\b(" + _OCR_CUR + r")\b[^\n]{0,20}\n[ \t|]*([\d][\d,]{0,12}\.\d{1,2})\b")
+_OCR_PIECES_RE = re.compile(
+    r"(?i)^(.*?)(\b\d+\s*(?:PIECES|PCS|SETS|PAIRS|CARTONS|CTNS|BALES?)\b.*)$")
+_OCR_MARKS_MARKER = re.compile(r"(?i)(C/NO|CNO|CTN|NO\.|MARKS|BALE|PKG)")
+_OCR_SPLIT_LETTER_RE = re.compile(r"\b([A-Za-z]{6,})[ \t]+([A-Za-z])[ \t]+(?=[A-Za-z])")
+
+
+def _ocr_join_split_letter(s):
+    """OCR word-split repair: 'STAINLES S STEEL' -> 'STAINLESS STEEL'.
+    Only merges an isolated single letter into a preceding >=6-letter word."""
+    prev = None
+    while prev != s:
+        prev = s
+        s = _OCR_SPLIT_LETTER_RE.sub(r"\1\2 ", s)
+    return s
+
+
+def _ocr_repair_total(fields, text):
+    """OCR column split: 'USD' on one line, '50,000.00' on the next."""
+    e = fields.get("total_amount")
+    cur = str((e or {}).get("value") or "").strip()
+    if cur and X._num(cur):
+        return fields
+    m = _OCR_CUR_AMT_RE.search(text or "") or _OCR_TOTAL_CUR_RE.search(text or "")
+    if not m:
+        return fields
+    fields["total_amount"] = {"value": m.group(2), "confidence": C._OCR_MAX,
+                              "source": "deterministic:ocr-total-merge",
+                              "source_snippet": (m.group(1) + " " + m.group(2))[:120]}
+    if not (fields.get("currency") or {}).get("value"):
+        fields["currency"] = {"value": m.group(1), "confidence": C._OCR_MAX,
+                              "source": "deterministic:ocr-total-merge",
+                              "source_snippet": m.group(1)}
+    logger.info("[extractor] source=ocr-total-merge confidence=%.2f "
+                "decision_reason=currency line + amount line joined | total=%s",
+                C._OCR_MAX, m.group(2))
+    return fields
+
+
+def _ocr_repair_marks(fields, text):
+    """Column bleed: cut description tail out of marks_and_numbers."""
+    e = fields.get("marks_and_numbers")
+    if not isinstance(e, dict) or not e.get("value"):
+        return fields
+    v = str(e["value"])
+    desc = str((fields.get("goods_description") or {}).get("value") or "")
+    cut = None
+    m = _OCR_PIECES_RE.match(v)
+    if m and m.group(1).strip() and _OCR_MARKS_MARKER.search(m.group(1)):
+        cut = len(m.group(1))
+    if cut is None and desc:
+        dw = desc.split()[:3]
+        if len(dw) == 3:
+            idx = v.find(" ".join(dw))
+            if 0 < idx:
+                cut = idx
+        if cut is None and desc in v and v.index(desc) > 0:
+            cut = v.index(desc)
+    if cut:
+        nv = v[:cut].strip(" ,;|")
+        if nv and nv != v:
+            e["value"] = nv
+            e["source"] = str(e.get("source", "deterministic")) + ":ocr-marks-cut"
+            logger.info("[extractor] source=ocr-marks-cut confidence=%.2f "
+                        "decision_reason=description bleed removed | marks=%s",
+                        float(e.get("confidence", 0.9)), nv[:60])
+    return fields
+
+
+_OCRREP_PREV = extract_document
+
+
+def extract_document(*args, **kwargs):
+    """SCANNED-ONLY post-pass. Digital returns byte-identical (first line)."""
+    res = _OCRREP_PREV(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        scanned = (bool(parsed.get("is_scanned")) or bool(parsed.get("_ocr_text"))
+                   or bool(kwargs.get("is_scanned")))
+        if not scanned:
+            return res
+        f = res.get("fields")
+        if isinstance(f, dict) and f:
+            txt = parsed.get("text") or kwargs.get("local_text") or ""
+            for k in ("goods_description", "marks_and_numbers"):
+                e = f.get(k)
+                if isinstance(e, dict) and e.get("value"):
+                    nv = _ocr_join_split_letter(str(e["value"]))
+                    if nv != e["value"]:
+                        e["value"] = nv
+                        e["source"] = str(e.get("source", "deterministic")) + ":ocr-word-join"
+            _ocr_repair_marks(f, txt)
+            _ocr_repair_total(f, txt)
+    except Exception as exc:
+        logger.warning("[extractor] source=ocr-repair confidence=0.00 "
+                       "decision_reason=%s | skipped", exc)
+    return res
+
