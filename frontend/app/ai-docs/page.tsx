@@ -5,7 +5,7 @@ import { createBrowserClient } from "@supabase/ssr";
 import CombinedAnalysisPanel from "@/components/CombinedAnalysisPanel";
 
 type Status = "idle" | "uploading" | "success" | "error";
-type DocTag = "invoice" | "packing_list" | "bl" | "awb" | "lc" | "auto";
+type DocTag = "invoice" | "packing_list" | "bl" | "awb" | "lc" | "customs_declaration" | "certificate_of_origin" | "auto";
 
 interface UploadedFile {
   id: string;
@@ -21,6 +21,8 @@ const TAG_LABEL: Record<DocTag, string> = {
   bl: "Bill of Lading",
   awb: "Air Waybill",
   lc: "Letter of Credit (L/C)",
+  customs_declaration: "Goods Declaration (GD)",
+  certificate_of_origin: "Certificate of Origin",
   auto: "Auto-Detect",
 };
 const TAG_BADGE: Record<DocTag, string> = {
@@ -29,10 +31,12 @@ const TAG_BADGE: Record<DocTag, string> = {
   bl: "bg-indigo-50 text-indigo-700 border-indigo-200",
   awb: "bg-violet-50 text-violet-700 border-violet-200",
   lc: "bg-amber-50 text-amber-700 border-amber-200",
+  customs_declaration: "bg-orange-50 text-orange-700 border-orange-200",
+  certificate_of_origin: "bg-teal-50 text-teal-700 border-teal-200",
   auto: "bg-slate-50 text-slate-700 border-slate-200",
 };
-const TAG_OPTIONS: DocTag[] = ["invoice", "packing_list", "bl", "awb", "lc", "auto"];
-const MAX_FILES = 4;
+const TAG_OPTIONS: DocTag[] = ["invoice", "packing_list", "bl", "awb", "lc", "customs_declaration", "certificate_of_origin", "auto"];
+const MAX_FILES = 6;
 const MIN_FILES = 3;
 
 const uid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
@@ -44,6 +48,8 @@ function detectTag(name: string): DocTag {
   if (n.includes("letter of credit") || n.includes("credit") || /(^|[^a-z])lc([^a-z]|$)/.test(n)) return "lc";
   if (n.includes("air waybill") || n.includes("airwaybill") || /(^|[^a-z])awb([^a-z]|$)/.test(n)) return "awb";
   if (n.includes("bill of lading") || /(^|[^a-z])(bl|bol)([^a-z]|$)/.test(n)) return "bl";
+  if (n.includes("certificate of origin") || /(^|[^a-z])coo([^a-z]|$)/.test(n)) return "certificate_of_origin";
+  if (n.includes("goods declaration") || n.includes("customs declaration") || /(^|[^a-z])gd([^a-z]|$)/.test(n)) return "customs_declaration";
   return "auto";
 }
 
@@ -271,8 +277,8 @@ export default function AIDocsPage() {
             <div className="mb-6 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3">
               <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <p className="text-xs leading-5 text-amber-800">
-                <span className="font-bold">Upload 3–4 documents in one drop: </span>
-                Commercial Invoice, Packing List, a Bill of Lading or Air Waybill, and optionally a Letter of Credit (L/C).
+                <span className="font-bold">Upload 3–6 documents in one drop: </span>
+                Commercial Invoice, Packing List, a Bill of Lading or Air Waybill, and optional L/C, Goods Declaration, or Certificate of Origin.
                 FalcTrust suggests a tag or Auto-Detect; you can adjust any tag from the list below. A mis-tagged or wrong-slot document
                 can produce an invalid report; FalcTrust is not liable for mis-uploaded files.
               </p>
@@ -310,7 +316,7 @@ export default function AIDocsPage() {
                     <h3 className="text-sm font-semibold text-slate-800">Drop your shipment documents here</h3>
                     <p className="mt-1 text-xs text-slate-500">or click to browse — PDF, JPG, PNG · max 10MB per file</p>
                     <p className="mt-2 text-[11px] uppercase tracking-wider text-slate-400">
-                      3–4 documents · Invoice · Packing List · B/L or AWB · optional L/C
+                      3–6 documents · Invoice · Packing List · B/L or AWB · optional L/C / GD / Certificate of Origin
                     </p>
                   </div>
                 </div>

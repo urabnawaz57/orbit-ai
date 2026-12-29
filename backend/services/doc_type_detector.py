@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Dict, List, Tuple, TypedDict
+from typing import Dict, List, Optional, Tuple, TypedDict
 
 logger = logging.getLogger(__name__)
 
@@ -29,10 +29,13 @@ class DetectorResult(TypedDict):
 
 
 _PRIORITY: Tuple[str, ...] = ("BILL_OF_LADING", "AIR_WAYBILL", "LETTER_OF_CREDIT",
+                              "CUSTOMS_DECLARATION", "CERTIFICATE_OF_ORIGIN",
                               "PACKING_LIST", "INVOICE")
 _KNOWN: frozenset = frozenset(_PRIORITY)
 _BASE: Dict[str, float] = {"BILL_OF_LADING": 0.95, "AIR_WAYBILL": 0.95,
-                           "LETTER_OF_CREDIT": 0.95, "PACKING_LIST": 0.90, "INVOICE": 0.90}
+                           "LETTER_OF_CREDIT": 0.95, "CUSTOMS_DECLARATION": 0.90,
+                           "CERTIFICATE_OF_ORIGIN": 0.90,
+                           "PACKING_LIST": 0.90, "INVOICE": 0.90}
 _MIN_SCORE, _HEADER_CHARS, _HEADER_BONUS = 3.0, 600, 1.5
 _Rule = Tuple[str, float, bool, Tuple[re.Pattern, ...]]
 
@@ -54,6 +57,14 @@ _RULES: Dict[str, List[_Rule]] = {
                          _r("DOCUMENTARY CREDIT", 2, False, r"DOCUMENTARY\s+CREDIT"),
                          _r("UCP 600", 1, False, r"\bUCP\s?600\b"),
                          _r("IRREVOCABLE", 1, False, r"\bIRREVOCABLE\b"), _r("SWIFT", 1, False, r"\bSWIFT\b")],
+    "CUSTOMS_DECLARATION": [_r("CUSTOMS DECLARATION", 3, True,
+                               r"(?:GOODS|CUSTOMS)\s+DECLARATION"),
+                            _r("BILL OF ENTRY", 3, True, r"BILL\s+OF\s+ENTRY"),
+                            _r("CUSTOMS ENTRY", 2, False, r"CUSTOMS\s+(?:ENTRY|CLEARANCE)")],
+    "CERTIFICATE_OF_ORIGIN": [_r("CERTIFICATE OF ORIGIN", 3, True,
+                                 r"CERTIFICATE\s+OF\s+ORIGIN"),
+                              _r("ORIGIN CERTIFICATE", 2, False,
+                                 r"ORIGIN\s+CERTIFICATE")],
     "PACKING_LIST": [_r("PACKING LIST", 3, True, r"PACKING\s+LIST"),
                      _r("CARTON+CRATE", 2, False, r"\bCARTON\b", r"\bCRATE\b"),
                      _r("CTN+WEIGHTS", 2, False, r"\bCTN\b", r"(GROSS|NET)\s+WEIGHT"),
@@ -63,6 +74,11 @@ _RULES: Dict[str, List[_Rule]] = {
                 _r("INVOICE NO+TOTAL", 2, False, r"INVOICE\s*(NO|NUMBER|#)", r"TOTAL\s+AMOUNT"),
                 _r("TOTAL AMOUNT", 1, False, r"TOTAL\s+AMOUNT"), _r("UNIT PRICE", 1, False, r"UNIT\s+PRICE")],
 }
+_PRIMARY_TITLES = (
+    ("INVOICE", "COMMERCIAL INVOICE", re.compile(r"\bCOMMERCIAL\s+INVOICE\b", re.I)),
+    ("INVOICE", "TAX INVOICE", re.compile(r"\bTAX\s+INVOICE\b", re.I)),
+    ("PACKING_LIST", "PACKING LIST", re.compile(r"\bPACKING\s+LIST\b", re.I)),
+)
 
 
 def from_type(detected: str, expected: str, confidence: float,
@@ -95,6 +111,22 @@ def _score_type(text: str, header: str, rules: List[_Rule]) -> Tuple[float, List
     return score, labels, title
 
 
+def _primary_header_type(text: str) -> Optional[Tuple[str, str]]:
+    first_page = (text or "").split("\f", 1)[0]
+    lines = [line.strip() for line in first_page.splitlines() if line.strip()]
+    if not lines:
+        return None
+    header_lines = max(1, (len(lines) + 3) // 4)
+    header = re.sub(r"\s+", " ", " ".join(lines[:header_lines]).upper()).strip()
+    matches = [(match.start(), doc_type, label)
+               for doc_type, label, pattern in _PRIMARY_TITLES
+               for match in pattern.finditer(header)]
+    if not matches:
+        return None
+    _, doc_type, label = min(matches, key=lambda item: item[0])
+    return doc_type, label
+
+
 def detect(text: str, expected_type: str) -> DetectorResult:
     """Regex-only true-type detection + slot guard. Never raises."""
     expected = str(expected_type or "").strip().upper()
@@ -104,6 +136,11 @@ def detect(text: str, expected_type: str) -> DetectorResult:
         if expected not in _KNOWN:
             return from_type("UNKNOWN", expected, 0.3, [], f"invalid slot '{expected_type}'")
         upper = re.sub(r"\s+", " ", text.upper())
+        primary = _primary_header_type(text)
+        if primary:
+            doc_type, label = primary
+            return from_type(doc_type, expected, _BASE[doc_type], [label],
+                             "primary header title; body references ignored")
         header = upper[:_HEADER_CHARS]
         scores = {t: _score_type(upper, header, r) for t, r in _RULES.items()}
         ranked = sorted(_PRIORITY, key=lambda t: (-scores[t][0], _PRIORITY.index(t)))
@@ -129,6 +166,11 @@ def classify(text: str) -> DetectorResult:
         if not text or not text.strip():
             return from_type("UNKNOWN", "", 0.0, [], "empty text; content classification unavailable")
         upper = re.sub(r"\s+", " ", text.upper())
+        primary = _primary_header_type(text)
+        if primary:
+            doc_type, label = primary
+            return from_type(doc_type, doc_type, _BASE[doc_type], [label],
+                             "primary header title; body references ignored")
         header = upper[:_HEADER_CHARS]
         scores = {t: _score_type(upper, header, r) for t, r in _RULES.items()}
         ranked = sorted(_PRIORITY, key=lambda t: (-scores[t][0], _PRIORITY.index(t)))
@@ -147,3 +189,29 @@ def classify(text: str) -> DetectorResult:
     except Exception as e:
         logger.exception("[detector] internal classification error")
         return from_type("UNKNOWN", "", 0.3, [], f"internal classification error: {e}")
+
+
+def _self_test() -> None:
+    invoice = ("COMMERCIAL INVOICE\nInvoice No: REF-1\n"
+               "Air Waybill No. / Tracking No.: 020-12345678\nB/L Ref: REF-2")
+    packing_list = ("PACKING LIST\nPacking List No: REF-3\n"
+                    "Air Waybill No.: 020-12345678\nBill of Lading Ref: REF-4")
+    assert classify(invoice)["detected_type"] == "INVOICE"
+    assert detect(invoice, "INVOICE")["action"] == "accept"
+    assert classify("TAX INVOICE\nB/L Ref: REF-5\nAir Waybill No.: 020-12345678")[
+        "detected_type"] == "INVOICE"
+    assert classify(packing_list)["detected_type"] == "PACKING_LIST"
+    assert detect(packing_list, "PACKING_LIST")["action"] == "accept"
+    assert classify("COMMERCIAL INVOICE\nNET WEIGHT\nPACKING LIST\nCARTONS")[
+        "detected_type"] == "INVOICE"
+    assert classify("GOODS DECLARATION\nCustoms entry number: ABC-123")[
+        "detected_type"] == "CUSTOMS_DECLARATION"
+    assert classify("CERTIFICATE OF ORIGIN\nCountry of Origin: Example")[
+        "detected_type"] == "CERTIFICATE_OF_ORIGIN"
+    assert classify("Air Waybill No.: 020-12345678\nAIR CARGO")["detected_type"] == "AIR_WAYBILL"
+    print("doc_type_detector self-test OK")
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    _self_test()

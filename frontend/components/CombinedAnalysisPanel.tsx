@@ -18,6 +18,7 @@ interface AnalysisResult {
 
 interface Props {
   result: AnalysisResult;
+  pdfBase64?: string | null;
   onReset: () => void;
 }
 

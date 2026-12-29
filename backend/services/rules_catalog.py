@@ -233,15 +233,19 @@ def _parse_date(s: Any):
     return None
 
 
-def _detect_modes(all_text: str) -> Dict[str, bool]:
-    """Mode detection over the document SET (all_text is correct here)."""
+def _detect_modes(all_text: str, extracted: Optional[Dict[str, Any]] = None) -> Dict[str, bool]:
+    """Prefer uploaded transport-document slots over incidental body wording."""
     t = all_text or ""
+    data = extracted if isinstance(extracted, dict) else {}
+    sea_document = "bill_of_lading" in data
+    air_document = "air_waybill" in data
     return {
-        "air": bool(re.search(r"AIR\s+WAYBILL|\bAWB\b|AIRPORT\s+OF\s+(DEPARTURE|DESTINATION|LOADING)|\bMAWB\b|\bHAWB\b", t, re.I)),
-        "sea": bool(re.search(r"BILL\s+OF\s+LADING|\bVESSEL\b|OCEAN\s+FREIGHT|PORT\s+OF\s+(LOADING|DISCHARGE)|CONTAINER\s+NO", t, re.I)),
+        "air": air_document and not sea_document,
+        "sea": sea_document,
         "collection": bool(re.search(r"URC\s*522|COLLECTION\s+INSTRUCTION|DOCUMENTS\s+AGAINST\s+(PAYMENT|ACCEPTANCE)|\bD/P\b|\bD/A\b", t, re.I)),
         "guarantee": bool(re.search(r"URDG\s*758|BANK\s+GUARANTEE|GUARANTEE\s+NO|STAND[- ]?BY\s+LC", t, re.I)),
-        "customs": bool(re.search(r"GOODS\s+DECLARATION|CUSTOMS\s+DECLARATION|BILL\s+OF\s+ENTRY", t, re.I)),
+        "customs": "customs_declaration" in data or bool(
+            re.search(r"GOODS\s+DECLARATION|CUSTOMS\s+DECLARATION|BILL\s+OF\s+ENTRY", t, re.I)),
         "contract": bool(re.search(r"SALES?\s+CONTRACT|CONTRACT\s+NO|AGREEMENT", t, re.I)),
     }
 
@@ -255,17 +259,19 @@ def run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
         disabled = set(disabled or [])
         master = {m["rule_id"]: m for m in _master().get("rules", [])}
         locked = locked_master_ids()
-        modes = _detect_modes(all_text)
         data = extracted if isinstance(extracted, dict) else {}
+        modes = _detect_modes(all_text, data)
 
         inv_txt = _doc_text(data, "invoice")
         bl_txt = _doc_text(data, "bill_of_lading")
         pl_txt = _doc_text(data, "packing_list")
         lc_txt = _doc_text(data, "letter_of_credit")
-        awb_text = bl_txt
+        awb_text = _doc_text(data, "air_waybill")
         inc_txt = inv_txt + " " + bl_txt
         contract_txt = inv_txt + " " + bl_txt
-        customs_txt = inv_txt + " " + pl_txt
+        customs_txt = " ".join((inv_txt, pl_txt,
+                                _doc_text(data, "customs_declaration"),
+                                _doc_text(data, "certificate_of_origin")))
         coll_txt = inv_txt + " " + bl_txt
         guar_txt = lc_txt if lc_txt else inv_txt
 
@@ -810,25 +816,42 @@ def run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
         # ===== LC-ONLY: UCP 600 additions (R4) =====
         if lc_on:
             def u01():
-                a = _gv(data.get("invoice"), "lc_number")
-                b = _gv(data.get("bill_of_lading"), "lc_number")
-                if not a or not b:
-                    add("UCP_01_LC_NUMBER", "SKIP", "lc_number missing on invoice or B/L.")
+                refs = [
+                    ("L/C", _gv(data.get("letter_of_credit"), "lc_number")),
+                    ("invoice", _gv(data.get("invoice"), "lc_number")),
+                    ("B/L", _gv(data.get("bill_of_lading"), "lc_number")),
+                ]
+                refs = [(label, value) for label, value in refs if value]
+                if len(refs) < 2:
+                    add("UCP_01_LC_NUMBER", "SKIP", "lc_number missing across L/C and commercial documents.")
                     return
-                if eng("UCP_01_LC_NUMBER", a, b):
+                if eng("UCP_01_LC_NUMBER", *(value for _, value in refs)):
                     return
-                if _norm(a) == _norm(b):
-                    add("UCP_01_LC_NUMBER", "PASS", "LC number consistent invoice vs B/L (UCP 600 Art 14(d)).")
+                if len({_norm(value) for _, value in refs}) == 1:
+                    add("UCP_01_LC_NUMBER", "PASS", "LC number consistent across available documents (UCP 600 Art 14(d)).")
                 else:
-                    add("UCP_01_LC_NUMBER", "CRITICAL_FAIL", f"LC number mismatch: {a} vs {b} (UCP 600 Art 14(d)).")
+                    add("UCP_01_LC_NUMBER", "CRITICAL_FAIL",
+                        "LC number mismatch across available documents (UCP 600 Art 14(d)).")
             rule("UCP_01_LC_NUMBER", u01)
 
             def u02():
                 ld = _parse_date(_gv(data.get("letter_of_credit"), "lc_date") or _gv(data.get("invoice"), "lc_date"))
                 iv = _parse_date(_gv(data.get("invoice"), "invoice_date"))
-                bl = _parse_date(_gv(data.get("bill_of_lading"), "bl_date"))
+                bl_doc = data.get("bill_of_lading")
+                bl = _parse_date(_gv(bl_doc, "clean_on_board_date")
+                                 or _gv(bl_doc, "bl_date")
+                                 or _gv(bl_doc, "shipped_on_board_date"))
+                latest = _parse_date(_gv(data.get("letter_of_credit"), "latest_shipment_date"))
+                if latest and bl and bl > latest:
+                    add("UCP_02_LC_DATE", "CRITICAL_FAIL",
+                        "B/L on-board date is later than the L/C latest shipment date (:44C:, UCP 600 Arts 14/20).")
+                    return
                 if not (ld and iv and bl):
-                    add("UCP_02_LC_DATE", "SKIP", "lc/invoice/bl date missing.")
+                    if latest and bl:
+                        add("UCP_02_LC_DATE", "PASS",
+                            "B/L on-board date is on or before the L/C latest shipment date (:44C:).")
+                    else:
+                        add("UCP_02_LC_DATE", "SKIP", "lc/invoice/bl date or latest shipment date missing.")
                     return
                 if ld <= iv <= bl:
                     add("UCP_02_LC_DATE", "PASS", "LC <= invoice <= B/L date sequential (UCP 600 Art 14(d)).")
@@ -853,20 +876,32 @@ def run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
             def u05():
                 if eng("UCP_05_BL_SIGNED", bl_txt):
                     return
-                if re.search(r"(?i)(signed\s+by|as\s+agent|for\s+and\s+on\s+behalf|authorized\s+signature)", bl_txt):
+                if re.search(
+                        r"(?i)signed\s+by|issued\s+by|as\s+agent(?:\s+for\s+(?:the\s+)?carrier)?|"
+                        r"for\s+and\s+on\s+behalf|authorized\s+(?:signature|signatory)|"
+                        r"surrendered|originals?\s*:\s*(?:three|3)|\b3\s+originals?\b",
+                        bl_txt):
                     add("UCP_05_BL_SIGNED", "PASS", "B/L signed by carrier/agent (UCP 600 Art 20(a)(i)).")
                 else:
                     add("UCP_05_BL_SIGNED", "CRITICAL_FAIL", "B/L lacks signature/agent attribution (UCP 600 Art 20(a)(i)).")
-            rule("UCP_05_BL_SIGNED", u05)
+            if modes["sea"]:
+                rule("UCP_05_BL_SIGNED", u05)
 
             def u06():
                 if eng("UCP_06_SHIPPED_ON_BOARD", bl_txt):
                     return
-                if re.search(r"(?i)(shipped\s+on\s+board|on\s+board\s+date|loaded\s+on\s+board)", bl_txt):
+                bl_doc = data.get("bill_of_lading")
+                field_evidence = (_gv(bl_doc, "shipped_on_board_date")
+                                  or _gv(bl_doc, "clean_on_board_date")
+                                  or _gv(bl_doc, "clean_on_board"))
+                if field_evidence or re.search(
+                        r"(?i)(shipped\s+on\s+board|on\s+board\s+date|loaded\s+on\s+board)",
+                        bl_txt):
                     add("UCP_06_SHIPPED_ON_BOARD", "PASS", "On-board notation present (UCP 600 Art 20(a)(ii)).")
                 else:
                     add("UCP_06_SHIPPED_ON_BOARD", "CRITICAL_FAIL", "B/L lacks shipped-on-board notation (UCP 600 Art 20(a)(ii)).")
-            rule("UCP_06_SHIPPED_ON_BOARD", u06)
+            if modes["sea"]:
+                rule("UCP_06_SHIPPED_ON_BOARD", u06)
 
             def u09():
                 term = (_gv(data.get("invoice"), "incoterms") or "").split()[0].upper() if _gv(data.get("invoice"), "incoterms") else ""
@@ -1142,6 +1177,26 @@ def run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
                     add("ISBP_20_AMENDMENTS", "WARNING", "Amendments present but no incorporation language (ISBP 745 A29).")
             rule("ISBP_20_AMENDMENTS", i20)
 
+        if modes["sea"] and not lc_on:
+            bl_doc = data.get("bill_of_lading")
+            signed = bool(_gv(bl_doc, "signed_by") or _gv(bl_doc, "number_of_originals"))
+            signed = signed or bool(re.search(
+                r"(?i)signed\s+by|issued\s+by|as\s+agent(?:\s+for\s+(?:the\s+)?carrier)?|"
+                r"for\s+and\s+on\s+behalf|authorized\s+(?:signature|signatory)|"
+                r"surrendered|originals?\s*:\s*(?:three|3)|\b3\s+originals?\b", bl_txt))
+            add("UCP_05_BL_SIGNED", "PASS" if signed else "CRITICAL_FAIL",
+                "B/L carrier execution evidence present (UCP 600 Art 20(a)(i))."
+                if signed else "B/L lacks signature/agent attribution (UCP 600 Art 20(a)(i)).")
+            on_board = (_gv(bl_doc, "shipped_on_board_date")
+                        or _gv(bl_doc, "clean_on_board_date")
+                        or _gv(bl_doc, "clean_on_board"))
+            on_board = on_board or bool(re.search(
+                r"(?i)shipped\s+on\s+board|clean\s+on\s+board|on\s+board\s+date|loaded\s+on\s+board",
+                bl_txt))
+            add("UCP_06_SHIPPED_ON_BOARD", "PASS" if on_board else "CRITICAL_FAIL",
+                "On-board notation present (UCP 600 Art 20(a)(ii))."
+                if on_board else "B/L lacks shipped-on-board notation (UCP 600 Art 20(a)(ii)).")
+
         skipped = sum(1 for c in checks if c["status"] == "SKIP")
         passed = sum(1 for c in checks if c["status"] == "PASS")
         warnings = sum(1 for c in checks if c["status"] == "WARNING")
@@ -1174,17 +1229,54 @@ def _self_test() -> None:
 
     # 2: MC99_03 reads AWB weight (11500), not invoice (12000).
     d2 = {"invoice": {"gross_weight": {"value": "12000"}},
-          "bill_of_lading": {"gross_weight": {"value": "11500"}}}
+          "air_waybill": {"gross_weight": {"value": "11500"}}}
     r2 = run_catalog_checks(d2, "AIR WAYBILL AWB", lc_on=False)
     c2 = codes(r2, "RULE_MC99_03")
     assert c2 and c2[0]["status"] == "CRITICAL_FAIL", "AWB-scoped weight must fail"
+    assert _detect_modes("BILL OF LADING Vessel / Flight No.", {
+        "bill_of_lading": {}, "air_waybill": {}})["sea"]
+    assert not _detect_modes("BILL OF LADING Vessel / Flight No.", {
+        "bill_of_lading": {}, "air_waybill": {}})["air"]
+    air_only = run_catalog_checks({"air_waybill": {}}, "BILL OF LADING Vessel / Flight No.",
+                                  lc_on=True)
+    assert not codes(air_only, "UCP_05_BL_SIGNED")
+    assert not codes(air_only, "UCP_06_SHIPPED_ON_BOARD")
+    customs = run_catalog_checks({"customs_declaration": {}}, "", lc_on=False)
+    assert codes(customs, "RULE_RKC_01")
+
+    # L/C references and :44C: latest-shipment dates are enforced cross-document.
+    lc_data = {
+        "letter_of_credit": {"lc_number": {"value": "LC-REF-1"},
+                             "lc_date": {"value": "2026-10-01"},
+                             "latest_shipment_date": {"value": "2026-11-20"}},
+        "invoice": {"lc_number": {"value": "LC-REF-1"},
+                    "invoice_date": {"value": "2026-10-10"}},
+        "bill_of_lading": {"lc_number": {"value": "LC-REF-1"},
+                           "bl_date": {"value": "2026-11-21"}},
+    }
+    lcr = run_catalog_checks(lc_data, "", lc_on=True)
+    assert codes(lcr, "UCP_01_LC_NUMBER")[0]["status"] == "PASS"
+    assert codes(lcr, "UCP_02_LC_DATE")[0]["status"] == "CRITICAL_FAIL"
+
+    # Extracted field alignment preserves UCP_05/UCP_06 evidence.
+    d8a = {"bill_of_lading": {"shipped_on_board_date": {"value": "22 NOVEMBER 2026"}}}
+    r8a = run_catalog_checks(d8a, "", lc_on=True)
+    c8a = codes(r8a, "UCP_06_SHIPPED_ON_BOARD")
+    assert c8a and c8a[0]["status"] == "PASS"
+    d8b = {"bill_of_lading": {"signed_by": {"value": "SIGNED BY CARRIER FOR THE CARRIER"},
+                              "clean_on_board": {"value": "CLEAN ON BOARD"}}}
+    r8b = run_catalog_checks(d8b, "", lc_on=True)
+    c8b = codes(r8b, "UCP_05_BL_SIGNED")
+    c8c = codes(r8b, "UCP_06_SHIPPED_ON_BOARD")
+    assert c8b and c8b[0]["status"] == "PASS"
+    assert c8c and c8c[0]["status"] == "PASS"
 
     # 3: English-only SKIP.
     d3 = {"invoice": {"seller_name": {"value": "شرکت"}},
           "letter_of_credit": {"beneficiary": {"value": "APEX TRADING LTD"}}}
     r3 = run_catalog_checks(d3, "", lc_on=True)
     assert any(c["status"] == "SKIP" for c in r3["checks"]) and r3["skipped"] >= 1
-    assert all(c["status"] != "SKIP" for c in r3["errors"])
+    assert all(c.get("type") != "SKIP" for c in r3["errors"])
 
     # 5: disabled non-locked skipped.
     d5 = {"invoice": {"incoterms": {"value": "CIF Shanghai"}}}
@@ -1192,7 +1284,8 @@ def _self_test() -> None:
     assert not codes(r5, "RULE_INC_01")
 
     # 6: disabled LOCKED still runs.
-    r6 = run_catalog_checks(d5, "", lc_on=False, disabled={"RULE_INC_02"})
+    d6 = {"invoice": {"incoterms": {"value": "CIF"}}}
+    r6 = run_catalog_checks(d6, "", lc_on=False, disabled={"RULE_INC_02"})
     assert codes(r6, "RULE_INC_02"), "locked rule cannot be disabled"
 
     # 7: UCP_05 fires in LC mode without signature.
@@ -1201,9 +1294,10 @@ def _self_test() -> None:
     c7 = codes(r7, "UCP_05_BL_SIGNED")
     assert c7 and c7[0]["status"] == "CRITICAL_FAIL"
 
-    # 8: UCP_05 gated off when lc_on=False.
+    # 8: sea-document UCP_05/UCP_06 checks run even without an active L/C.
     r8 = run_catalog_checks(d7, "", lc_on=False)
-    assert not codes(r8, "UCP_05_BL_SIGNED")
+    assert codes(r8, "UCP_05_BL_SIGNED")
+    assert codes(r8, "UCP_06_SHIPPED_ON_BOARD")
 
     # 9: ISBP_14 ratio 100% < 110% -> WARNING.
     d9 = {"invoice": {"total_amount": {"value": "100000"}, "insurance_amount": {"value": "100000"},

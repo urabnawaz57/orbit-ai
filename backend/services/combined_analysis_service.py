@@ -72,6 +72,8 @@ SLOT_EXPECTED: Dict[str, str] = {
     "bill_of_lading": "BILL_OF_LADING",
     "air_waybill": "AIR_WAYBILL",
     "letter_of_credit": "LETTER_OF_CREDIT",
+    "customs_declaration": "CUSTOMS_DECLARATION",
+    "certificate_of_origin": "CERTIFICATE_OF_ORIGIN",
 }
 _LC_DETECT = re.compile(r"(UCP\s*600|subject\s+to\s+ucp|letter\s+of\s+credit|L/C\s*(No|Number)|MT\s*700)", re.I)
 _COLL_DETECT = re.compile(r"(URC\s*522|COLLECTION\s+INSTRUCTION|DOCUMENTS\s+AGAINST\s+(PAYMENT|ACCEPTANCE)|\bD/P\b|\bD/A\b)", re.I)
@@ -240,18 +242,19 @@ def _weakest_confidence(extracted: Dict[str, Dict[str, Any]]) -> float:
 
 
 def _detect_transport(extracted: Dict[str, Dict[str, Any]]) -> str:
-    """vessel_name => SEA; flight_number => AIR; B/L doc => SEA; else UNKNOWN."""
+    """Choose mode from the uploaded transport document type, not body wording."""
+    if "bill_of_lading" in extracted:
+        return "SEA"
+    if "air_waybill" in extracted:
+        return "AIR"
     for res in extracted.values():
-        fields = (res or {}).get("fields") or {}
-        if fields.get("vessel_name", {}).get("value"):
+        if str((res or {}).get("document_type") or
+               (res or {}).get("_document_type") or "").upper() == "BILL_OF_LADING":
             return "SEA"
-        if fields.get("flight_number", {}).get("value"):
-            return "AIR"
-    for res in extracted.values():
-        if (res or {}).get("document_type") == "BILL_OF_LADING":
-            return "SEA"
-        if (res or {}).get("document_type") == "AIR_WAYBILL":
-            return "AIR"
+    if any(str((res or {}).get("document_type") or
+               (res or {}).get("_document_type") or "").upper() == "AIR_WAYBILL"
+           for res in extracted.values()):
+        return "AIR"
     return "UNKNOWN"
 
 
@@ -335,7 +338,9 @@ def analyze_documents(invoice_path: Optional[str] = None,
     route_tags = {"invoice": "invoice", "packing_list": "packing_list",
                   "bl": "bill_of_lading", "bill_of_lading": "bill_of_lading",
                   "awb": "air_waybill", "air_waybill": "air_waybill",
-                  "lc": "letter_of_credit", "letter_of_credit": "letter_of_credit"}
+                  "lc": "letter_of_credit", "letter_of_credit": "letter_of_credit",
+                  "customs_declaration": "customs_declaration",
+                  "certificate_of_origin": "certificate_of_origin"}
     document_specs: List[Tuple[str, str, str, bool]] = [
         (slot, path, SLOT_EXPECTED[slot], False) for slot, path in paths.items()]
     used_keys = set(paths)
@@ -822,6 +827,8 @@ def _self_test() -> None:
             "PACKING LIST\nCTN 2\nNET WEIGHT: 100 KGS",
             "AIR WAYBILL\nAWB No: 123-12345678\nAIR CARGO",
             "LETTER OF CREDIT\nUCP 600\nMT 700",
+            "GOODS DECLARATION\nDeclaration No: GD-1",
+            "CERTIFICATE OF ORIGIN\nCountry of Origin: China",
         ]
         fixture_paths: Dict[str, str] = {}
         try:
@@ -875,6 +882,13 @@ def _self_test() -> None:
                 assert set(duplicates["extracted"]) == {"invoice", "invoice_2"}
                 assert any(e.get("message") == "Not uploaded: Bill of Lading."
                            for e in duplicates["cross_match"]["errors"])
+                customs_batch = analyze_documents(
+                    additional_documents=[docs[i] for i in (0, 2, 3, 4, 5, 6)],
+                    purge_temp=False)
+                assert customs_batch["documents_count"] == 6
+                assert set(customs_batch["extracted"]) == {
+                    "invoice", "packing_list", "air_waybill", "letter_of_credit",
+                    "customs_declaration", "certificate_of_origin"}
         finally:
             for path in fixture_paths:
                 try:
@@ -882,6 +896,10 @@ def _self_test() -> None:
                 except OSError:
                     pass
     assert _detect_transport({"b": {"document_type": "BILL_OF_LADING", "fields": {}}}) == "SEA"
+    assert _detect_transport({
+        "bill_of_lading": {"document_type": "UNKNOWN"},
+        "air_waybill": {"document_type": "AIR_WAYBILL"}}) == "SEA"
+    assert _detect_transport({"air_waybill": {"document_type": "UNKNOWN"}}) == "AIR"
     assert _detect_payment("D/P", {}, False, True) == "COLLECTION"
     ok = [{"rule": "a", "status": "PASS", "message": "m"}]
     assert _finalize(ok, [], False)[0] == "PASSED"

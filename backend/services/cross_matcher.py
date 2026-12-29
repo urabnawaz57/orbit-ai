@@ -379,6 +379,8 @@ def _present_docs(extracted_data: dict) -> set:
                     break
             if has_data:
                 present.add(key)
+            elif key in extracted_data and isinstance(d, dict):
+                present.add(key)
     return present
 
 
@@ -698,11 +700,16 @@ def run_cross_match(extracted_data: dict, all_text: str = "",
 
         data = extracted_data if isinstance(extracted_data, dict) else {}
         present = _present_docs(data)
+        air_only = "air_waybill" in data and "bill_of_lading" not in data
         missing = [DOC_NAMES[k] for k in ALL_DOCS if k not in present]
+        if air_only:
+            missing = [name for name in missing if name != DOC_NAMES["bill_of_lading"]]
         if missing:
             add("DOCUMENTS_PRESENT", "WARNING", "Not uploaded: " + ", ".join(missing) + ".")
         else:
-            add("DOCUMENTS_PRESENT", "PASS", "All three documents present.")
+            add("DOCUMENTS_PRESENT", "PASS", "Required invoice, packing, and transport documents present.")
+        if air_only:
+            add("PRESENCE_AIR_WAYBILL", "PASS", "Air Waybill present; air transport mode selected.")
 
         try:
             from backend.services.rules_catalog import SUPERSEDED as _SUP
@@ -714,6 +721,11 @@ def run_cross_match(extracted_data: dict, all_text: str = "",
 
         for rid, fn in RULE_FNS.items():
             if rid in _SUP:
+                continue
+            if air_only and rid in {
+                    "PRESENCE_BILL_OF_LADING", "PRESENCE_BILL_OF_LADING_SECONDARY",
+                    "X05_PRESENTATION_PERIOD", "X12_CONTAINER", "X13_SEAL",
+                    "X14_VESSEL", "X14_VOYAGE", "X18_INCOTERMS_FREIGHT"}:
                 continue
             if rid in disabled and rid not in CORE_RULES:
                 logger.info("[cross] Rule %s disabled by user - skipped", rid)
@@ -730,6 +742,18 @@ def run_cross_match(extracted_data: dict, all_text: str = "",
             except Exception as e:
                 logger.error("[cross] rule %s failed: %s", rid, e)
                 continue
+
+        if not air_only:
+            seals = [(label, gv(data.get(key), "seal_number"))
+                     for key, label in (("invoice", "Invoice"),
+                                        ("packing_list", "Packing List"),
+                                        ("bill_of_lading", "B/L"))]
+            seals = [(label, value) for label, value in seals if value]
+            distinct = {norm(value) for _, value in seals}
+            if len(distinct) > 1:
+                values = " vs ".join(f"{label}={value}" for label, value in seals)
+                add("X13_SEAL", "CRITICAL_FAIL",
+                    f"Seal number mismatch across documents: {values}.")
 
         best, order = {}, []
         for c in checks:
@@ -863,6 +887,19 @@ def _self_test() -> None:
     d9 = {"invoice": {"seal_number": {"value": "SEAL123"}}, "bill_of_lading": {"vessel_name": {"value": "MV X"}}}
     r9 = run_cross_match(d9)
     assert any(c["status"] == "CRITICAL_FAIL" for c in codes(r9, "X13_SEAL"))
+    d9b = {"packing_list": {"seal_number": {"value": "SEAL-001"}},
+           "bill_of_lading": {"seal_number": {"value": "SEAL-002"}}}
+    r9b = run_cross_match(d9b)
+    assert any(c["status"] == "CRITICAL_FAIL" for c in codes(r9b, "X13_SEAL"))
+
+    # AWB-only shipments do not activate sea presence/container/seal checks.
+    da = {"invoice": {"invoice_number": {"value": "INV-1"}},
+          "packing_list": {"number_of_packages": {"value": "10"}},
+          "air_waybill": {"awb_number": {"value": "12345678901"}}}
+    ra = run_cross_match(da, "Vessel / Flight No.")
+    assert codes(ra, "PRESENCE_AIR_WAYBILL")
+    assert not codes(ra, "PRESENCE_BILL_OF_LADING")
+    assert not codes(ra, "X12_CONTAINER") and not codes(ra, "X13_SEAL")
 
     # 10 voyage prefix strip => PASS.
     d10 = {"invoice": {"voyage_number": {"value": "V.245E"}},

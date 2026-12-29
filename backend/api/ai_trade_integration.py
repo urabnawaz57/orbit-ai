@@ -191,6 +191,13 @@ async def analyze_documents_stream(
     lc_mode: str = Form("auto"),
 ):
     """Run the compliance pipeline and stream progress + final result as SSE."""
+    document_count = sum(file is not None for file in (
+        invoice, packing_list, bill_of_lading, air_waybill, letter_of_credit))
+    document_count += len(documents or [])
+    if document_count < 3 or document_count > 6:
+        return StreamingResponse(
+            iter([_sse({"error": "Upload between 3 and 6 documents per analysis batch."})]),
+            media_type="text/event-stream")
     is_allowed, error_msg = await verify_subscription_and_limits(user_id)
     if not is_allowed:
         return StreamingResponse(iter([_sse({"error": error_msg})]),
