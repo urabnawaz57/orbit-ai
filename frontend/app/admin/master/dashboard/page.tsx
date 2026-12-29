@@ -305,13 +305,13 @@ export default function AdminDashboard() {
   const topRules = useMemo(() => {
     const m = new Map<string, number>();
     windowTrades.forEach((t) => (t.masked_9_columns?.errors_detail || []).forEach((e: any) => m.set(e.field || e.type || "Discrepancy", (m.get(e.field || e.type) || 0) + 1)));
-    const tot = [...m.values()].reduce((a, b) => a + b, 0) || 1;
-    return [...m.entries()].map(([k, v]) => ({ name: k, pct: Math.round((v / tot) * 100) })).sort((a, b) => b.pct - a.pct).slice(0, 4);
+    const tot = Array.from(m.values()).reduce((a, b) => a + b, 0) || 1;
+    return Array.from(m.entries()).map(([k, v]) => ({ name: k, pct: Math.round((v / tot) * 100) })).sort((a, b) => b.pct - a.pct).slice(0, 4);
   }, [windowTrades]);
   const topRoutes = useMemo(() => {
     const m = new Map<string, number>();
     windowTrades.forEach((t) => { const k = `${t.pol || "?"} → ${t.pod || "?"}`; m.set(k, (m.get(k) || 0) + 1); });
-    return [...m.entries()].map(([k, v]) => ({ route: k, n: v })).sort((a, b) => b.n - a.n).slice(0, 5);
+    return Array.from(m.entries()).map(([k, v]) => ({ route: k, n: v })).sort((a, b) => b.n - a.n).slice(0, 5);
   }, [windowTrades]);
 
   const filteredTrades = useMemo(() => {

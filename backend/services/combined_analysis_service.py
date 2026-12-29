@@ -78,6 +78,8 @@ SLOT_EXPECTED: Dict[str, str] = {
     "bill_of_lading": "BILL_OF_LADING",
     "air_waybill": "AIR_WAYBILL",
     "letter_of_credit": "LETTER_OF_CREDIT",
+    "customs_declaration": "CUSTOMS_DECLARATION",
+    "certificate_of_origin": "CERTIFICATE_OF_ORIGIN",
 }
 _TYPE_SLOT: Dict[str, str] = {v: k for k, v in SLOT_EXPECTED.items()}
 _TRANSPORT_SLOTS = ("bill_of_lading", "air_waybill")
@@ -311,18 +313,19 @@ def _weakest_confidence(extracted: Dict[str, Dict[str, Any]]) -> float:
 
 
 def _detect_transport(extracted: Dict[str, Dict[str, Any]]) -> str:
+    """Choose mode from the uploaded transport document type, not body wording."""
+    if "bill_of_lading" in extracted:
+        return "SEA"
+    if "air_waybill" in extracted:
+        return "AIR"
     for res in extracted.values():
-        fields = (res or {}).get("fields") or {}
-        if fields.get("vessel_name", {}).get("value"):
+        if str((res or {}).get("document_type") or
+               (res or {}).get("_document_type") or "").upper() == "BILL_OF_LADING":
             return "SEA"
-        if fields.get("flight_number", {}).get("value"):
-            return "AIR"
-    for res in extracted.values():
-        dtype = (res or {}).get("document_type")
-        if dtype == "BILL_OF_LADING":
-            return "SEA"
-        if dtype == "AIR_WAYBILL":
-            return "AIR"
+    if any(str((res or {}).get("document_type") or
+               (res or {}).get("_document_type") or "").upper() == "AIR_WAYBILL"
+           for res in extracted.values()):
+        return "AIR"
     return "UNKNOWN"
 
 
@@ -425,7 +428,9 @@ def analyze_documents(invoice_path: Optional[str] = None,
     route_tags = {"invoice": "invoice", "packing_list": "packing_list",
                   "bl": "bill_of_lading", "bill_of_lading": "bill_of_lading",
                   "awb": "air_waybill", "air_waybill": "air_waybill",
-                  "lc": "letter_of_credit", "letter_of_credit": "letter_of_credit"}
+                  "lc": "letter_of_credit", "letter_of_credit": "letter_of_credit",
+                  "customs_declaration": "customs_declaration",
+                  "certificate_of_origin": "certificate_of_origin"}
     specs: List[Tuple[str, str, str, bool]] = [
         (slot, path, SLOT_EXPECTED[slot], False) for slot, path in paths.items()]
     used: Set[str] = set(paths)
@@ -880,6 +885,94 @@ def _self_test() -> None:
     assert _should_purge(True, "queue", True, False) is False
     assert _compute_lc("auto", "LETTER OF CREDIT UCP 600", True)[2] is True
     assert _compute_lc("auto", "LETTER OF CREDIT UCP 600", False)[2] is False
+    assert _compute_lc("auto", "DOCUMENTS AGAINST PAYMENT D/P", True)[2] is False
+    assert SLOT_EXPECTED["air_waybill"] == "AIR_WAYBILL"
+    if _classify_type is not None:
+        awb_detection = _classify_type("AIR WAYBILL\nAWB No: 123-12345678\nAIR CARGO")
+        assert awb_detection["detected_type"] == "AIR_WAYBILL"
+        assert not awb_detection["slot_mismatch"]
+        import tempfile
+        from unittest.mock import patch
+
+        fixtures = [
+            "COMMERCIAL INVOICE\nINVOICE NO: INV-1\nTOTAL AMOUNT: 100.00",
+            "COMMERCIAL INVOICE\nINVOICE NO: INV-2\nTOTAL AMOUNT: 200.00",
+            "PACKING LIST\nCTN 2\nNET WEIGHT: 100 KGS",
+            "AIR WAYBILL\nAWB No: 123-12345678\nAIR CARGO",
+            "LETTER OF CREDIT\nUCP 600\nMT 700",
+            "GOODS DECLARATION\nDeclaration No: GD-1",
+            "CERTIFICATE OF ORIGIN\nCountry of Origin: China",
+        ]
+        fixture_paths: Dict[str, str] = {}
+        try:
+            for content in fixtures:
+                with tempfile.NamedTemporaryFile(mode="w", suffix=".txt",
+                                                 encoding="utf-8", delete=False) as stream:
+                    stream.write(content)
+                    fixture_paths[stream.name] = content
+
+            from types import SimpleNamespace
+
+            def fake_parse(path: str, expected_doc_type: str = "") -> Dict[str, Any]:
+                return {"text": fixture_paths[path], "mime_type": "text/plain",
+                        "extraction_confidence": 0.95, "confidence": 0.95}
+
+            def fake_extract(**kwargs: Any) -> Dict[str, Any]:
+                expected = kwargs["expected_doc_type"]
+                return {"document_type": expected, "fields": {}, "confidence_avg": 0.95,
+                        "_slot_mismatch": {"value": False}}
+
+            def fake_cross(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+                check = {"rule": "Documents Uploaded", "field": "Documents Uploaded",
+                         "code": "DOCUMENTS_PRESENT", "status": "WARNING",
+                         "message": "Not uploaded: Bill of Lading."}
+                return {"status": "REVIEW", "risk_score": 10,
+                        "executive_summary": {"passed": 0, "warnings": 1,
+                                              "failures": 0, "skipped": 0},
+                        "checks": [check],
+                        "errors": [{"code": "DOCUMENTS_PRESENT", "type": "WARNING",
+                                    "message": check["message"]}]}
+
+            def fake_import(name: str) -> Any:
+                return SimpleNamespace(run_cross_match=fake_cross) if name == "cross_matcher" else None
+
+            docs = [{"document_id": f"auto-{i}", "path": path, "tag": "auto"}
+                    for i, path in enumerate(fixture_paths)]
+            with patch.object(parser, "extract_text_any", side_effect=fake_parse), \
+                    patch.object(xpipe, "extract_document", side_effect=fake_extract), \
+                    patch(__name__ + "._safe_import", side_effect=fake_import):
+                batch = analyze_documents(
+                    additional_documents=[docs[i] for i in (0, 2, 3, 4)], purge_temp=False)
+                assert batch["documents_count"] == 4
+                assert set(batch["extracted"]) == {
+                    "invoice", "packing_list", "air_waybill", "letter_of_credit"}
+                presence = next(c for c in batch["cross_match"]["checks"]
+                                if c.get("code") == "DOCUMENTS_PRESENT")
+                assert presence["status"] == "PASS"
+                duplicates = analyze_documents(
+                    additional_documents=[docs[0], docs[1]], purge_temp=False)
+                assert duplicates["documents_count"] == 2
+                assert set(duplicates["extracted"]) == {"invoice", "invoice_2"}
+                assert any(e.get("message") == "Not uploaded: Bill of Lading."
+                           for e in duplicates["cross_match"]["errors"])
+                customs_batch = analyze_documents(
+                    additional_documents=[docs[i] for i in (0, 2, 3, 4, 5, 6)],
+                    purge_temp=False)
+                assert customs_batch["documents_count"] == 6
+                assert set(customs_batch["extracted"]) == {
+                    "invoice", "packing_list", "air_waybill", "letter_of_credit",
+                    "customs_declaration", "certificate_of_origin"}
+        finally:
+            for path in fixture_paths:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+    assert _detect_transport({"b": {"document_type": "BILL_OF_LADING", "fields": {}}}) == "SEA"
+    assert _detect_transport({
+        "bill_of_lading": {"document_type": "UNKNOWN"},
+        "air_waybill": {"document_type": "AIR_WAYBILL"}}) == "SEA"
+    assert _detect_transport({"air_waybill": {"document_type": "UNKNOWN"}}) == "AIR"
     assert _detect_transport({"b": {"document_type": "AIR_WAYBILL", "fields": {}}}) == "AIR"
     assert _detect_payment("D/P", {}, False, True) == "COLLECTION"
     assert _compliance_subset([{"code": "UCP_07"}, {"code": "X01"}]) == [{"code": "UCP_07"}]

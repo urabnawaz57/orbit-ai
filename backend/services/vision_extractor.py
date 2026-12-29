@@ -58,7 +58,7 @@ logger = logging.getLogger(__name__)
 
 _MAX_BYTES = 12 * 1024 * 1024
 _MAX_PAGES = 20
-_HOOK_BUDGET = 12.0
+_HOOK_BUDGET = 35.0
 _MIN_REMAINING = 1.5
 _PAGE_TIMEOUT = 10.0
 _CONNECT_TIMEOUT = 3.0
@@ -524,13 +524,21 @@ def _preprocess(img_bytes: bytes) -> bytes:
         return img_bytes
 
 
-def _pdf_pages(file_bytes: bytes, deadline: float) -> List[bytes]:
-    pages: List[bytes] = []
+def _selected_page_indices(page_count: int) -> List[int]:
+    """Prioritize cover and closing pages when OCR must sample a long PDF."""
+    count = min(max(0, int(page_count)), _MAX_PAGES)
+    if count <= 4:
+        return list(range(count))
+    return list(range(min(2, count))) + list(range(max(2, count - 2), count))
+
+
+def _pdf_pages(file_bytes: bytes, deadline: float) -> List[Tuple[int, bytes]]:
+    pages: List[Tuple[int, bytes]] = []
     doc = None
     try:
         import fitz
         doc = fitz.open(stream=file_bytes, filetype="pdf")
-        for i in range(min(len(doc), _MAX_PAGES)):
+        for i in _selected_page_indices(len(doc)):
             if time.monotonic() >= deadline - _MIN_REMAINING:
                 _emit(logging.WARNING, "aws_textract", 0.0, "page budget exhausted",
                       f"page={i}")
@@ -540,7 +548,7 @@ def _pdf_pages(file_bytes: bytes, deadline: float) -> List[bytes]:
                 pix = page.get_pixmap(dpi=170)
             except TypeError:
                 pix = page.get_pixmap(matrix=fitz.Matrix(2.0, 2.0))
-            pages.append(_preprocess(pix.tobytes("jpeg")))
+            pages.append((i + 1, _preprocess(pix.tobytes("jpeg"))))
             pix = None
     except Exception as e:
         _emit(logging.WARNING, "aws_textract", 0.0, f"pdf render failed: {e}", "no pages")
@@ -759,7 +767,14 @@ def _blocks_to_text(blocks: List[Dict[str, Any]]) -> Tuple[str, List[Tuple[str, 
                 kv.append((key_txt, val_txt, val_conf))
                 confs.append(val_conf)
     lines.sort(key=lambda x: (x[0], x[1]))
-    out: List[str] = [t for _, _, t, _ in lines if t]
+    out: List[str] = []
+    previous_page: Optional[float] = None
+    for page, _, text, _ in lines:
+        if previous_page is not None and page != previous_page:
+            out.append("\f")
+        if text:
+            out.append(text)
+        previous_page = page
     for t in _index_tables(blocks, by_id):
         cells = t["cells"]
         if not cells:
@@ -1132,14 +1147,14 @@ def extract_vision(file_bytes: bytes, mime_type: str, expected_doc_type: str,
         queries = _queries_for(expected)
         mime = (mime_type or "").lower()
         is_pdf = mime == "application/pdf" or file_bytes[:4] == b"%PDF"
-        pages = _pdf_pages(file_bytes, deadline) if is_pdf else [_preprocess(file_bytes)]
+        pages = _pdf_pages(file_bytes, deadline) if is_pdf else [(1, _preprocess(file_bytes))]
         if not pages:
             _emit(logging.ERROR, "aws_textract", 0.0, "no renderable pages", expected)
             return None
 
         executor = _get_exec()
         futures: List[Tuple[int, Any]] = []
-        for i, p in enumerate(pages, start=1):
+        for i, p in pages:
             if time.monotonic() >= deadline - _MIN_REMAINING:
                 break
             futures.append((i, executor.submit(_textract_page, p, deadline, queries)))
@@ -1232,6 +1247,9 @@ def extract_fields_vision_once(path: str, file_bytes: bytes,
 
 def _self_test() -> None:
     """Offline; no boto3, no network."""
+    assert _selected_page_indices(5) == [0, 1, 3, 4]
+    assert _selected_page_indices(20) == [0, 1, 18, 19]
+    assert _selected_page_indices(3) == [0, 1, 2]
     assert _is_noise("http://example.com")
     assert _is_noise("Page 1 of 5")
     assert _is_noise("12/13/26, 8:54 AM")

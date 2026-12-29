@@ -47,6 +47,7 @@ class DetectorResult(TypedDict):
 
 
 _PRIORITY: Tuple[str, ...] = ("BILL_OF_LADING", "AIR_WAYBILL", "LETTER_OF_CREDIT",
+                              "CUSTOMS_DECLARATION", "CERTIFICATE_OF_ORIGIN",
                               "PACKING_LIST", "INVOICE")
 _KNOWN = frozenset(_PRIORITY)
 _TITLE_W = 6.0
@@ -72,6 +73,11 @@ _TITLE_PHRASES: Dict[str, str] = {
     "HOUSE AIR WAYBILL": "AIR_WAYBILL", "MASTER AIR WAYBILL": "AIR_WAYBILL",
     "LETTER OF CREDIT": "LETTER_OF_CREDIT", "DOCUMENTARY CREDIT": "LETTER_OF_CREDIT",
     "SWIFT MT700": "LETTER_OF_CREDIT", "MT700": "LETTER_OF_CREDIT",
+    "GOODS DECLARATION": "CUSTOMS_DECLARATION",
+    "CUSTOMS DECLARATION": "CUSTOMS_DECLARATION",
+    "BILL OF ENTRY": "CUSTOMS_DECLARATION",
+    "CERTIFICATE OF ORIGIN": "CERTIFICATE_OF_ORIGIN",
+    "ORIGIN CERTIFICATE": "CERTIFICATE_OF_ORIGIN",
 }
 
 
@@ -119,6 +125,14 @@ _BODY_RULES: Dict[str, List[Tuple[float, Tuple[re.Pattern, ...]]]] = {
         _r(2, r"\bUCP\s?600\b"),
         _r(2, r"\bIRREVOCABLE\b"),
         _r(2, r"\bDOCUMENTARY\s+CREDIT\b"),
+    ],
+    "CUSTOMS_DECLARATION": [
+        _r(3, r"\b(?:GOODS|CUSTOMS)\s+DECLARATION\b|\bBILL\s+OF\s+ENTRY\b"),
+        _r(2, r"\bCUSTOMS\s+(?:ENTRY|CLEARANCE)\b"),
+    ],
+    "CERTIFICATE_OF_ORIGIN": [
+        _r(3, r"\bCERTIFICATE\s+OF\s+ORIGIN\b|\bORIGIN\s+CERTIFICATE\b"),
+        _r(1, r"\bCOUNTRY\s+OF\s+ORIGIN\b"),
     ],
 }
 
@@ -373,6 +387,11 @@ def _self_test() -> None:
     lc = ":20: DEMO261102001\n:31D: 261221 ZURICH\n:32B: USD 50,000.00\nUCP 600 IRREVOCABLE\n"
     assert detect(lc, "LETTER_OF_CREDIT")["detected_type"] == "LETTER_OF_CREDIT"
 
+    gd = "GOODS DECLARATION\nDeclaration reference: GD-1\n"
+    coo = "CERTIFICATE OF ORIGIN\nCountry of Origin: Country X\n"
+    assert detect(gd, "CUSTOMS_DECLARATION")["action"] == "accept"
+    assert classify(coo)["detected_type"] == "CERTIFICATE_OF_ORIGIN"
+
     assert classify("Screenshot 2026-12-25 at 10.42.31\nrandom pixels\n")["detected_type"] == "UNKNOWN"
     assert detect("", "INVOICE")["detected_type"] == "UNKNOWN"
 
@@ -397,6 +416,10 @@ _TL_TITLES = (
     ("AIR WAYBILL", "AIR_WAYBILL"), ("AIRWAYBILL", "AIR_WAYBILL"),
     ("BILL OF LADING", "BILL_OF_LADING"),
     ("DOCUMENTARY CREDIT", "LETTER_OF_CREDIT"), ("MT700", "LETTER_OF_CREDIT"),
+    ("GOODS DECLARATION", "CUSTOMS_DECLARATION"),
+    ("CUSTOMS DECLARATION", "CUSTOMS_DECLARATION"),
+    ("BILL OF ENTRY", "CUSTOMS_DECLARATION"),
+    ("CERTIFICATE OF ORIGIN", "CERTIFICATE_OF_ORIGIN"),
 )
 
 

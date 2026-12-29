@@ -78,10 +78,10 @@ except Exception:  # pragma: no cover
 
 MAX_FILE_BYTES = 12 * 1024 * 1024
 MAX_PAGES = 20
-_PARSER_BUDGET = 12.0
-_HOOK_TIMEOUT = 10.0
-_HOOK_RESERVE = 4.0          # F1: always kept for the Textract call
-_ENGINE_TIMEOUT = 6.0
+_PARSER_BUDGET = 35.0
+_HOOK_TIMEOUT = 35.0
+_HOOK_RESERVE = 25.0         # Keep a multi-page OCR window after text engines.
+_ENGINE_TIMEOUT = 10.0
 _MIN_REMAINING = 1.5
 _QUEUE_MAX = 500
 _POOLS: Dict[str, Tuple[Optional[ThreadPoolExecutor], int]] = {}
@@ -272,7 +272,10 @@ def _eng_pdfplumber(b: bytes) -> str:
     out: List[str] = []
     seen: set = set()
     with pdfplumber.open(io.BytesIO(b)) as pdf:
-        for page in pdf.pages:
+        for page_index, page in enumerate(pdf.pages):
+            if page_index:
+                out.append("\f")
+                seen.clear()
             got = False
             try:
                 for tbl in (page.extract_tables() or []):
@@ -305,7 +308,9 @@ def _eng_fitz(b: bytes) -> str:
     out: List[str] = []
     seen: set = set()
     with fitz.open(stream=b, filetype="pdf") as doc:
-        for page in doc:
+        for page_index, page in enumerate(doc):
+            if page_index:
+                out.append("\f")
             for line in _words_to_lines(page.get_text("words")):
                 if line not in seen:
                     seen.add(line)
@@ -315,7 +320,7 @@ def _eng_fitz(b: bytes) -> str:
 
 def _eng_pypdf(b: bytes) -> str:
     from pypdf import PdfReader
-    return "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(b)).pages)
+    return "\f".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(b)).pages)
 
 
 def _eng_pdfminer(b: bytes) -> str:
@@ -613,6 +618,7 @@ def _self_test() -> None:
     # F1: engine window always leaves the hook reserve.
     now = time.monotonic()
     assert abs(_engine_deadline(now + 12.0) - (now + 12.0 - _HOOK_RESERVE)) < 1e-6
+    assert _PARSER_BUDGET == 35.0 and _HOOK_TIMEOUT == 35.0
     # F2: engines and hook use different pools.
     assert _get_exec() is not _get_hook_exec()
     # 1) digital path: zero AWS, conf 0.99, _ocr_text False.
