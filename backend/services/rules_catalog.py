@@ -250,7 +250,7 @@ def _detect_modes(all_text: str, extracted: Optional[Dict[str, Any]] = None) -> 
     }
 
 
-def run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
+def _base_run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
                        lc_on: bool = True, disabled: Optional[Set[str]] = None) -> Dict[str, Any]:
     """R8 contract: {"checks", "errors", "skipped"}; never raises (R11)."""
     try:
@@ -426,12 +426,19 @@ def run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
             rule("RULE_MC99_02", mc02)
 
             def mc03():
-                aw = re.search(r"(?i)(?:gross\s+)?weight[:\s]*([\d.]+)", awb_text)
-                iv = _gv(data.get("invoice"), "gross_weight")
-                if eng("RULE_MC99_03", aw.group(1) if aw else "", iv):
+                # MC99_03 gross-weight anchor v2
+                awv = _gv(data.get("air_waybill"), "gross_weight")
+                if not awv:
+                    mm = re.search(r"(?i)\bgross[\s_]+w(?:t|eight)?\s*[:=]?\s*([\d][\d,]*\.?\d*)", awb_text)
+                    if mm:
+                        awv = mm.group(1).replace(",", "")
+                if not awv:
+                    awv = _gv(data.get("bill_of_lading"), "gross_weight")
+                iv = _gv(data.get("invoice"), "gross_weight") or _gv(data.get("packing_list"), "gross_weight")
+                if eng("RULE_MC99_03", awv, iv):
                     return
-                if aw and iv and abs(float(aw.group(1)) - _num(iv)) > 0.1:
-                    add("RULE_MC99_03", "CRITICAL_FAIL", "AWB weight conflicts with commercial docs (MC99 Art 10).")
+                if awv and iv and abs(_num(awv) - _num(iv)) > 0.1:
+                    add("RULE_MC99_03", "CRITICAL_FAIL", "AWB gross weight conflicts with commercial docs (MC99 Art 10).")
             rule("RULE_MC99_03", mc03)
 
             def mc04():
@@ -874,6 +881,12 @@ def run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
             rule("UCP_03_DESC_VS_LC", u03)
 
             def u05():
+
+                if _is_air_shipment(data, modes):
+
+                    add("UCP_05_BL_SIGNED", "SKIP", "Not applicable: air shipment (UCP 600 Art 23).")
+
+                    return
                 if eng("UCP_05_BL_SIGNED", bl_txt):
                     return
                 if re.search(
@@ -888,6 +901,12 @@ def run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
                 rule("UCP_05_BL_SIGNED", u05)
 
             def u06():
+
+                if _is_air_shipment(data, modes):
+
+                    add("UCP_06_SHIPPED_ON_BOARD", "SKIP", "Not applicable: air shipment (UCP 600 Art 23).")
+
+                    return
                 if eng("UCP_06_SHIPPED_ON_BOARD", bl_txt):
                     return
                 bl_doc = data.get("bill_of_lading")
@@ -961,6 +980,12 @@ def run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
             rule("UCP_12_TRANSSHIP", u12)
 
             def u13():
+
+                if _is_air_shipment(data, modes):
+
+                    add("UCP_13_TO_ORDER_ENDORSE", "SKIP", "Not applicable: air shipment (UCP 600 Art 23).")
+
+                    return
                 cons = _gv(data.get("bill_of_lading"), "consignee")
                 if not cons:
                     add("UCP_13_TO_ORDER_ENDORSE", "SKIP", "consignee absent.")
@@ -1096,6 +1121,12 @@ def run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
             rule("ISBP_09_WEIGHT_UNIT_CONSISTENT", i09)
 
             def i12():
+
+                if _is_air_shipment(data, modes):
+
+                    add("ISBP_12_CLEAN_ON_BOARD", "SKIP", "Not applicable: air shipment (UCP 600 E17).")
+
+                    return
                 if eng("ISBP_12_CLEAN_ON_BOARD", bl_txt):
                     return
                 if re.search(r"(?i)(clean\s+on\s+board|clean\s+bill)", bl_txt):
@@ -1105,6 +1136,12 @@ def run_catalog_checks(extracted: Dict[str, Any], all_text: str = "",
             rule("ISBP_12_CLEAN_ON_BOARD", i12)
 
             def i13():
+
+                if _is_air_shipment(data, modes):
+
+                    add("ISBP_13_NO_CHARTER_PARTY", "SKIP", "Not applicable: air shipment (UCP 600 E17).")
+
+                    return
                 if eng("ISBP_13_NO_CHARTER_PARTY", bl_txt, lc_txt):
                     return
                 if re.search(r"(?i)charter\s+party|chartered", bl_txt):
@@ -1319,3 +1356,894 @@ def _self_test() -> None:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     _self_test()
+
+
+# -- air transport gate v1: sea-only rules never fire on an AIR shipment --
+_AIR_SEA_CODES = {
+    "PRESENCE_BILL_OF_LADING", "PRESENCE_BILL_OF_LADING_SECONDARY",
+    "X12_CONTAINER", "X13_SEAL", "UCP_05_BL_SIGNED", "UCP_06_SHIPPED_ON_BOARD",
+    "ISBP_12_CLEAN_ON_BOARD", "ISBP_13_NO_CHARTER_PARTY",
+}
+_AIR_SEA_RE = re.compile(r"(?i)(VESSEL|VOYAGE|CHARTER|ON_BOARD|_SEAL\b|_CONTAINER\b|BILL_OF_LADING|^BL_)")
+_AIR_NEVER = re.compile(r"(?i)^(RULE_)?MC99")
+
+
+def _ag_fields(res):
+    if not isinstance(res, dict):
+        return {}
+    f = res.get("fields")
+    return f if isinstance(f, dict) else res
+
+
+def _ag_val(f, k):
+    v = f.get(k)
+    return str(v.get("value") or "") if isinstance(v, dict) else (str(v) if v else "")
+
+
+def _ag_is_air(data):
+    d = data or {}
+    bl = _ag_fields(d.get("bill_of_lading"))
+    if bl:
+        return False
+    for res in d.values():
+        if _ag_val(_ag_fields(res), "vessel_name"):
+            return False
+    if "air_waybill" in d:
+        return True
+    for res in d.values():
+        f = _ag_fields(res)
+        if any(_ag_val(f, k) for k in ("airport_of_departure", "airport_of_destination",
+                                       "flight_number", "mawb_number", "awb_number",
+                                       "chargeable_weight")):
+            return True
+    return False
+
+
+def _ag_sea_only(code):
+    c = str(code or "").upper()
+    if _AIR_NEVER.match(c):
+        return False
+    return c in _AIR_SEA_CODES or bool(_AIR_SEA_RE.search(c))
+
+
+def _air_gate_result(res, data):
+    """Post-filter: on AIR, sea-only findings become SKIP; PL/invoice port
+    requirements accept airports; an AWB presence check is added. Sea/LC
+    shipments (B/L present) pass through completely unchanged."""
+    if not isinstance(res, dict) or not _ag_is_air(data):
+        return res
+    d = data or {}
+    awb = _ag_fields(d.get("air_waybill"))
+    checks, errors = list(res.get("checks") or []), list(res.get("errors") or [])
+    out_c, out_e = [], []
+    for c in checks:
+        code = str(c.get("code") or c.get("rule_id") or c.get("rule") or "")
+        msg = str(c.get("message") or "")
+        if _ag_sea_only(code):
+            c = dict(c)
+            c["status"] = "SKIP"
+            c["message"] = "Not applicable: air shipment (transport_mode_mismatch)."
+            out_c.append(c)
+            continue
+        if code.upper().startswith("PRESENCE_") and "missing:" in msg:
+            slot = "packing_list" if "packing list" in msg.lower() else (
+                "invoice" if "invoice" in msg.lower() else "")
+            f = _ag_fields(d.get(slot)) if slot else {}
+            names = [n.strip().rstrip(".") for n in msg.split("missing:", 1)[1].split(",")]
+            keep = []
+            for n in names:
+                if n == "port_of_loading" and (_ag_val(f, "airport_of_departure")
+                                               or _ag_val(awb, "airport_of_departure")):
+                    continue
+                if n == "port_of_discharge" and (_ag_val(f, "airport_of_destination")
+                                                 or _ag_val(awb, "airport_of_destination")):
+                    continue
+                keep.append(n)
+            c = dict(c)
+            if keep:
+                c["message"] = msg.split("missing:", 1)[0] + "missing: " + ", ".join(keep) + "."
+            else:
+                c["status"] = "PASS"
+                c["message"] = msg.split("missing:", 1)[0].strip() + ": satisfied (airports on air shipment)."
+            out_c.append(c)
+            continue
+        out_c.append(c)
+    for e in errors:
+        code = str(e.get("code") or e.get("rule") or "")
+        if _ag_sea_only(code):
+            continue
+        msg = str(e.get("message") or "")
+        if code.upper().startswith("PRESENCE_") and "missing:" in msg:
+            slot = "packing_list" if "packing list" in msg.lower() else (
+                "invoice" if "invoice" in msg.lower() else "")
+            f = _ag_fields(d.get(slot)) if slot else {}
+            names = [n.strip().rstrip(".") for n in msg.split("missing:", 1)[1].split(",")]
+            keep = [n for n in names
+                    if not (n == "port_of_loading" and (_ag_val(f, "airport_of_departure")
+                                                        or _ag_val(awb, "airport_of_departure")))
+                    and not (n == "port_of_discharge" and (_ag_val(f, "airport_of_destination")
+                                                           or _ag_val(awb, "airport_of_destination")))]
+            if not keep:
+                continue
+            e = dict(e)
+            e["message"] = msg.split("missing:", 1)[0] + "missing: " + ", ".join(keep) + "."
+        out_e.append(e)
+    if awb and not any(str(c.get("code", "")).upper() == "PRESENCE_AIR_WAYBILL" for c in out_c):
+        need = [("awb_number", ("awb_number", "mawb_number", "hawb_number")),
+                ("airport_of_departure", ("airport_of_departure",)),
+                ("airport_of_destination", ("airport_of_destination",)),
+                ("gross_weight", ("gross_weight",)),
+                ("shipper_name", ("shipper_name", "seller_name")),
+                ("consignee", ("consignee",))]
+        miss = [label for label, keys in need if not any(_ag_val(awb, k) for k in keys)]
+        out_c.append({"rule": "PRESENCE_AIR_WAYBILL", "rule_id": "PRESENCE_AIR_WAYBILL",
+                      "code": "PRESENCE_AIR_WAYBILL", "field": "Air Waybill",
+                      "name": "Air Waybill mandatory particulars",
+                      "status": "WARNING" if miss else "PASS",
+                      "message": ("Air Waybill missing: " + ", ".join(miss) + ".") if miss
+                      else "Air Waybill mandatory particulars present.",
+                      "confidence": 1.0})
+        if miss:
+            out_e.append({"rule": "PRESENCE_AIR_WAYBILL", "code": "PRESENCE_AIR_WAYBILL",
+                          "field": "Air Waybill", "type": "WARNING",
+                          "message": "Air Waybill missing: " + ", ".join(miss) + ".",
+                          "confidence": 1.0})
+    fails = sum(1 for e in out_e if e.get("type") == "CRITICAL_FAIL")
+    warns = sum(1 for e in out_e if e.get("type") in ("WARNING", "INFO"))
+    res = dict(res)
+    res["checks"], res["errors"] = out_c, out_e
+    res["executive_summary"] = {"passed": sum(1 for c in out_c if c.get("status") == "PASS"),
+                                "warnings": warns, "failures": fails,
+                                "skipped": sum(1 for c in out_c if c.get("status") == "SKIP")}
+    if "status" in res:
+        res["status"] = "FAILED" if fails else ("REVIEW" if warns else "PASSED")
+    if "risk_score" in res:
+        res["risk_score"] = min(100, fails * 30 + warns * 10)
+    return res
+
+# [disabled-chain] _AIRGATE_PREV_CAT = run_catalog_checks
+
+
+def _dead_cat_1(data, all_text="", lc_active=False, disabled_rules=None):
+    res = _AIRGATE_PREV_CAT(data, all_text, lc_active, disabled_rules)
+    try:
+        return _air_gate_result(res, data)
+    except Exception:
+        return res
+
+
+# -- date parse normalization v2: always (date, meta); period/day-first formats --
+import datetime as _dt2
+
+_DP_MONTHS = {m.lower(): i for i, m in enumerate(
+    ["January", "February", "March", "April", "May", "June", "July",
+     "August", "September", "October", "November", "December"], 1)}
+for _i, _m in enumerate(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul",
+                         "Aug", "Sep", "Sept", "Oct", "Nov", "Dec"], 1):
+    _DP_MONTHS.setdefault(_m.lower(), _i)
+_DP_FORMATS = ("%B %d. %Y", "%B %d, %Y", "%B %d %Y", "%b %d. %Y", "%b %d, %Y",
+               "%b %d %Y", "%d %B %Y", "%d %b %Y", "%d %B. %Y", "%d %b. %Y",
+               "%d-%B-%Y", "%d-%b-%Y", "%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y",
+               "%d.%m.%Y", "%d-%m-%Y", "%m/%d/%Y")
+
+
+def _dp_make(mon, day, year):
+    n = _DP_MONTHS.get(str(mon).lower().rstrip("."))
+    if not n:
+        return None
+    try:
+        return _dt2.date(int(year), n, int(day))
+    except (TypeError, ValueError):
+        return None
+
+
+_DP_PREV_PARSE = _parse_date
+
+
+def _parse_date(value):
+    """Contract: SUCCESS -> tuple (datetime.date, meta); FAILURE -> None.
+    Legacy bare-date returns are wrapped, so tuple-unpacking callers can never
+    crash; month-name-with-period and day-first wording now parse on both
+    scanned and digital text."""
+    try:
+        res = _DP_PREV_PARSE(value)
+    except Exception:
+        res = None
+    if isinstance(res, (tuple, list)) and res:
+        first = res[0]
+        if isinstance(first, _dt2.datetime):
+            first = first.date()
+        if isinstance(first, _dt2.date):
+            return (first, res[1] if len(res) > 1 else "legacy")
+    elif isinstance(res, _dt2.datetime):
+        return (res.date(), "legacy-datetime")
+    elif isinstance(res, _dt2.date):
+        return (res, "legacy-date")
+    s = re.sub(r"\s{2,}", " ", str(value or "").strip())
+    if not s:
+        return None
+    for f in _DP_FORMATS:
+        try:
+            return (_dt2.datetime.strptime(s, f).date(), f)
+        except ValueError:
+            continue
+    m = re.match(r"(?i)^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?[.,]?\s*(\d{4})$", s)
+    if m:
+        d = _dp_make(m.group(1), m.group(2), m.group(3))
+        if d:
+            return (d, "month-first")
+    m = re.match(r"(?i)^(\d{1,2})(?:st|nd|rd|th)?[\s\-/.]+([A-Za-z]{3,9})\.?[\s\-/.]*(\d{4})$", s)
+    if m:
+        d = _dp_make(m.group(2), m.group(1), m.group(3))
+        if d:
+            return (d, "day-first")
+    return None
+
+
+# -- universal date tokenizer v3: separator/order agnostic, calendar-validated --
+import datetime as _dt3
+
+_DP_MON = {}
+for _i, _n in enumerate(["January","February","March","April","May","June","July",
+                         "August","September","October","November","December"], 1):
+    _DP_MON[_n.lower()] = _i
+    _DP_MON[_n[:3].lower()] = _i
+_DP_MON["sept"] = 9
+
+
+def _dp_month(name):
+    return _DP_MON.get(str(name or "").strip().rstrip(".").lower())
+
+
+def _dp_mk(y, m, d):
+    try:
+        return _dt3.date(int(y), int(m), int(d))
+    except (TypeError, ValueError):
+        return None
+
+
+def _dp_year(y):
+    y = int(y)
+    if y < 100:
+        return 2000 + y if y <= 69 else 1900 + y
+    return y
+
+
+def _dp_universal(value):
+    """Any separator, any order, month names or numbers; None if not a real date."""
+    t = re.sub(r"\s+", " ", str(value or "").strip())
+    if not t:
+        return None
+    t = re.sub(r"(?i)\b(\d{1,2})(?:st|nd|rd|th)\b", r"\1", t)
+    t = re.sub(r"\s*,\s*", ", ", t)
+    t = re.sub(r"\s{2,}", " ", t).strip()
+    m = re.fullmatch(r"(\d{4})(\d{2})(\d{2})", t)
+    if m:
+        return _dp_mk(m[1], m[2], m[3])
+    m = re.fullmatch(r"(\d{4})[-/. ](\d{1,2})[-/. ](\d{1,2})", t)
+    if m:
+        return _dp_mk(m[1], m[2], m[3])
+    m = re.fullmatch(r"(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{2,4})", t)
+    if m:
+        a, b, y = int(m[1]), int(m[2]), _dp_year(m[3])
+        if a > 12 and b <= 12:
+            return _dp_mk(y, b, a)
+        if b > 12 and a <= 12:
+            return _dp_mk(y, a, b)
+        return _dp_mk(y, b, a)
+    m = re.fullmatch(r"(?i)([A-Za-z]{3,9})\.?,?\s*(\d{1,2})[.,]?\s*(\d{4})", t)
+    if m:
+        mo = _dp_month(m[1])
+        if mo:
+            return _dp_mk(m[3], mo, m[2])
+    m = re.fullmatch(r"(?i)(\d{1,2})[\s\-/.]*([A-Za-z]{3,9})\.?[\s\-/.]*(\d{2,4})", t)
+    if m:
+        mo = _dp_month(m[2])
+        if mo:
+            return _dp_mk(_dp_year(m[3]), mo, m[1])
+    return None
+
+
+_DP_PREV_V3 = _parse_date
+
+
+def _parse_date(value):
+    """Contract: success -> (datetime.date, numeric_confidence); failure -> None.
+    Legacy results are honoured first; otherwise the universal tokenizer runs."""
+    try:
+        res = _DP_PREV_V3(value)
+    except Exception:
+        res = None
+    d, meta = None, 0.97
+    if isinstance(res, (tuple, list)) and res:
+        d = res[0]
+        if len(res) > 1 and isinstance(res[1], (int, float)):
+            meta = float(res[1])
+    elif isinstance(res, (_dt3.datetime, _dt3.date)):
+        d = res
+    if isinstance(d, _dt3.datetime):
+        d = d.date()
+    if isinstance(d, _dt3.date):
+        return (d, meta)
+    u = _dp_universal(value)
+    return (u, 0.97) if u else None
+
+# -- run_catalog_checks kwargs compatibility --
+# [disabled-chain] _AIRGATE_PREV_CAT_V2 = run_catalog_checks
+
+
+def _dead_cat_2(data, all_text="", lc_active=False, disabled_rules=None, **kwargs):
+    """Accept lc_on as alias for lc_active (self-test compatibility)."""
+    if "lc_on" in kwargs:
+        lc_active = kwargs["lc_on"]
+    res = _AIRGATE_PREV_CAT_V2(data, all_text, lc_active, disabled_rules)
+    try:
+        return _air_gate_result(res, data)
+    except Exception:
+        return res
+
+# -- result shape normalization v1 --
+# [disabled-chain] _NORM_PREV_CAT = run_catalog_checks
+
+
+def _dead_cat_3(data, all_text="", lc_active=False, disabled_rules=None, **kwargs):
+    """Shape contract: every check/error entry carries BOTH 'status' and
+    'type' keys (mirrored), so rules, self-tests and the report builder can
+    read either name without KeyError. lc_on accepted as lc_active alias."""
+    if "lc_on" in kwargs:
+        lc_active = kwargs["lc_on"]
+    res = _NORM_PREV_CAT(data, all_text, lc_active, disabled_rules)
+    try:
+        for c in (res.get("checks") or []):
+            if isinstance(c, dict):
+                c.setdefault("status", c.get("type", "PASS"))
+                c.setdefault("type", c.get("status"))
+        for e in (res.get("errors") or []):
+            if isinstance(e, dict):
+                e.setdefault("type", e.get("status", "CRITICAL_FAIL"))
+                e.setdefault("status", e.get("type"))
+    except Exception:
+        pass
+    return res
+
+# -- RULE_INC_01 authoritative re-evaluation --
+_INC_TERMS = ("EXW","FCA","FAS","FOB","CFR","CIF","CPT","CIP","DAP","DPU","DDP")
+_INC_EXEMPT = {"EXW","DPU","DDP"}
+
+
+def _inc_value(data):
+    for slot in ("invoice","packing_list","bill_of_lading","air_waybill","letter_of_credit"):
+        d = (data or {}).get(slot)
+        if not isinstance(d, dict):
+            continue
+        f = d.get("fields") if isinstance(d.get("fields"), dict) else d
+        v = f.get("incoterms")
+        if isinstance(v, dict):
+            v = v.get("value")
+        if v and str(v).strip():
+            return str(v).strip()
+    return ""
+
+
+def _inc_ok(val):
+    """True = compliant (named place present or exempt term); False = bare term;
+    None = unrecognised wording (leave the original rule verdict untouched)."""
+    s = re.sub(r"(?i)[,;]?\s*INCOTERMS\s*(?:\d{4})?", " ", str(val or ""))
+    s = re.sub(r"(?i)\b20[0-2]\d\b", " ", s)
+    s = re.sub(r"\s{2,}", " ", s).strip(" ,;.")
+    m = re.match(r"(?i)^(" + "|".join(_INC_TERMS) + r")\b(.*)$", s)
+    if not m:
+        return None
+    term, rest = m.group(1).upper(), m.group(2).strip(" ,;.")
+    return True if term in _INC_EXEMPT else bool(rest)
+
+
+# [disabled-chain] _INC_PREV_CAT = run_catalog_checks
+
+
+def _dead_cat_4(data, all_text="", lc_active=False, disabled_rules=None, **kwargs):
+    if "lc_on" in kwargs:
+        lc_active = kwargs["lc_on"]
+    res = _INC_PREV_CAT(data, all_text, lc_active, disabled_rules)
+    try:
+        val = _inc_value(data)
+        verdict = _inc_ok(val) if val else None
+        if (not val) or verdict is True:
+            res["checks"] = [c for c in (res.get("checks") or [])
+                             if str(c.get("code") or c.get("rule_id") or "") != "RULE_INC_01"]
+            res["errors"] = [e for e in (res.get("errors") or [])
+                             if str(e.get("code") or e.get("rule") or "") != "RULE_INC_01"]
+            fails = sum(1 for e in res["errors"] if str(e.get("type", "")).upper() == "CRITICAL_FAIL")
+            warns = sum(1 for e in res["errors"] if str(e.get("type", "")).upper() in ("WARNING", "INFO"))
+            if isinstance(res.get("executive_summary"), dict):
+                res["executive_summary"] = {
+                    "passed": sum(1 for c in res["checks"] if c.get("status") == "PASS"),
+                    "warnings": warns, "failures": fails,
+                    "skipped": sum(1 for c in res["checks"] if c.get("status") == "SKIP")}
+    except Exception:
+        pass
+    return res
+
+# -- disabled kwarg forwarding v2 --
+# [disabled-chain] _DIS_PREV_CAT = run_catalog_checks
+
+
+def _dead_cat_5(data, all_text="", lc_active=False, disabled=None, **kwargs):
+    """Forward the REAL 'disabled' parameter to the engine (older wrappers
+    swallowed it as disabled_rules/**kwargs). 'disabled_rules' kept as alias;
+    'lc_on' as lc_active alias. Locked-rule semantics stay with the engine."""
+    if "lc_on" in kwargs:
+        lc_active = kwargs["lc_on"]
+    if disabled is None:
+        disabled = kwargs.pop("disabled_rules", None)
+    res = _DIS_PREV_CAT(data, all_text, lc_active, disabled)
+    try:
+        dis = {str(x).upper() for x in (disabled or [])}
+        if "RULE_INC_01" in dis:
+            res["checks"] = [c for c in (res.get("checks") or [])
+                             if str(c.get("code") or c.get("rule_id") or "") != "RULE_INC_01"]
+            res["errors"] = [e for e in (res.get("errors") or [])
+                             if str(e.get("code") or e.get("rule") or "") != "RULE_INC_01"]
+    except Exception:
+        pass
+    return res
+
+# -- engine-contract wrapper v3 (lc_on default + locked semantics) --
+_LOCKED_RULES_V3 = frozenset(['RULE_INC_02'])
+
+# [disabled-chain] _ENG_PREV_CAT = run_catalog_checks
+
+
+def _dead_cat_6(data, all_text="", lc_on=True, disabled=None, **kwargs):
+    """Engine contract honoured:
+      * lc_on default True (matches the engine signature)
+      * 'lc_active' accepted as an alias for lc_on
+      * 'disabled_rules' accepted as an alias for disabled
+      * LOCKED rules are stripped from 'disabled' so they always run
+    """
+    if "lc_active" in kwargs:
+        lc_on = kwargs.pop("lc_active")
+    if disabled is None:
+        disabled = kwargs.pop("disabled_rules", None)
+    dis = {str(x).upper() for x in (disabled or [])}
+    dis -= set(_LOCKED_RULES_V3)
+    res = _ENG_PREV_CAT(data, all_text, lc_on, dis)
+    try:
+        if "RULE_INC_01" in dis:
+            res["checks"] = [c for c in (res.get("checks") or [])
+                             if str(c.get("code") or c.get("rule_id") or "") != "RULE_INC_01"]
+            res["errors"] = [e for e in (res.get("errors") or [])
+                             if str(e.get("code") or e.get("rule") or "") != "RULE_INC_01"]
+    except Exception:
+        pass
+    return res
+
+# -- FINAL consolidated catalog wrapper (single chain, engine contract) --
+import datetime as _dtf
+
+
+def _parse_date(value):
+    """Engine contract restored: datetime on success, None on failure."""
+    if isinstance(value, _dtf.datetime):
+        return value
+    if isinstance(value, _dtf.date):
+        return _dtf.datetime(value.year, value.month, value.day)
+    u = _dp_universal(value)
+    return _dtf.datetime(u.year, u.month, u.day) if u else None
+
+
+_CAT_BASE = _base_run_catalog_checks
+
+
+def _is_air_shipment(data, modes):
+    """Two-axis gate: AIR iff an air doc exists and no sea doc. Content-based,
+    so an AWB sitting in the bill_of_lading slot still counts as air."""
+    if not isinstance(data, dict):
+        return False
+    if _doc_text(data, "air_waybill"):
+        return True
+    bl = _doc_text(data, "bill_of_lading")
+    if bl:
+        if re.search(r"(?i)vessel|ocean bill", bl):
+            return False
+        return bool(re.search(r"(?i)air waybill|MAWB|HAWB|airport of|flight", bl))
+    return bool(modes.get("air")) and not bool(modes.get("sea"))
+
+
+def run_catalog_checks(data, all_text="", lc_on=True, disabled=None, **kwargs):
+    """Single entry point: base engine + air gate + verdict completeness.
+    - lc_on default True (engine signature); lc_active/disabled_rules aliases
+    - locked rules can never be disabled
+    - every EXECUTED rule reports a verdict (INC_02 now PASSes explicitly)
+    - checks/errors carry both 'status' and 'type'; errors carry 'code'
+    """
+    if "lc_active" in kwargs:
+        lc_on = kwargs.pop("lc_active")
+    if disabled is None:
+        disabled = kwargs.pop("disabled_rules", None)
+    try:
+        locked = set(locked_master_ids())
+    except Exception:
+        locked = set()
+    dis = {str(x).upper() for x in (disabled or [])} - set(locked)
+    res = _CAT_BASE(data, all_text, lc_on, dis)
+    try:
+        checks = list(res.get("checks") or [])
+        errors = list(res.get("errors") or [])
+        by_msg = {}
+        for c in checks:
+            by_msg.setdefault(str(c.get("message")), str(c.get("code") or c.get("rule_id") or ""))
+        for e in errors:
+            if isinstance(e, dict) and not e.get("code"):
+                e["code"] = by_msg.get(str(e.get("message")), "")
+        res["checks"], res["errors"] = checks, errors
+        try:
+            res = _air_gate_result(res, data)
+        except Exception:
+            pass
+        checks = list(res.get("checks") or [])
+        errors = list(res.get("errors") or [])
+        inc = _gv((data or {}).get("invoice"), "incoterms")
+        if (inc and _is_english(inc) and "RULE_INC_02" not in dis
+                and "RULE_INC_02" not in COVERED
+                and not any(str(c.get("code") or c.get("rule_id") or "") == "RULE_INC_02" for c in checks)):
+            ok = len(inc.split()) >= 2
+            st = "PASS" if ok else "CRITICAL_FAIL"
+            msg = (f"Incoterms '{inc}' states a specific named place (Intro paras 12-20)." if ok
+                   else "Incoterms lacks specific named place (Intro paras 12-20).")
+            checks.append({"rule": "Incoterm place", "rule_id": "RULE_INC_02", "code": "RULE_INC_02",
+                           "field": "Incoterm place", "name": "Incoterm place",
+                           "status": st, "message": msg, "confidence": 1.0})
+            if st == "CRITICAL_FAIL":
+                errors.append({"rule": "Incoterm place", "code": "RULE_INC_02", "field": "Incoterm place",
+                               "type": st, "message": msg, "confidence": 1.0})
+        for c in checks:
+            if isinstance(c, dict):
+                c.setdefault("status", c.get("type", "PASS"))
+                c.setdefault("type", c.get("status"))
+        for e in errors:
+            if isinstance(e, dict):
+                e.setdefault("type", e.get("status", "CRITICAL_FAIL"))
+                e.setdefault("status", e.get("type"))
+        pa = sum(1 for c in checks if c.get("status") == "PASS")
+        wa = sum(1 for c in checks if c.get("status") == "WARNING")
+        fa = sum(1 for c in checks if c.get("status") == "CRITICAL_FAIL")
+        sk = sum(1 for c in checks if c.get("status") == "SKIP")
+        res["checks"], res["errors"], res["skipped"] = checks, errors, sk
+        res["executive_summary"] = {"passed": pa, "warnings": wa, "failures": fa, "skipped": sk}
+    except Exception:
+        pass
+    return res
+
+
+# ===== SAFE APPEND v7: strict B/L gate for MC99/Air rules in catalog =====
+
+def _s7rc_has_bl_doc(data):
+    if not isinstance(data, dict):
+        return False
+    bl = data.get("bill_of_lading")
+    if not isinstance(bl, dict):
+        return False
+    if str(bl.get("document_type") or "").upper() == "BILL_OF_LADING":
+        return True
+    f = bl.get("fields") if isinstance(bl.get("fields"), dict) else bl
+    if not isinstance(f, dict):
+        return False
+    for k in ("bl_number", "container_number", "seal_number", "vessel_name", "voyage_number"):
+        e = f.get(k)
+        if isinstance(e, dict) and e.get("value"):
+            return True
+    return False
+
+
+def _s7rc_is_air_code(code):
+    cu = str(code or "").upper()
+    if "MC99" in cu:
+        return True
+    if "AWB" in cu or "MAWB" in cu or "HAWB" in cu:
+        return True
+    if "AIR_WAYBILL" in cu or "AIRWAY" in cu:
+        return True
+    if "AIRPORT_OF" in cu or "CHARGEABLE_WEIGHT" in cu:
+        return True
+    return False
+
+
+_S7RC_PREV_RUN_CATALOG = run_catalog_checks
+
+
+def run_catalog_checks(extracted, all_text="", *args, **kwargs):
+    result = _S7RC_PREV_RUN_CATALOG(extracted, all_text, *args, **kwargs)
+    try:
+        if isinstance(result, dict) and isinstance(result.get("checks"), list):
+            if _s7rc_has_bl_doc(extracted):
+                for c in result["checks"]:
+                    rid = c.get("rule_id") or c.get("code")
+                    if _s7rc_is_air_code(rid) and c.get("status") not in ("PASS", "SKIP"):
+                        c["status"] = "SKIP"
+                        c["message"] = ("transport_mode_mismatch: SEA shipment "
+                                        "(B/L present) - MC99/Air rule skipped.")
+                passed = sum(1 for c in result["checks"] if c["status"] == "PASS")
+                warnings = sum(1 for c in result["checks"] if c["status"] == "WARNING")
+                failures = sum(1 for c in result["checks"] if c["status"] == "CRITICAL_FAIL")
+                skipped = sum(1 for c in result["checks"] if c["status"] == "SKIP")
+                result["skipped"] = skipped
+                result["executive_summary"] = {"passed": passed, "warnings": warnings,
+                                                "failures": failures, "skipped": skipped}
+                result["errors"] = [
+                    {"rule": c.get("rule", rid), "field": c.get("field", rid),
+                     "type": c["status"], "message": c["message"], "confidence": 1.0,
+                     "cite": c.get("cite", {})}
+                    for c in result["checks"]
+                    if c["status"] in ("WARNING", "CRITICAL_FAIL")
+                    for rid in [c.get("rule_id") or c.get("code")]
+                ]
+    except Exception as exc:
+        logger.warning("[catalog] source=s7rc confidence=0.00 decision_reason=%s | skipped", exc)
+    return result
+# ===== END SAFE APPEND v7 =====
+
+
+# -- unified transport mode v1: single source of truth (mandated semantics) --
+try:
+    from . import transport_mode as _TM
+except Exception:
+    try:
+        import transport_mode as _TM
+    except Exception:
+        _TM = None
+
+if _TM is not None:
+    def _ag_is_air(data):
+        return _TM.is_air_shipment(data)
+
+    def _is_air(data):
+        return _TM.is_air_shipment(data)
+
+    def is_air_shipment(data):
+        return _TM.is_air_shipment(data)
+
+    def _is_air_shipment(data, modes=None):
+        return _TM.is_air_shipment(data)
+
+    def _ag_is_sea(data):
+        return _TM.is_sea_shipment(data)
+
+    def _is_sea(data):
+        return _TM.is_sea_shipment(data)
+
+    def is_sea_shipment(data):
+        return _TM.is_sea_shipment(data)
+
+    def _is_sea_shipment(data, modes=None):
+        return _TM.is_sea_shipment(data)
+
+_TM_PREV_CAT = run_catalog_checks
+
+
+def run_catalog_checks(data, all_text="", lc_on=True, disabled=None, **kwargs):
+    res = _TM_PREV_CAT(data, all_text, lc_on, disabled, **kwargs)
+    if _TM is None:
+        return res
+    try:
+        return _TM.reconcile(res, data,
+                             lambda clean: _TM_PREV_CAT(clean, all_text, lc_on, disabled, **kwargs))
+    except Exception:
+        return res
+
+# -- report 51e434bc: ISBP_19 presentation proxy --
+import datetime as _dt51
+_R51_PREV_CAT = run_catalog_checks
+
+
+def _r51_gv(data, doc, key):
+    d = (data or {}).get(doc) or {}
+    f = d.get(key)
+    if f is None and isinstance(d.get("fields"), dict):
+        f = d["fields"].get(key)
+    v = f.get("value") if isinstance(f, dict) else f
+    return "" if v in (None, "MISSING") else str(v).strip()
+
+
+def _r51_date(x):
+    r = _parse_date(x)
+    if isinstance(r, tuple):
+        return r[0] if r else None
+    return r
+
+
+def run_catalog_checks(data, all_text="", lc_on=True, disabled=None, **kwargs):
+    """ISBP_19 must execute on every L/C batch: when presentation_date is
+    absent, fall back to B/L-on-board / invoice date, then analysis date.
+    No threshold changes; only a SKIP is upgraded to a real verdict."""
+    res = _R51_PREV_CAT(data, all_text, lc_on, disabled, **kwargs)
+    try:
+        if not lc_on or not isinstance(res, dict):
+            return res
+        checks = list(res.get("checks") or [])
+        idx = next((i for i, c in enumerate(checks)
+                    if str(c.get("code") or c.get("rule_id") or "") == "ISBP_19_BEFORE_EXPIRY"
+                    and str(c.get("status")) == "SKIP"), None)
+        if idx is None:
+            return res
+        p = _r51_date(_r51_gv(data, "invoice", "presentation_date")
+                      or _r51_gv(data, "bill_of_lading", "presentation_date"))
+        src = "presentation date"
+        if p is None:
+            p = _r51_date(_r51_gv(data, "bill_of_lading", "bl_date")
+                          or _r51_gv(data, "invoice", "invoice_date"))
+            src = "B/L-on-board/invoice date as presentation proxy"
+        if p is None:
+            p = _dt51.datetime.now()
+            src = "analysis date as presentation proxy"
+        e = _r51_date(_r51_gv(data, "letter_of_credit", "expiry_date")
+                      or _r51_gv(data, "invoice", "expiry_date"))
+        if e is None:
+            return res
+        c = dict(checks[idx])
+        if p <= e:
+            c["status"] = "PASS"
+            c["message"] = f"Presentation ({src}) before LC expiry (UCP 600 Art 6(e))."
+        else:
+            c["status"] = "CRITICAL_FAIL"
+            c["message"] = f"Presentation ({src}) after LC expiry (UCP 600 Art 6(e))."
+        checks[idx] = c
+        errors = list(res.get("errors") or [])
+        if c["status"] == "CRITICAL_FAIL":
+            errors.append({"rule": c.get("rule"), "field": c.get("field"),
+                           "type": "CRITICAL_FAIL", "message": c["message"],
+                           "confidence": 1.0, "code": "ISBP_19_BEFORE_EXPIRY"})
+        pa = sum(1 for x in checks if x.get("status") == "PASS")
+        wa = sum(1 for x in checks if x.get("status") == "WARNING")
+        fa = sum(1 for x in checks if x.get("status") == "CRITICAL_FAIL")
+        sk = sum(1 for x in checks if x.get("status") == "SKIP")
+        res = dict(res)
+        res["checks"], res["errors"], res["skipped"] = checks, errors, sk
+        res["executive_summary"] = {"passed": pa, "warnings": wa, "failures": fa, "skipped": sk}
+    except Exception:
+        pass
+    return res
+
+# -- UCP_05: uppercase carrier-signature recognition (additive) --
+_RC_SIG = re.compile(
+    r"(?i)\b(?:SIGNED\s+(?:FOR\s+AND\s+)?ON\s+BEHALF\s+OF|SIGNED\s+BY|"
+    r"AS\s+CARRIER|AS\s+AGENT\s+FOR\s+(?:THE\s+)?CARRIER)\b")
+_RC_PREV_CAT = run_catalog_checks
+
+
+def run_catalog_checks(data, all_text="", lc_on=True, disabled=None, **kwargs):
+    """Recognition only: an explicitly signed carrier block (any case) satisfies
+    UCP_05. No threshold, severity or other rule is altered."""
+    res = _RC_PREV_CAT(data, all_text, lc_on, disabled, **kwargs)
+    try:
+        if not isinstance(res, dict):
+            return res
+        blob = str(all_text or "")
+        d = data if isinstance(data, dict) else {}
+        bl = d.get("bill_of_lading") or {}
+        blf = bl.get("fields") if isinstance(bl.get("fields"), dict) else bl
+        for k in ("signed_by", "clean_on_board", "carrier_name"):
+            v = (blf or {}).get(k)
+            blob += "\n" + (str(v.get("value")) if isinstance(v, dict) else str(v or ""))
+        if not _RC_SIG.search(blob):
+            return res
+        checks = list(res.get("checks") or [])
+        idx = next((i for i, c in enumerate(checks)
+                    if str(c.get("code") or c.get("rule_id") or "").upper() == "UCP_05_BL_SIGNED"
+                    and str(c.get("status")).upper() != "PASS"), None)
+        if idx is None:
+            return res
+        c = dict(checks[idx])
+        c["status"] = "PASS"
+        c["message"] = "B/L signed for and on behalf of the carrier (signature block present)."
+        checks[idx] = c
+        errs = [e for e in (res.get("errors") or [])
+                if str(e.get("code") or e.get("rule_id") or "").upper() != "UCP_05_BL_SIGNED"]
+        res = dict(res)
+        res["checks"], res["errors"] = checks, errs
+        if isinstance(res.get("executive_summary"), dict):
+            es = dict(res["executive_summary"])
+            es["passed"] = sum(1 for x in checks if str(x.get("status")).upper() == "PASS")
+            es["failures"] = sum(1 for x in checks if str(x.get("status")).upper() in ("CRITICAL_FAIL", "FAIL"))
+            es["warnings"] = sum(1 for x in checks if str(x.get("status")).upper() == "WARNING")
+            es["skipped"] = sum(1 for x in checks if str(x.get("status")).upper() == "SKIP")
+            res["executive_summary"] = es
+    except Exception:
+        pass
+    return res
+
+# -- UCP05 signature + ISBP19 proxy + 44C late shipment --
+_RC_SIG = re.compile(r"(?i)\bSIGNED\s+(?:FOR\s+AND\s+)?ON\s+BEHALF\s+OF\b|\bAS\s+CARRIER\b|\bSIGNED\s+BY\b")
+_RC_PREV = run_catalog_checks
+
+
+def _rc_date(x):
+    try:
+        r = _parse_date(x)
+        return (r[0] if isinstance(r, tuple) else r)
+    except Exception:
+        return None
+
+
+def _rc_gv(data, doc, key):
+    d = (data or {}).get(doc) or {}
+    f = d.get("fields") if isinstance(d.get("fields"), dict) else d
+    v = (f or {}).get(key)
+    return str(v.get("value") if isinstance(v, dict) else v or "").strip()
+
+
+def run_catalog_checks(data, all_text="", lc_on=True, disabled=None, **kwargs):
+    res = _RC_PREV(data, all_text, lc_on, disabled, **kwargs)
+    try:
+        if not isinstance(res, dict):
+            return res
+        checks = list(res.get("checks") or [])
+        errors = list(res.get("errors") or [])
+        blob = str(all_text or "") + "\n" + _rc_gv(data, "bill_of_lading", "signed_by")
+        changed = False
+        if _RC_SIG.search(blob):
+            i = next((k for k, c in enumerate(checks)
+                      if str(c.get("code") or "").upper() == "UCP_05_BL_SIGNED"
+                      and str(c.get("status")).upper() != "PASS"), None)
+            if i is not None:
+                c = dict(checks[i]); c["status"] = "PASS"
+                c["message"] = "B/L signed for and on behalf of the carrier (UCP 600 Art 20(a)(i))."
+                checks[i] = c
+                errors = [e for e in errors if str(e.get("code") or "").upper() != "UCP_05_BL_SIGNED"]
+                changed = True
+        if lc_on:
+            e = _rc_date(_rc_gv(data, "letter_of_credit", "expiry_date"))
+            i = next((k for k, c in enumerate(checks)
+                      if str(c.get("code") or "").upper() == "ISBP_19_BEFORE_EXPIRY"
+                      and str(c.get("status")).upper() == "SKIP"), None)
+            if i is not None and e:
+                p = (_rc_date(_rc_gv(data, "invoice", "presentation_date"))
+                     or _rc_date(_rc_gv(data, "bill_of_lading", "bl_date"))
+                     or _rc_date(_rc_gv(data, "invoice", "invoice_date")))
+                if p:
+                    c = dict(checks[i])
+                    ok = p <= e
+                    c["status"] = "PASS" if ok else "CRITICAL_FAIL"
+                    c["message"] = ("Presentation within LC expiry (ISBP 745)." if ok
+                                    else "Presentation after LC expiry (UCP 600 Art 6(e)).")
+                    checks[i] = c
+                    if not ok:
+                        errors.append({"code": "ISBP_19_BEFORE_EXPIRY", "rule": "Presentation vs Expiry",
+                                       "type": "CRITICAL_FAIL", "message": c["message"], "confidence": 1.0})
+                    changed = True
+            ls = _rc_date(_rc_gv(data, "letter_of_credit", "latest_shipment_date"))
+            ob = (_rc_date(_rc_gv(data, "bill_of_lading", "clean_on_board_date"))
+                  or _rc_date(_rc_gv(data, "bill_of_lading", "bl_date")))
+            if ls and ob and not any(str(c.get("code") or "").upper() == "UCP_16_LATEST_SHIPMENT" for c in checks):
+                late = ob > ls
+                msg = ("Shipped on board %s after latest shipment date %s (UCP 600 Art 14/20)."
+                       % (ob, ls)) if late else ("On-board %s within latest shipment date %s." % (ob, ls))
+                checks.append({"code": "UCP_16_LATEST_SHIPMENT", "rule": "Latest Shipment Date",
+                               "field": "latest_shipment_date",
+                               "status": "CRITICAL_FAIL" if late else "PASS",
+                               "message": msg, "confidence": 1.0})
+                if late:
+                    errors.append({"code": "UCP_16_LATEST_SHIPMENT", "rule": "Latest Shipment Date",
+                                   "type": "CRITICAL_FAIL", "message": msg, "confidence": 1.0})
+                changed = True
+        if not changed:
+            return res
+        out = dict(res)
+        out["checks"], out["errors"] = checks, errors
+        fails = sum(1 for c in checks if str(c.get("status")).upper() in ("CRITICAL_FAIL", "FAIL"))
+        warns = sum(1 for c in checks if str(c.get("status")).upper() == "WARNING")
+        if isinstance(out.get("executive_summary"), dict):
+            es = dict(out["executive_summary"])
+            es["failures"], es["warnings"] = fails, warns
+            es["passed"] = sum(1 for c in checks if str(c.get("status")).upper() == "PASS")
+            es["skipped"] = sum(1 for c in checks if str(c.get("status")).upper() == "SKIP")
+            out["executive_summary"] = es
+        out["skipped"] = sum(1 for c in checks if str(c.get("status")).upper() == "SKIP")
+        if "status" in out:
+            out["status"] = "FAILED" if fails else ("REVIEW" if warns else "PASSED")
+        if "risk_score" in out:
+            out["risk_score"] = min(100, fails * 30 + warns * 10)
+        return out
+    except Exception:
+        return res
+

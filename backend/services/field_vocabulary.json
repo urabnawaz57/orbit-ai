@@ -1,0 +1,1588 @@
+{
+ "version": 2,
+ "master_negative": [
+  "VAT",
+  "GST",
+  "TIN",
+  "IEC",
+  "HSN",
+  "SAC",
+  "PO",
+  "PR",
+  "SO",
+  "Contract",
+  "LC",
+  "L/C",
+  "Credit",
+  "Booking",
+  "Container",
+  "Seal",
+  "IMO",
+  "MMSI",
+  "FAX",
+  "TEL",
+  "PHONE",
+  "EMAIL",
+  "Reg",
+  "Registration",
+  "License",
+  "Permit",
+  "Certificate",
+  "CBM",
+  "Qty",
+  "Unit",
+  "Price",
+  "Rate",
+  "Tax",
+  "Duty",
+  "Discount",
+  "Subtotal",
+  "Total",
+  "Net",
+  "Gross",
+  "Weight",
+  "Volume",
+  "Marks",
+  "Ref",
+  "Reference"
+ ],
+ "bleed": {
+  "total_amount": [
+   "Unit Price",
+   "Tax",
+   "Discount",
+   "Subtotal"
+  ],
+  "lc_amount": [
+   "Unit Price",
+   "Tax",
+   "Discount",
+   "Subtotal"
+  ],
+  "invoice_date": [
+   "Delivery",
+   "Shipment",
+   "Expiry",
+   "Valid Until",
+   "Maturity"
+  ]
+ },
+ "company_suffixes": [
+  "LTD",
+  "LIMITED",
+  "LLC",
+  "INC",
+  "INCORPORATED",
+  "CORP",
+  "CORPORATION",
+  "COMPANY",
+  "CO",
+  "PLC",
+  "LLP",
+  "GMBH",
+  "AG",
+  "KG",
+  "OHG",
+  "SE",
+  "S.A.",
+  "S.A.R.L",
+  "S.A.S",
+  "S.C.I",
+  "S.P.A.",
+  "S.R.L.",
+  "S.L.",
+  "S.N.C",
+  "B.V.",
+  "N.V.",
+  "BV",
+  "NV",
+  "OY",
+  "AB",
+  "AS",
+  "A/S",
+  "APS",
+  "PVT",
+  "PVT LTD",
+  "SDN BHD",
+  "BHD",
+  "SDN",
+  "A.S.",
+  "A.Ş.",
+  "SAN.",
+  "TIC.",
+  "LTD. ŞTİ.",
+  "SP. Z O.O.",
+  "S.K.A.",
+  "OOO",
+  "OAO",
+  "ZAO",
+  "PAO",
+  "AO",
+  "K.K.",
+  "G.K.",
+  "Y.K.",
+  "株式会社",
+  "有限会社",
+  "有限公司",
+  "股份有限公司",
+  "ذ.م.م",
+  "ش.م.ح",
+  "شركة",
+  "مؤسسة",
+  "S.A.L",
+  "EST.",
+  "FZE",
+  "FZCO",
+  "LTDA",
+  "EIRELI",
+  "ME",
+  "SAC",
+  "PT",
+  "CV",
+  "PERSERO",
+  "CÔNG TY TNHH",
+  "CO., LTD",
+  "CORP.",
+  "& CO.",
+  "JSC",
+  "PJSC",
+  "TBK"
+ ],
+ "fields": {
+  "invoice_number": {
+   "family": "code",
+   "aliases": [
+    "Invoice No",
+    "Invoice Number",
+    "Invoice #",
+    "Inv No",
+    "Inv. No",
+    "Bill No",
+    "Doc No",
+    "Reference No",
+    "Ref No",
+    "Comm. Inv. No",
+    "Proforma No",
+    "Tax Inv No",
+    "发票号码",
+    "請求書番号",
+    "رقم الفاتورة",
+    "Número de factura",
+    "Numéro de facture",
+    "Rechnungsnummer",
+    "Nomor faktur",
+    "Fatura No"
+   ],
+   "negatives": [
+    "Contract No",
+    "Exporter Ref",
+    "Exporter Reference",
+    "GST No",
+    "IEC",
+    "PO No",
+    "TIN",
+    "VAT No"
+   ]
+  },
+  "invoice_date": {
+   "family": "date",
+   "aliases": [
+    "Invoice Date",
+    "Date",
+    "Dated",
+    "Doc Date",
+    "Issue Date",
+    "Billing Date",
+    "Inv Date",
+    "Date of Issue",
+    "日期",
+    "日付",
+    "التاريخ",
+    "Fecha",
+    "Datum",
+    "Data",
+    "Tanggal",
+    "Tarih"
+   ],
+   "negatives": [
+    "Delivery",
+    "Delivery Date",
+    "Expiry",
+    "Expiry Date",
+    "Maturity",
+    "Shipment",
+    "Shipment Date",
+    "Valid Until"
+   ]
+  },
+  "seller_name": {
+   "family": "party",
+   "aliases": [
+    "Seller",
+    "Exporter",
+    "Shipper",
+    "Beneficiary",
+    "Supplier",
+    "Vendor",
+    "Manufacturer",
+    "Consignor",
+    "Drawer",
+    "Party A",
+    "卖方",
+    "出口商",
+    "輸出者",
+    "البائع",
+    "Vendedor",
+    "Exportador",
+    "Vendeur",
+    "Exportateur",
+    "Verkäufer",
+    "Penjual",
+    "Satıcı"
+   ],
+   "negatives": [
+    "Buyer",
+    "Carrier",
+    "Exporter Ref",
+    "Forwarder",
+    "Importer",
+    "Notify Party"
+   ]
+  },
+  "buyer_name": {
+   "family": "party",
+   "aliases": [
+    "Buyer",
+    "Importer",
+    "Applicant",
+    "Receiver",
+    "Customer",
+    "Ordered By",
+    "Bill To",
+    "Sold To",
+    "Party B",
+    "Drawee",
+    "买方",
+    "輸入者",
+    "المشتري",
+    "Comprador",
+    "Acheteur",
+    "Käufer",
+    "Pembeli",
+    "Alıcı"
+   ],
+   "negatives": [
+    "Carrier",
+    "Exporter",
+    "Exporter Ref",
+    "Seller"
+   ]
+  },
+  "consignee": {
+   "family": "party",
+   "aliases": [
+    "Consignee",
+    "Consigned To",
+    "To Order",
+    "收货人",
+    "荷受人",
+    "المرسل إليه",
+    "Consignatario",
+    "Consignataire",
+    "Empfänger",
+    "Penerima",
+    "Alıcı"
+   ],
+   "negatives": [
+    "Notify Party",
+    "Shipper"
+   ]
+  },
+  "shipper_name": {
+   "family": "party",
+   "aliases": [
+    "Shipper",
+    "Consignor",
+    "Exporter",
+    "Sender",
+    "发货人",
+    "荷送人",
+    "الشاحن",
+    "Remitente",
+    "Expéditeur",
+    "Versender",
+    "Pengirim",
+    "Gönderici"
+   ],
+   "negatives": [
+    "Consignee",
+    "Notify Party"
+   ]
+  },
+  "notify_party": {
+   "family": "party",
+   "aliases": [
+    "Notify Party",
+    "Notify",
+    "Party to be notified",
+    "通知方",
+    "着荷通知先",
+    "طرف الإخطار",
+    "Notificar",
+    "Notifier",
+    "Pihak yang diberitahu",
+    "İhbar tarafı"
+   ],
+   "negatives": [
+    "Applicant",
+    "Beneficiary"
+   ]
+  },
+  "applicant": {
+   "family": "party",
+   "aliases": [
+    "Applicant",
+    "Account Party",
+    "Ordering Customer",
+    "Bill To",
+    "申请人",
+    "依頼人",
+    "الطالب",
+    "Ordenante",
+    "Demandeur",
+    "Auftraggeber",
+    "Pemohon",
+    "Amir"
+   ],
+   "negatives": [
+    "Beneficiary",
+    "Carrier",
+    "Notify Party"
+   ]
+  },
+  "beneficiary": {
+   "family": "party",
+   "aliases": [
+    "Beneficiary",
+    "Supplier",
+    "Drawer",
+    "受益人",
+    "受益者",
+    "المستفيد",
+    "Beneficiario",
+    "Bénéficiaire",
+    "Begünstigter",
+    "Lehtar"
+   ],
+   "negatives": [
+    "Applicant",
+    "Carrier",
+    "Notify Party"
+   ]
+  },
+  "port_of_loading": {
+   "family": "place",
+   "aliases": [
+    "Port of Loading",
+    "POL",
+    "Airport of Departure",
+    "Place of Receipt",
+    "Origin Port",
+    "Loading Port",
+    "装运港",
+    "積出港",
+    "ميناء الشحن",
+    "Puerto de carga",
+    "Port de chargement",
+    "Verladehafen",
+    "Pelabuhan muat",
+    "Yükleme limanı"
+   ],
+   "negatives": [
+    "Destination",
+    "Final Delivery",
+    "Port of Discharge",
+    "Via"
+   ]
+  },
+  "port_of_discharge": {
+   "family": "place",
+   "aliases": [
+    "Port of Discharge",
+    "POD",
+    "Airport of Destination",
+    "Place of Delivery",
+    "Final Destination",
+    "Discharge Port",
+    "Destination",
+    "目的港",
+    "揚港",
+    "ميناء التفريغ",
+    "Puerto de descarga",
+    "Port de déchargement",
+    "Löschhafen",
+    "Pelabuhan bongkar",
+    "Boşaltma limanı"
+   ],
+   "negatives": [
+    "Origin",
+    "Place of Receipt",
+    "Port of Loading",
+    "Via"
+   ]
+  },
+  "country_of_origin": {
+   "family": "place",
+   "aliases": [
+    "Country of Origin",
+    "Origin",
+    "Made in",
+    "Product of",
+    "COO",
+    "原产国",
+    "原産国",
+    "بلد المنشأ",
+    "País de origen",
+    "Pays d'origine",
+    "Ursprungsland",
+    "Negara asal",
+    "Menşe ülke"
+   ],
+   "negatives": [
+    "Country of Destination",
+    "Port of Loading"
+   ]
+  },
+  "country_of_destination": {
+   "family": "place",
+   "aliases": [
+    "Country of Destination",
+    "Country of final destination",
+    "Final Destination",
+    "Destination Country",
+    "目的国",
+    "بلد المقصد",
+    "País de destino",
+    "Bestimmungsland",
+    "Varış ülkesi"
+   ],
+   "negatives": [
+    "Country of Origin"
+   ]
+  },
+  "country_of_export": {
+   "family": "place",
+   "aliases": [
+    "Country of Export",
+    "Shipped From",
+    "Export Country"
+   ],
+   "negatives": [
+    "Country of Import"
+   ]
+  },
+  "country_of_import": {
+   "family": "place",
+   "aliases": [
+    "Country of Import",
+    "Shipped To",
+    "Import Country"
+   ],
+   "negatives": [
+    "Country of Export"
+   ]
+  },
+  "airport_of_departure": {
+   "family": "place",
+   "aliases": [
+    "Airport of Departure",
+    "Departure Airport",
+    "Origin Airport",
+    "起飞机场",
+    "出発空港",
+    "مطار المغادرة",
+    "Aéroport de départ",
+    "Abflughafen",
+    "Bandara keberangkatan"
+   ],
+   "negatives": [
+    "Airport of Destination",
+    "Flight No",
+    "Routing"
+   ]
+  },
+  "airport_of_destination": {
+   "family": "place",
+   "aliases": [
+    "Airport of Destination",
+    "Destination Airport",
+    "Final Destination Airport",
+    "到达机场",
+    "到着空港",
+    "مطار الوصول",
+    "Aéroport de destination",
+    "Zielflughafen",
+    "Bandara tujuan"
+   ],
+   "negatives": [
+    "Airport of Departure",
+    "Routing"
+   ]
+  },
+  "gross_weight": {
+   "family": "weight",
+   "aliases": [
+    "Gross Weight",
+    "G.W.",
+    "G.W",
+    "Gr. Wt",
+    "Gr.Wt",
+    "Gross Wt",
+    "Total Gross Weight",
+    "Total Wt",
+    "Gross",
+    "毛重",
+    "総重量",
+    "الوزن الإجمالي",
+    "Peso bruto",
+    "Poids brut",
+    "Bruttogewicht",
+    "Berat kotor",
+    "Brüt ağırlık"
+   ],
+   "negatives": [
+    "CBM",
+    "Chargeable Weight",
+    "Dimensions",
+    "Measurement",
+    "Tare Weight",
+    "Volume"
+   ]
+  },
+  "net_weight": {
+   "family": "weight",
+   "aliases": [
+    "Net Weight",
+    "N.W.",
+    "N.W",
+    "Nt. Wt",
+    "Nt.Wt",
+    "Net Wt",
+    "Total Net Weight",
+    "Net",
+    "净重",
+    "正味重量",
+    "الوزن الصافي",
+    "Peso neto",
+    "Poids net",
+    "Nettogewicht",
+    "Berat bersih",
+    "Net ağırlık"
+   ],
+   "negatives": [
+    "CBM",
+    "Chargeable Weight",
+    "Dimensions",
+    "Tare Weight",
+    "Volume"
+   ]
+  },
+  "chargeable_weight": {
+   "family": "weight",
+   "aliases": [
+    "Chargeable Weight",
+    "Volume Weight",
+    "Chg Wt",
+    "As Agreed",
+    "计费重量",
+    "الوزن المحتسب",
+    "Peso facturable",
+    "Poids taxable",
+    "Gebührengewicht"
+   ],
+   "negatives": [
+    "Gross Weight",
+    "Net Weight",
+    "Tare Weight"
+   ]
+  },
+  "weight_unit": {
+   "family": "unit",
+   "aliases": [
+    "Weight Unit",
+    "KGS",
+    "LBS",
+    "MT",
+    "TONS",
+    "KG",
+    "KILOS",
+    "POUNDS",
+    "M/T",
+    "重量单位",
+    "وحدة الوزن",
+    "Unidad",
+    "Einheit",
+    "Birim"
+   ],
+   "negatives": [
+    "CBM",
+    "Dimensions",
+    "Volume"
+   ]
+  },
+  "cbm": {
+   "family": "volume",
+   "aliases": [
+    "CBM",
+    "Cubic Meters",
+    "Cubic Metres",
+    "Volume",
+    "Measurement",
+    "M3",
+    "体积",
+    "الحجم",
+    "Volumen",
+    "Volume",
+    "Hacim"
+   ],
+   "negatives": [
+    "Gross Weight",
+    "Qty",
+    "Weight"
+   ]
+  },
+  "cbm_per_carton": {
+   "family": "volume",
+   "aliases": [
+    "CBM per Carton",
+    "Volume per Pkg",
+    "CBM/Carton"
+   ],
+   "negatives": [
+    "Total CBM"
+   ]
+  },
+  "dimensions": {
+   "family": "text",
+   "aliases": [
+    "Dimensions",
+    "L x W x H",
+    "Size"
+   ],
+   "negatives": [
+    "CBM",
+    "Weight"
+   ]
+  },
+  "number_of_packages": {
+   "family": "count",
+   "aliases": [
+    "Number of Packages",
+    "No. of Packages",
+    "Total Packages",
+    "Packages",
+    "Pkgs",
+    "PKG",
+    "Cartons",
+    "CTNS",
+    "Total CTNS",
+    "Say Total",
+    "件数",
+    "عدد الطرود",
+    "Nombre de bultos",
+    "Anzahl Packstücke",
+    "Jumlah kemasan"
+   ],
+   "negatives": [
+    "Gross Weight",
+    "Number of Copies",
+    "Quantity",
+    "Unit Price"
+   ]
+  },
+  "quantity": {
+   "family": "count",
+   "aliases": [
+    "Quantity",
+    "Qty",
+    "Q'ty",
+    "Total Quantity",
+    "Total Pkgs",
+    "数量",
+    "الكمية",
+    "Cantidad",
+    "Quantité",
+    "Menge",
+    "Jumlah",
+    "Miktar"
+   ],
+   "negatives": [
+    "Gross Weight",
+    "Unit Price",
+    "Volume"
+   ]
+  },
+  "number_of_units": {
+   "family": "count",
+   "aliases": [
+    "Number of Units",
+    "Units",
+    "PCS",
+    "Pieces",
+    "個数",
+    "عدد الوحدات",
+    "Unidades",
+    "Stück",
+    "Adet"
+   ],
+   "negatives": []
+  },
+  "unit_price": {
+   "family": "money",
+   "aliases": [
+    "Unit Price",
+    "Price per Unit",
+    "U/P",
+    "U/PRICE",
+    "Rate per Unit",
+    "单价",
+    "単価",
+    "سعر الوحدة",
+    "Precio unitario",
+    "Prix unitaire",
+    "Stückpreis",
+    "Harga satuan",
+    "Birim fiyat"
+   ],
+   "negatives": [
+    "Discount",
+    "Tax Rate",
+    "Total Amount"
+   ]
+  },
+  "line_amount": {
+   "family": "money",
+   "aliases": [
+    "Amount",
+    "Extended Amount",
+    "Line Value",
+    "Line Amount",
+    "金额",
+    "المبلغ",
+    "Importe",
+    "Montant",
+    "Betrag",
+    "Tutar"
+   ],
+   "negatives": [
+    "Grand Total",
+    "Total Invoice Value"
+   ]
+  },
+  "total_amount": {
+   "family": "money",
+   "aliases": [
+    "Total Amount",
+    "Total Invoice Value",
+    "Grand Total",
+    "Say Total",
+    "Invoice Total",
+    "Total Value",
+    "Total Declared Value",
+    "总金额",
+    "合计",
+    "合計金額",
+    "المبلغ الإجمالي",
+    "Importe total",
+    "Montant total",
+    "Gesamtbetrag",
+    "Toplam tutar"
+   ],
+   "negatives": [
+    "Discount",
+    "Subtotal",
+    "Tax",
+    "Tax Amount",
+    "Unit Price"
+   ]
+  },
+  "lc_amount": {
+   "family": "money",
+   "aliases": [
+    "Credit Amount",
+    "L/C Value",
+    "LC Amount",
+    "Amount",
+    "信用证金额",
+    "مبلغ الاعتماد",
+    "Importe del crédito",
+    "Montant du crédit",
+    "Akkreditivbetrag"
+   ],
+   "negatives": [
+    "Discount",
+    "Invoice Amount",
+    "Invoice Total",
+    "Subtotal",
+    "Tax",
+    "Unit Price"
+   ]
+  },
+  "net_total": {
+   "family": "money",
+   "aliases": [
+    "Net Total",
+    "Net Amount"
+   ],
+   "negatives": [
+    "Gross Total"
+   ]
+  },
+  "gross_total": {
+   "family": "money",
+   "aliases": [
+    "Gross Total",
+    "Gross Amount"
+   ],
+   "negatives": [
+    "Net Total"
+   ]
+  },
+  "tax_amount": {
+   "family": "money",
+   "aliases": [
+    "Tax",
+    "VAT",
+    "GST",
+    "Duty",
+    "Sales Tax",
+    "Tax Amount"
+   ],
+   "negatives": [
+    "Total Amount"
+   ]
+  },
+  "discount": {
+   "family": "money",
+   "aliases": [
+    "Discount",
+    "Less: Discount",
+    "Rebate",
+    "Discount Amount"
+   ],
+   "negatives": [
+    "Total Amount"
+   ]
+  },
+  "freight_amount": {
+   "family": "money",
+   "aliases": [
+    "Freight Amount",
+    "Ocean Freight",
+    "Air Freight",
+    "Freight Cost"
+   ],
+   "negatives": [
+    "Total Amount"
+   ]
+  },
+  "insurance_amount": {
+   "family": "money",
+   "aliases": [
+    "Insurance Amount",
+    "CIF Value",
+    "Cover",
+    "Insured Value"
+   ],
+   "negatives": [
+    "Freight",
+    "Total"
+   ]
+  },
+  "currency": {
+   "family": "currency",
+   "aliases": [
+    "Currency",
+    "ISO Code",
+    "Currency Code",
+    "USD",
+    "EUR",
+    "GBP",
+    "AED",
+    "CNY",
+    "货币",
+    "通貨",
+    "العملة",
+    "Moneda",
+    "Devise",
+    "Währung",
+    "Mata uang"
+   ],
+   "negatives": [
+    "CBM",
+    "Qty",
+    "Volume",
+    "Weight"
+   ]
+  },
+  "hs_code": {
+   "family": "hs",
+   "aliases": [
+    "HS Code",
+    "HS",
+    "Tariff Code",
+    "Commodity Code",
+    "ITC(HS)",
+    "HSN",
+    "SAC",
+    "Schedule B",
+    "Tariff No",
+    "商品编码",
+    "HSコード",
+    "رمز النظام المنسق",
+    "Código SA",
+    "Code SH",
+    "HS-Code",
+    "Kode HS"
+   ],
+   "negatives": [
+    "Container No",
+    "Invoice No",
+    "License No",
+    "Reference No"
+   ]
+  },
+  "goods_description": {
+   "family": "text",
+   "aliases": [
+    "Description of Goods",
+    "Nature of Goods",
+    "Commodity",
+    "Particulars",
+    "Product Details",
+    "Cargo Description",
+    "Goods",
+    "货物描述",
+    "品名",
+    "وصف البضائع",
+    "Descripción de mercancías",
+    "Warenbeschreibung",
+    "Deskripsi barang",
+    "Mal tanımı"
+   ],
+   "negatives": [
+    "HS Code",
+    "Marks",
+    "Marks & Numbers",
+    "Remarks",
+    "Total Amount"
+   ]
+  },
+  "marks_and_numbers": {
+   "family": "marks",
+   "aliases": [
+    "Marks & Numbers",
+    "Marks",
+    "Shipping Marks",
+    "Marks & Nos",
+    "M&N",
+    "Container Marks",
+    "唛头",
+    "荷印",
+    "علامات الشحن",
+    "Marcas",
+    "Marques",
+    "Versandzeichen",
+    "Tanda pengiriman"
+   ],
+   "negatives": [
+    "Description of Goods",
+    "Gross Weight",
+    "Net Weight",
+    "Total"
+   ]
+  },
+  "incoterms": {
+   "family": "incoterm",
+   "aliases": [
+    "Incoterms",
+    "Terms of Sale",
+    "Terms of Delivery",
+    "Delivery Terms",
+    "Trade Terms",
+    "Shipment Terms",
+    "贸易术语",
+    "取引条件",
+    "شروط التسليم",
+    "Condiciones de entrega",
+    "Lieferbedingungen",
+    "Teslim koşulları"
+   ],
+   "negatives": [
+    "Bank Details",
+    "Commission",
+    "Payment Terms",
+    "Validity"
+   ]
+  },
+  "payment_terms": {
+   "family": "text",
+   "aliases": [
+    "Payment Terms",
+    "Tenor",
+    "Usance",
+    "At Sight",
+    "Terms of Payment"
+   ],
+   "negatives": [
+    "Freight",
+    "Incoterms"
+   ]
+  },
+  "container_number": {
+   "family": "container",
+   "aliases": [
+    "Container No",
+    "Container Number",
+    "CNTR",
+    "Cntr No",
+    "Container",
+    "集装箱号",
+    "コンテナ番号",
+    "رقم الحاوية",
+    "Contenedor",
+    "Conteneur",
+    "Containernummer",
+    "Konteyner no"
+   ],
+   "negatives": [
+    "Bill of Lading No",
+    "Booking No",
+    "Reference No",
+    "Seal No",
+    "Vessel Name"
+   ]
+  },
+  "container_size": {
+   "family": "text",
+   "aliases": [
+    "Container Size",
+    "Size Type",
+    "20GP",
+    "40HQ",
+    "40GP"
+   ],
+   "negatives": [
+    "CBM",
+    "Seal No"
+   ]
+  },
+  "container_type": {
+   "family": "text",
+   "aliases": [
+    "Container Type",
+    "FCL",
+    "LCL",
+    "O/O"
+   ],
+   "negatives": [
+    "Seal No"
+   ]
+  },
+  "seal_number": {
+   "family": "seal",
+   "aliases": [
+    "Seal No",
+    "Seal Number",
+    "Seal",
+    "CNTR Seal",
+    "封条号",
+    "シール番号",
+    "رقم الختم",
+    "Precinto",
+    "Plomb",
+    "Siegelnummer",
+    "Mühür no"
+   ],
+   "negatives": [
+    "B/L No",
+    "Booking No",
+    "Container No"
+   ]
+  },
+  "carton_range": {
+   "family": "text",
+   "aliases": [
+    "Carton Range",
+    "Ctn Nos",
+    "Carton Nos",
+    "From-To"
+   ],
+   "negatives": [
+    "Total Packages"
+   ]
+  },
+  "vessel_name": {
+   "family": "text",
+   "aliases": [
+    "Vessel",
+    "Ocean Vessel",
+    "Name of Vessel",
+    "M/V",
+    "S/S",
+    "Intended Vessel",
+    "船名",
+    "اسم السفينة",
+    "Buque",
+    "Navire",
+    "Schiffsname",
+    "Nama kapal",
+    "Gemi adı"
+   ],
+   "negatives": [
+    "Carrier",
+    "Port of Loading",
+    "Voyage No"
+   ]
+  },
+  "vessel_imo": {
+   "family": "code",
+   "aliases": [
+    "IMO Number",
+    "Vessel IMO",
+    "IMO No",
+    "IMO"
+   ],
+   "negatives": [
+    "Vessel Name",
+    "Voyage"
+   ]
+  },
+  "voyage_number": {
+   "family": "code",
+   "aliases": [
+    "Voyage No",
+    "Voyage Number",
+    "Voy. No",
+    "Voyage",
+    "Voy",
+    "V.",
+    "航次",
+    "رقم الرحلة",
+    "Viaje",
+    "Reise",
+    "Sefer"
+   ],
+   "negatives": [
+    "B/L No",
+    "Container No",
+    "Vessel Name"
+   ]
+  },
+  "bl_number": {
+   "family": "code",
+   "aliases": [
+    "B/L No",
+    "Bill of Lading Number",
+    "B/L Number",
+    "Master B/L",
+    "House B/L",
+    "8/L No",
+    "6/L No",
+    "提单号",
+    "رقم بوليصة الشحن",
+    "Connaissement",
+    "Conocimiento",
+    "Konnossement"
+   ],
+   "negatives": [
+    "Booking No",
+    "Container No",
+    "Seal No"
+   ]
+  },
+  "bl_date": {
+   "family": "date",
+   "aliases": [
+    "B/L Date",
+    "On Board Date",
+    "Date of Issue",
+    "Shipped on Board",
+    "On Board",
+    "提单日期",
+    "تاريخ بوليصة الشحن",
+    "Fecha de embarque",
+    "Date d'embarquement",
+    "Konnossementsdatum"
+   ],
+   "negatives": [
+    "ETA",
+    "Expiry Date",
+    "Presentation",
+    "Vessel Sailing"
+   ]
+  },
+  "mawb_number": {
+   "family": "awb",
+   "aliases": [
+    "MAWB",
+    "MAWB No",
+    "Master Air Waybill",
+    "Air Waybill Number",
+    "AWB No",
+    "AWB",
+    "LTA",
+    "主运单号",
+    "رقم بوليصة الشحن الجوي",
+    "Luftfrachtbriefnummer"
+   ],
+   "negatives": [
+    "Booking Ref",
+    "Flight No",
+    "HAWB No"
+   ]
+  },
+  "hawb_number": {
+   "family": "awb",
+   "aliases": [
+    "HAWB",
+    "HAWB No",
+    "House Air Waybill",
+    "分运单号",
+    "رقم البوليصة الفرعية"
+   ],
+   "negatives": [
+    "Flight No",
+    "MAWB No"
+   ]
+  },
+  "flight_number": {
+   "family": "code",
+   "aliases": [
+    "Flight No",
+    "Flight",
+    "FL",
+    "Carrier Flight",
+    "Aircraft Type",
+    "航班号",
+    "便名",
+    "رقم الرحلة",
+    "Vuelo",
+    "Vol",
+    "Flugnummer",
+    "Uçuş no"
+   ],
+   "negatives": [
+    "Date of Issue",
+    "Vessel Name"
+   ]
+  },
+  "booking_number": {
+   "family": "code",
+   "aliases": [
+    "Booking No",
+    "Booking Ref",
+    "BKG",
+    "Booking Number"
+   ],
+   "negatives": [
+    "B/L No"
+   ]
+  },
+  "carrier_name": {
+   "family": "org",
+   "aliases": [
+    "Carrier",
+    "Shipping Line",
+    "Line",
+    "Operator",
+    "Carrier Name"
+   ],
+   "negatives": [
+    "Vessel Name"
+   ]
+  },
+  "forwarder_name": {
+   "family": "org",
+   "aliases": [
+    "Forwarder",
+    "Freight Agent",
+    "NVOCC",
+    "Forwarder Name"
+   ],
+   "negatives": [
+    "Carrier"
+   ]
+  },
+  "place_of_issue": {
+   "family": "place",
+   "aliases": [
+    "Place of Issue",
+    "Issued At"
+   ],
+   "negatives": [
+    "Date of Issue"
+   ]
+  },
+  "eta": {
+   "family": "date",
+   "aliases": [
+    "ETA",
+    "Estimated Arrival",
+    "Arrival Date",
+    "Estimated Time of Arrival"
+   ],
+   "negatives": [
+    "B/L Date",
+    "ETD"
+   ]
+  },
+  "etd": {
+   "family": "date",
+   "aliases": [
+    "ETD",
+    "Estimated Departure",
+    "Sailing Date",
+    "Estimated Time of Departure"
+   ],
+   "negatives": [
+    "ETA"
+   ]
+  },
+  "lc_number": {
+   "family": "code",
+   "aliases": [
+    "Documentary Credit No",
+    "L/C No",
+    "LC No",
+    "DC No",
+    "L/C#",
+    "Doc Credit",
+    "Credit No",
+    "LC Ref",
+    "Credit Number",
+    "信用证号",
+    "رقم الاعتماد",
+    "Numéro de crédit",
+    "Akkreditivnummer"
+   ],
+   "negatives": [
+    "Contract No",
+    "IEC",
+    "Invoice No",
+    "PO No"
+   ]
+  },
+  "lc_date": {
+   "family": "date",
+   "aliases": [
+    "Date of Issue",
+    "Issue Date",
+    "L/C Date",
+    "Issued On",
+    "开证日期",
+    "تاريخ الإصدار",
+    "Fecha de emisión",
+    "Date d'émission",
+    "Ausstellungsdatum"
+   ],
+   "negatives": [
+    "Expiry Date",
+    "Presentation",
+    "Shipment Date"
+   ]
+  },
+  "expiry_date": {
+   "family": "date",
+   "aliases": [
+    "Expiry Date",
+    "Place of Expiry",
+    "Valid Until",
+    "Expiry",
+    "到期日",
+    "有効期限",
+    "تاريخ الانتهاء",
+    "Fecha de vencimiento",
+    "Date limite",
+    "Ablaufdatum"
+   ],
+   "negatives": [
+    "B/L Date",
+    "Issue Date",
+    "Presentation Date"
+   ]
+  },
+  "presentation_date": {
+   "family": "date",
+   "aliases": [
+    "Presentation Date",
+    "Date Presented",
+    "交单日",
+    "تاريخ التقديم",
+    "Fecha de presentación",
+    "Vorlagedatum"
+   ],
+   "negatives": [
+    "B/L Date",
+    "Expiry Date",
+    "Issue Date"
+   ]
+  },
+  "number_of_originals": {
+   "family": "count",
+   "aliases": [
+    "Number of Original B/Ls",
+    "Number of Originals",
+    "Originals",
+    "Three Originals",
+    "3/3",
+    "正本份数",
+    "عدد الأصول",
+    "Nombre d'originaux",
+    "Anzahl Originale"
+   ],
+   "negatives": [
+    "Number of Copies",
+    "Total Packages"
+   ]
+  },
+  "clean_on_board": {
+   "family": "flag",
+   "aliases": [
+    "Clean on Board",
+    "Shipped on Board",
+    "On Board",
+    "Apparent Good Order",
+    "已装船",
+    "شحن على ظهر السفينة",
+    "Embarcado",
+    "Embarqué",
+    "An Bord"
+   ],
+   "negatives": [
+    "Claused",
+    "Damaged",
+    "Foul B/L",
+    "Unclean"
+   ]
+  },
+  "signed_by": {
+   "family": "text",
+   "aliases": [
+    "Signed",
+    "Signed by",
+    "Carrier Signature",
+    "Master Signature",
+    "Agent for Carrier",
+    "As Agent",
+    "签署",
+    "التوقيع",
+    "Firmado",
+    "Signé",
+    "Unterschrift",
+    "İmza"
+   ],
+   "negatives": [
+    "Stamp Only",
+    "Typed Name",
+    "Unsigned"
+   ]
+  },
+  "freight_terms": {
+   "family": "flag",
+   "aliases": [
+    "Freight Prepaid",
+    "Freight Collect",
+    "Freight Payable at Destination",
+    "Freight Terms",
+    "运费条款",
+    "شروط الشحن",
+    "Fret payé",
+    "Flete pagado",
+    "Frachtbedingungen"
+   ],
+   "negatives": [
+    "Cargo Value",
+    "Incoterms",
+    "Total Amount"
+   ]
+  },
+  "partial_shipment": {
+   "family": "flag",
+   "aliases": [
+    "Partial Shipments",
+    "Partial Shipments Allowed",
+    "Partial Shipment",
+    "Part Shipments",
+    "分批装运",
+    "الشحن الجزئي",
+    "Embarques parciales",
+    "Teillieferungen",
+    "Kısmi sevkiyat"
+   ],
+   "negatives": [
+    "Full Shipment",
+    "Transshipment"
+   ]
+  },
+  "transshipment": {
+   "family": "flag",
+   "aliases": [
+    "Transshipment",
+    "Transshipment Allowed",
+    "Transhipment",
+    "With Transshipment",
+    "转运",
+    "إعادة الشحن",
+    "Transbordo",
+    "Transbordement",
+    "Umschlag",
+    "Aktarma"
+   ],
+   "negatives": [
+    "Direct Routing",
+    "Partial Shipment"
+   ]
+  },
+  "proforma_number": {
+   "family": "code",
+   "aliases": [
+    "Proforma Invoice No",
+    "PI No",
+    "Proforma Ref",
+    "Proforma Number"
+   ],
+   "negatives": [
+    "Commercial Invoice No"
+   ]
+  },
+  "po_number": {
+   "family": "code",
+   "aliases": [
+    "PO No",
+    "Purchase Order",
+    "Buyer Ref",
+    "Order No",
+    "PO Number"
+   ],
+   "negatives": [
+    "Invoice No",
+    "LC No"
+   ]
+  },
+  "contract_number": {
+   "family": "code",
+   "aliases": [
+    "Contract No",
+    "Sales Contract",
+    "Agreement No",
+    "S/C No",
+    "Contract Number"
+   ],
+   "negatives": [
+    "Invoice No",
+    "PO No"
+   ]
+  }
+ }
+}

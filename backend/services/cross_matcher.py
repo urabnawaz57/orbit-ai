@@ -984,3 +984,1750 @@ def _self_test() -> None:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     _self_test()
+
+# -- transport-gate post-processor v3: air-freight table fixes (9 rows) --
+import datetime as _dt
+from difflib import SequenceMatcher as _SM
+
+_ORIG_RUN_CROSS_MATCH = run_cross_match
+
+_SEA_ONLY_CODES = {
+    "PRESENCE_BILL_OF_LADING", "PRESENCE_BILL_OF_LADING_SECONDARY",
+    "X12_CONTAINER", "X13_SEAL", "X14_VESSEL", "X14_VOYAGE",
+    "X14_VESSEL_VOYAGE", "X05_PRESENTATION_PERIOD",
+}
+_PORT_ALIASES = {"port_of_loading": "airport_of_departure",
+                 "port_of_discharge": "airport_of_destination"}
+_CITY_TAILS = {"FRANKFURT","CHICAGO","DUBAI","ZURICH","HAMBURG","SHANGHAI","ROTTERDAM",
+               "AMSTERDAM","NETHERLANDS","HOLLAND","SWITZERLAND","GERMANY","USA","UAE",
+               "CHINA","ORD","FRA","LAX","JFK","DXB","DOH","SIN","HKG","MUC","BERLIN",
+               "VIENNA","AUSTRIA","MILAN","ROME","ITALY"}
+_DATE_FMTS = ("%d-%b-%Y","%d %B %Y","%d-%B-%Y","%Y-%m-%d","%d/%m/%Y","%d.%m.%Y",
+              "%b %d, %Y","%B %d, %Y")
+
+
+def _is_air_gate(d):
+    """AIR only when an AWB/flight evidence exists AND no B/L/vessel anywhere."""
+    d = d or {}
+    if "bill_of_lading" in d:
+        return False
+    for res in d.values():
+        f = (res or {}).get("fields") or {}
+        if f.get("vessel_name", {}).get("value"):
+            return False
+    if "air_waybill" in d:
+        return True
+    for res in d.values():
+        f = (res or {}).get("fields") or {}
+        if (f.get("flight_number", {}).get("value")
+                or f.get("airport_of_departure", {}).get("value")
+                or f.get("mawb_number", {}).get("value")
+                or f.get("awb_number", {}).get("value")):
+            return True
+    return False
+
+
+def _norm_entity(v):
+    words = [w for w in re.split(r"[\s,]+", str(v or "").strip()) if w.strip(".,")]
+    while words and words[-1].strip(".,").upper() in _CITY_TAILS:
+        words.pop()
+    return re.sub(r"[^A-Z0-9 ]", "", " ".join(words).upper()).strip()
+
+
+def _parse_date(v):
+    s = str(v or "").strip()
+    for fmt in _DATE_FMTS:
+        try:
+            return _dt.datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _ratio(a, b):
+    return _SM(None, a, b).ratio() * 100
+
+
+def _secondary_satisfied(msg, extracted):
+    doc = extracted.get("packing_list") if "Packing List" in msg else extracted.get("invoice")
+    fields = ((doc or {}).get("fields") or {})
+    if ":" not in msg:
+        return None, None
+    names = [n.strip().rstrip(".") for n in msg.split(":", 1)[1].split(",")]
+    remaining = [n for n in names
+                 if not (_PORT_ALIASES.get(n) and fields.get(_PORT_ALIASES[n], {}).get("value"))]
+    return names, remaining
+
+
+def _hierarchy_air_ok(extracted):
+    inv = _parse_date(((extracted.get("invoice") or {}).get("fields") or {})
+                      .get("invoice_date", {}).get("value"))
+    tr = None
+    for k in ("executed_date", "flight_date", "bl_date"):
+        tr = _parse_date(((extracted.get("air_waybill") or {}).get("fields") or {})
+                         .get(k, {}).get("value"))
+        if tr:
+            break
+    return bool(inv and tr and tr <= inv and (inv - tr).days <= 21)
+
+
+def _apply_transport_gate(res, extracted):
+    """Post-process ONLY the nine table rows; never raise; sea/LC untouched."""
+    if not isinstance(res, dict):
+        return res
+    air = _is_air_gate(extracted)
+    cons_vals = []
+    for slot in ("bill_of_lading", "air_waybill", "invoice", "packing_list"):
+        v = (((extracted or {}).get(slot) or {}).get("fields") or {}).get("consignee", {}).get("value")
+        if v:
+            cons_vals.append(v)
+    cons_ok = None
+    if len(cons_vals) >= 2:
+        ns = [_norm_entity(v) for v in cons_vals]
+        cons_ok = all(n == ns[0] for n in ns) or all(_ratio(ns[0], n) >= 85 for n in ns[1:])
+    new_checks, new_errors, seen_c, seen_e = [], [], set(), set()
+    for c in (res.get("checks") or []):
+        c = dict(c)
+        code = str(c.get("code") or c.get("rule_id") or c.get("rule") or "")
+        msg = str(c.get("message") or "")
+        if air and code in _SEA_ONLY_CODES:
+            c["status"] = "SKIP"
+            c["message"] = msg.split(" (transport_mode_mismatch")[0] + " (transport_mode_mismatch: air shipment)"
+        if air and code in ("PRESENCE_PACKING_LIST_SECONDARY", "PRESENCE_INVOICE_SECONDARY"):
+            names, remaining = _secondary_satisfied(msg, extracted)
+            if names is not None:
+                head = msg.split(":", 1)[0]
+                if not remaining:
+                    c["status"] = "PASS"
+                    c["message"] = head + ": satisfied via airport aliases (air shipment)."
+                else:
+                    c["message"] = head + ": " + ", ".join(remaining) + "."
+        if code.startswith("X02_CONSIGNEE") and cons_ok is True and c.get("status") == "CRITICAL_FAIL":
+            c["status"] = "PASS"
+            c["message"] = "Consignee consistent after city/country normalisation."
+        if air and code == "X05_DATE_HIERARCHY":
+            c["message"] = c["message"].replace("Bill of Lading", "Air Waybill").replace("B/L", "AWB")
+            if c.get("status") == "CRITICAL_FAIL" and _hierarchy_air_ok(extracted):
+                c["status"] = "PASS"
+                c["message"] = "AWB acceptance precedes invoice within normal air window (<=21 days)."
+        key = (code, c.get("status"), c.get("message"))
+        if key not in seen_c:
+            seen_c.add(key)
+            new_checks.append(c)
+    for e in (res.get("errors") or []):
+        e = dict(e)
+        code = str(e.get("code") or e.get("rule") or "")
+        msg = str(e.get("message") or "")
+        drop = False
+        if air and code in _SEA_ONLY_CODES:
+            drop = True
+        if code.startswith("X02_CONSIGNEE") and cons_ok is True:
+            drop = True
+        if air and code in ("PRESENCE_PACKING_LIST_SECONDARY", "PRESENCE_INVOICE_SECONDARY"):
+            names, remaining = _secondary_satisfied(msg, extracted)
+            if names is not None and not remaining:
+                drop = True
+        if air and code == "X05_DATE_HIERARCHY":
+            if _hierarchy_air_ok(extracted):
+                drop = True
+            else:
+                e["message"] = e["message"].replace("Bill of Lading", "Air Waybill").replace("B/L", "AWB")
+        key = (code, e.get("type"), e.get("message"))
+        if drop or key in seen_e:
+            continue
+        seen_e.add(key)
+        new_errors.append(e)
+    failures = sum(1 for e in new_errors if e.get("type") == "CRITICAL_FAIL")
+    warnings = sum(1 for e in new_errors if e.get("type") in ("WARNING", "INFO"))
+    passed = sum(1 for c in new_checks if c.get("status") == "PASS")
+    skipped = sum(1 for c in new_checks if c.get("status") == "SKIP")
+    out = dict(res)
+    out["checks"] = new_checks
+    out["errors"] = new_errors
+    out["executive_summary"] = {"passed": passed, "warnings": warnings,
+                                "failures": failures, "skipped": skipped}
+    out["status"] = "FAILED" if failures else ("REVIEW" if warnings else "PASSED")
+    out["risk_score"] = min(100, failures * 30 + warnings * 10)
+    return out
+
+
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None):
+    res = _ORIG_RUN_CROSS_MATCH(extracted, all_text, destination_country, disabled_rules)
+    try:
+        return _apply_transport_gate(res, extracted)
+    except Exception:
+        return res
+
+# -- X05 safe date-hierarchy v4: string parsing only, never unpack date objects --
+import datetime as _dt4
+_X05_FMTS = ("%d-%b-%Y", "%d %B %Y", "%d-%B-%Y", "%Y-%m-%d", "%d/%m/%Y",
+             "%d.%m.%Y", "%b %d, %Y", "%B %d, %Y", "%d-%m-%y", "%d/%m/%y")
+
+
+def _x05_safe_date(v):
+    s = str((v or {}).get("value") if isinstance(v, dict) else (v or "")).strip()
+    if not s:
+        return None
+    for f in _X05_FMTS:
+        try:
+            return _dt4.datetime.strptime(s, f).date()
+        except ValueError:
+            continue
+    return None
+
+
+_X05_PREV_RUN = run_cross_match
+
+
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None):
+    res = _X05_PREV_RUN(extracted, all_text, destination_country, disabled_rules)
+    try:
+        checks = [c for c in (res.get("checks") or [])
+                  if str(c.get("code") or c.get("rule_id") or "") != "X05_DATE_HIERARCHY"]
+        errors = [e for e in (res.get("errors") or [])
+                  if str(e.get("code") or e.get("rule") or "") != "X05_DATE_HIERARCHY"]
+        inv = _x05_safe_date(((extracted or {}).get("invoice") or {}).get("fields", {}).get("invoice_date"))
+        pl = _x05_safe_date(((extracted or {}).get("packing_list") or {}).get("fields", {}).get("packing_date")) or inv
+        tr = None
+        for slot, keys in (("bill_of_lading", ("bl_date",)),
+                           ("air_waybill", ("executed_date", "flight_date", "bl_date"))):
+            for k in keys:
+                tr = _x05_safe_date(((extracted or {}).get(slot) or {}).get("fields", {}).get(k))
+                if tr:
+                    break
+            if tr:
+                break
+        air = bool((extracted or {}).get("air_waybill")) and not (extracted or {}).get("bill_of_lading")
+        label = "AWB" if air else "B/L"
+        if tr and (inv or pl):
+            docs = [d for d in (inv, pl) if d]
+            bad = [d for d in docs if tr < d and not (air and (d - tr).days <= 21)]
+            if bad:
+                msg = f"{label} date precedes invoice/packing date (UCP 600 Art 14c risk)."
+                status = "CRITICAL_FAIL"
+            else:
+                msg = (f"Date hierarchy consistent ({label} on/after invoice/packing"
+                       + (", air <=21d window)" if air else ")."))
+                status = "PASS"
+        else:
+            msg, status = "Date hierarchy: insufficient dates (skipped).", "SKIP"
+        entry = {"rule": "X05_DATE_HIERARCHY", "rule_id": "X05_DATE_HIERARCHY",
+                 "code": "X05_DATE_HIERARCHY", "field": "Date hierarchy",
+                 "name": "X05_DATE_HIERARCHY", "status": status, "message": msg,
+                 "confidence": 1.0}
+        checks.append(entry)
+        if status == "CRITICAL_FAIL":
+            errors.append({"rule": "X05_DATE_HIERARCHY", "code": "X05_DATE_HIERARCHY",
+                           "field": "Date hierarchy", "type": "CRITICAL_FAIL",
+                           "message": msg, "confidence": 1.0})
+        failures = sum(1 for e in errors if e.get("type") == "CRITICAL_FAIL")
+        warnings = sum(1 for e in errors if e.get("type") in ("WARNING", "INFO"))
+        passed = sum(1 for c in checks if c.get("status") == "PASS")
+        skipped = sum(1 for c in checks if c.get("status") == "SKIP")
+        res = dict(res)
+        res["checks"], res["errors"] = checks, errors
+        res["executive_summary"] = {"passed": passed, "warnings": warnings,
+                                    "failures": failures, "skipped": skipped}
+        res["status"] = "FAILED" if failures else ("REVIEW" if warnings else "PASSED")
+        res["risk_score"] = min(100, failures * 30 + warnings * 10)
+        return res
+    except Exception:
+        return res
+
+
+# -- air transport gate v1: sea-only rules never fire on an AIR shipment --
+_AIR_SEA_CODES = {
+    "PRESENCE_BILL_OF_LADING", "PRESENCE_BILL_OF_LADING_SECONDARY",
+    "X12_CONTAINER", "X13_SEAL", "UCP_05_BL_SIGNED", "UCP_06_SHIPPED_ON_BOARD",
+    "ISBP_12_CLEAN_ON_BOARD", "ISBP_13_NO_CHARTER_PARTY",
+}
+_AIR_SEA_RE = re.compile(r"(?i)(VESSEL|VOYAGE|CHARTER|ON_BOARD|_SEAL\b|_CONTAINER\b|BILL_OF_LADING|^BL_)")
+_AIR_NEVER = re.compile(r"(?i)^(RULE_)?MC99")
+
+
+def _ag_fields(res):
+    if not isinstance(res, dict):
+        return {}
+    f = res.get("fields")
+    return f if isinstance(f, dict) else res
+
+
+def _ag_val(f, k):
+    v = f.get(k)
+    return str(v.get("value") or "") if isinstance(v, dict) else (str(v) if v else "")
+
+
+def _ag_is_air(data):
+    d = data or {}
+    bl = _ag_fields(d.get("bill_of_lading"))
+    if bl:
+        return False
+    for res in d.values():
+        if _ag_val(_ag_fields(res), "vessel_name"):
+            return False
+    if "air_waybill" in d:
+        return True
+    for res in d.values():
+        f = _ag_fields(res)
+        if any(_ag_val(f, k) for k in ("airport_of_departure", "airport_of_destination",
+                                       "flight_number", "mawb_number", "awb_number",
+                                       "chargeable_weight")):
+            return True
+    return False
+
+
+def _ag_sea_only(code):
+    c = str(code or "").upper()
+    if _AIR_NEVER.match(c):
+        return False
+    return c in _AIR_SEA_CODES or bool(_AIR_SEA_RE.search(c))
+
+
+def _air_gate_result(res, data):
+    """Post-filter: on AIR, sea-only findings become SKIP; PL/invoice port
+    requirements accept airports; an AWB presence check is added. Sea/LC
+    shipments (B/L present) pass through completely unchanged."""
+    if not isinstance(res, dict) or not _ag_is_air(data):
+        return res
+    d = data or {}
+    awb = _ag_fields(d.get("air_waybill"))
+    checks, errors = list(res.get("checks") or []), list(res.get("errors") or [])
+    out_c, out_e = [], []
+    for c in checks:
+        code = str(c.get("code") or c.get("rule_id") or c.get("rule") or "")
+        msg = str(c.get("message") or "")
+        if _ag_sea_only(code):
+            c = dict(c)
+            c["status"] = "SKIP"
+            c["message"] = "Not applicable: air shipment (transport_mode_mismatch)."
+            out_c.append(c)
+            continue
+        if code.upper().startswith("PRESENCE_") and "missing:" in msg:
+            slot = "packing_list" if "packing list" in msg.lower() else (
+                "invoice" if "invoice" in msg.lower() else "")
+            f = _ag_fields(d.get(slot)) if slot else {}
+            names = [n.strip().rstrip(".") for n in msg.split("missing:", 1)[1].split(",")]
+            keep = []
+            for n in names:
+                if n == "port_of_loading" and (_ag_val(f, "airport_of_departure")
+                                               or _ag_val(awb, "airport_of_departure")):
+                    continue
+                if n == "port_of_discharge" and (_ag_val(f, "airport_of_destination")
+                                                 or _ag_val(awb, "airport_of_destination")):
+                    continue
+                keep.append(n)
+            c = dict(c)
+            if keep:
+                c["message"] = msg.split("missing:", 1)[0] + "missing: " + ", ".join(keep) + "."
+            else:
+                c["status"] = "PASS"
+                c["message"] = msg.split("missing:", 1)[0].strip() + ": satisfied (airports on air shipment)."
+            out_c.append(c)
+            continue
+        out_c.append(c)
+    for e in errors:
+        code = str(e.get("code") or e.get("rule") or "")
+        if _ag_sea_only(code):
+            continue
+        msg = str(e.get("message") or "")
+        if code.upper().startswith("PRESENCE_") and "missing:" in msg:
+            slot = "packing_list" if "packing list" in msg.lower() else (
+                "invoice" if "invoice" in msg.lower() else "")
+            f = _ag_fields(d.get(slot)) if slot else {}
+            names = [n.strip().rstrip(".") for n in msg.split("missing:", 1)[1].split(",")]
+            keep = [n for n in names
+                    if not (n == "port_of_loading" and (_ag_val(f, "airport_of_departure")
+                                                        or _ag_val(awb, "airport_of_departure")))
+                    and not (n == "port_of_discharge" and (_ag_val(f, "airport_of_destination")
+                                                           or _ag_val(awb, "airport_of_destination")))]
+            if not keep:
+                continue
+            e = dict(e)
+            e["message"] = msg.split("missing:", 1)[0] + "missing: " + ", ".join(keep) + "."
+        out_e.append(e)
+    if awb and not any(str(c.get("code", "")).upper() == "PRESENCE_AIR_WAYBILL" for c in out_c):
+        need = [("awb_number", ("awb_number", "mawb_number", "hawb_number")),
+                ("airport_of_departure", ("airport_of_departure",)),
+                ("airport_of_destination", ("airport_of_destination",)),
+                ("gross_weight", ("gross_weight",)),
+                ("shipper_name", ("shipper_name", "seller_name")),
+                ("consignee", ("consignee",))]
+        miss = [label for label, keys in need if not any(_ag_val(awb, k) for k in keys)]
+        out_c.append({"rule": "PRESENCE_AIR_WAYBILL", "rule_id": "PRESENCE_AIR_WAYBILL",
+                      "code": "PRESENCE_AIR_WAYBILL", "field": "Air Waybill",
+                      "name": "Air Waybill mandatory particulars",
+                      "status": "WARNING" if miss else "PASS",
+                      "message": ("Air Waybill missing: " + ", ".join(miss) + ".") if miss
+                      else "Air Waybill mandatory particulars present.",
+                      "confidence": 1.0})
+        if miss:
+            out_e.append({"rule": "PRESENCE_AIR_WAYBILL", "code": "PRESENCE_AIR_WAYBILL",
+                          "field": "Air Waybill", "type": "WARNING",
+                          "message": "Air Waybill missing: " + ", ".join(miss) + ".",
+                          "confidence": 1.0})
+    fails = sum(1 for e in out_e if e.get("type") == "CRITICAL_FAIL")
+    warns = sum(1 for e in out_e if e.get("type") in ("WARNING", "INFO"))
+    res = dict(res)
+    res["checks"], res["errors"] = out_c, out_e
+    res["executive_summary"] = {"passed": sum(1 for c in out_c if c.get("status") == "PASS"),
+                                "warnings": warns, "failures": fails,
+                                "skipped": sum(1 for c in out_c if c.get("status") == "SKIP")}
+    if "status" in res:
+        res["status"] = "FAILED" if fails else ("REVIEW" if warns else "PASSED")
+    if "risk_score" in res:
+        res["risk_score"] = min(100, fails * 30 + warns * 10)
+    return res
+
+_AIRGATE_PREV_RUN = run_cross_match
+
+
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None):
+    res = _AIRGATE_PREV_RUN(extracted, all_text, destination_country, disabled_rules)
+    try:
+        return _air_gate_result(res, extracted)
+    except Exception:
+        return res
+
+
+# -- date parse normalization v2: always (date, meta); period/day-first formats --
+import datetime as _dt2
+
+_DP_MONTHS = {m.lower(): i for i, m in enumerate(
+    ["January", "February", "March", "April", "May", "June", "July",
+     "August", "September", "October", "November", "December"], 1)}
+for _i, _m in enumerate(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul",
+                         "Aug", "Sep", "Sept", "Oct", "Nov", "Dec"], 1):
+    _DP_MONTHS.setdefault(_m.lower(), _i)
+_DP_FORMATS = ("%B %d. %Y", "%B %d, %Y", "%B %d %Y", "%b %d. %Y", "%b %d, %Y",
+               "%b %d %Y", "%d %B %Y", "%d %b %Y", "%d %B. %Y", "%d %b. %Y",
+               "%d-%B-%Y", "%d-%b-%Y", "%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y",
+               "%d.%m.%Y", "%d-%m-%Y", "%m/%d/%Y")
+
+
+def _dp_make(mon, day, year):
+    n = _DP_MONTHS.get(str(mon).lower().rstrip("."))
+    if not n:
+        return None
+    try:
+        return _dt2.date(int(year), n, int(day))
+    except (TypeError, ValueError):
+        return None
+
+
+_DP_PREV_PARSE = _parse_date
+
+
+def _parse_date(value):
+    """Contract: SUCCESS -> tuple (datetime.date, meta); FAILURE -> None.
+    Legacy bare-date returns are wrapped, so tuple-unpacking callers can never
+    crash; month-name-with-period and day-first wording now parse on both
+    scanned and digital text."""
+    try:
+        res = _DP_PREV_PARSE(value)
+    except Exception:
+        res = None
+    if isinstance(res, (tuple, list)) and res:
+        first = res[0]
+        if isinstance(first, _dt2.datetime):
+            first = first.date()
+        if isinstance(first, _dt2.date):
+            return (first, res[1] if len(res) > 1 else "legacy")
+    elif isinstance(res, _dt2.datetime):
+        return (res.date(), "legacy-datetime")
+    elif isinstance(res, _dt2.date):
+        return (res, "legacy-date")
+    s = re.sub(r"\s{2,}", " ", str(value or "").strip())
+    if not s:
+        return None
+    for f in _DP_FORMATS:
+        try:
+            return (_dt2.datetime.strptime(s, f).date(), f)
+        except ValueError:
+            continue
+    m = re.match(r"(?i)^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?[.,]?\s*(\d{4})$", s)
+    if m:
+        d = _dp_make(m.group(1), m.group(2), m.group(3))
+        if d:
+            return (d, "month-first")
+    m = re.match(r"(?i)^(\d{1,2})(?:st|nd|rd|th)?[\s\-/.]+([A-Za-z]{3,9})\.?[\s\-/.]*(\d{4})$", s)
+    if m:
+        d = _dp_make(m.group(2), m.group(1), m.group(3))
+        if d:
+            return (d, "day-first")
+    return None
+
+
+# -- universal date tokenizer v3: separator/order agnostic, calendar-validated --
+import datetime as _dt3
+
+_DP_MON = {}
+for _i, _n in enumerate(["January","February","March","April","May","June","July",
+                         "August","September","October","November","December"], 1):
+    _DP_MON[_n.lower()] = _i
+    _DP_MON[_n[:3].lower()] = _i
+_DP_MON["sept"] = 9
+
+
+def _dp_month(name):
+    return _DP_MON.get(str(name or "").strip().rstrip(".").lower())
+
+
+def _dp_mk(y, m, d):
+    try:
+        return _dt3.date(int(y), int(m), int(d))
+    except (TypeError, ValueError):
+        return None
+
+
+def _dp_year(y):
+    y = int(y)
+    if y < 100:
+        return 2000 + y if y <= 69 else 1900 + y
+    return y
+
+
+def _dp_universal(value):
+    """Any separator, any order, month names or numbers; None if not a real date."""
+    t = re.sub(r"\s+", " ", str(value or "").strip())
+    if not t:
+        return None
+    t = re.sub(r"(?i)\b(\d{1,2})(?:st|nd|rd|th)\b", r"\1", t)
+    t = re.sub(r"\s*,\s*", ", ", t)
+    t = re.sub(r"\s{2,}", " ", t).strip()
+    m = re.fullmatch(r"(\d{4})(\d{2})(\d{2})", t)
+    if m:
+        return _dp_mk(m[1], m[2], m[3])
+    m = re.fullmatch(r"(\d{4})[-/. ](\d{1,2})[-/. ](\d{1,2})", t)
+    if m:
+        return _dp_mk(m[1], m[2], m[3])
+    m = re.fullmatch(r"(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{2,4})", t)
+    if m:
+        a, b, y = int(m[1]), int(m[2]), _dp_year(m[3])
+        if a > 12 and b <= 12:
+            return _dp_mk(y, b, a)
+        if b > 12 and a <= 12:
+            return _dp_mk(y, a, b)
+        return _dp_mk(y, b, a)
+    m = re.fullmatch(r"(?i)([A-Za-z]{3,9})\.?,?\s*(\d{1,2})[.,]?\s*(\d{4})", t)
+    if m:
+        mo = _dp_month(m[1])
+        if mo:
+            return _dp_mk(m[3], mo, m[2])
+    m = re.fullmatch(r"(?i)(\d{1,2})[\s\-/.]*([A-Za-z]{3,9})\.?[\s\-/.]*(\d{2,4})", t)
+    if m:
+        mo = _dp_month(m[2])
+        if mo:
+            return _dp_mk(_dp_year(m[3]), mo, m[1])
+    return None
+
+
+_DP_PREV_V3 = _parse_date
+
+
+def _parse_date(value):
+    """Contract: success -> (datetime.date, numeric_confidence); failure -> None.
+    Legacy results are honoured first; otherwise the universal tokenizer runs."""
+    try:
+        res = _DP_PREV_V3(value)
+    except Exception:
+        res = None
+    d, meta = None, 0.97
+    if isinstance(res, (tuple, list)) and res:
+        d = res[0]
+        if len(res) > 1 and isinstance(res[1], (int, float)):
+            meta = float(res[1])
+    elif isinstance(res, (_dt3.datetime, _dt3.date)):
+        d = res
+    if isinstance(d, _dt3.datetime):
+        d = d.date()
+    if isinstance(d, _dt3.date):
+        return (d, meta)
+    u = _dp_universal(value)
+    return (u, 0.97) if u else None
+
+
+# -- date contract v4: legacy datetime type preserved + flat/nested X05 --
+import datetime as _dt4
+
+_DP_PREV_V4 = _parse_date
+
+
+def _parse_date(value):
+    """SUCCESS -> (datetime.datetime, numeric_confidence); FAILURE -> None.
+    datetime is a subclass of date, so isinstance checks and date arithmetic
+    both keep working exactly as the original rules expect."""
+    try:
+        res = _DP_PREV_V4(value)
+    except Exception:
+        res = None
+    d, meta = None, 0.97
+    if isinstance(res, (tuple, list)) and res:
+        d = res[0]
+        if len(res) > 1 and isinstance(res[1], (int, float)):
+            meta = float(res[1])
+    elif isinstance(res, (_dt4.datetime, _dt4.date)):
+        d = res
+    if isinstance(d, _dt4.datetime):
+        return (d, meta)
+    if isinstance(d, _dt4.date):
+        return (_dt4.datetime(d.year, d.month, d.day), meta)
+    u = _dp_universal(value)
+    if u:
+        return (_dt4.datetime(u.year, u.month, u.day), 0.97)
+    return None
+
+
+def _x5_fields(res):
+    """cross_matcher/rules_catalog receive FLAT maps; pipeline nests 'fields'."""
+    if not isinstance(res, dict):
+        return {}
+    f = res.get("fields")
+    return f if isinstance(f, dict) else res
+
+
+def _x5_date(v):
+    if isinstance(v, dict):
+        v = v.get("value")
+    if isinstance(v, _dt4.datetime):
+        return v
+    if isinstance(v, _dt4.date):
+        return _dt4.datetime(v.year, v.month, v.day)
+    r = _parse_date(v)
+    return r[0] if r else None
+
+
+_X5_PREV_RUN = run_cross_match
+
+
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None):
+    res = _X5_PREV_RUN(extracted, all_text, destination_country, disabled_rules)
+    try:
+        d = extracted or {}
+        checks = [c for c in (res.get("checks") or [])
+                  if str(c.get("code") or c.get("rule_id") or "") != "X05_DATE_HIERARCHY"]
+        errors = [e for e in (res.get("errors") or [])
+                  if str(e.get("code") or e.get("rule") or "") != "X05_DATE_HIERARCHY"]
+        inv = _x5_date(_x5_fields(d.get("invoice")).get("invoice_date"))
+        pl = _x5_date(_x5_fields(d.get("packing_list")).get("packing_date")) or inv
+        tr = None
+        for slot, keys in (("bill_of_lading", ("bl_date", "clean_on_board_date")),
+                           ("air_waybill", ("executed_date", "flight_date", "bl_date"))):
+            for k in keys:
+                tr = _x5_date(_x5_fields(d.get(slot)).get(k))
+                if tr:
+                    break
+            if tr:
+                break
+        air = bool(d.get("air_waybill")) and not d.get("bill_of_lading")
+        label = "AWB" if air else "B/L"
+        if tr and (inv or pl):
+            docs = [x for x in (inv, pl) if x]
+            bad = [x for x in docs if tr < x and not (air and (x - tr).days <= 21)]
+            if bad:
+                status = "CRITICAL_FAIL"
+                msg = f"{label} date precedes invoice/packing date (UCP 600 Art 14c risk)."
+            else:
+                status = "PASS"
+                msg = f"Date hierarchy consistent ({label} on/after invoice/packing)."
+        else:
+            status, msg = "SKIP", "Date hierarchy: insufficient dates (skipped)."
+        checks.append({"rule": "X05_DATE_HIERARCHY", "rule_id": "X05_DATE_HIERARCHY",
+                       "code": "X05_DATE_HIERARCHY", "field": "Date hierarchy",
+                       "name": "X05_DATE_HIERARCHY", "status": status,
+                       "message": msg, "confidence": 1.0})
+        if status == "CRITICAL_FAIL":
+            errors.append({"rule": "X05_DATE_HIERARCHY", "code": "X05_DATE_HIERARCHY",
+                           "field": "Date hierarchy", "type": "CRITICAL_FAIL",
+                           "message": msg, "confidence": 1.0})
+        fails = sum(1 for e in errors if e.get("type") == "CRITICAL_FAIL")
+        warns = sum(1 for e in errors if e.get("type") in ("WARNING", "INFO"))
+        out = dict(res)
+        out["checks"], out["errors"] = checks, errors
+        out["executive_summary"] = {"passed": sum(1 for c in checks if c.get("status") == "PASS"),
+                                    "warnings": warns, "failures": fails,
+                                    "skipped": sum(1 for c in checks if c.get("status") == "SKIP")}
+        if "status" in out:
+            out["status"] = "FAILED" if fails else ("REVIEW" if warns else "PASSED")
+        if "risk_score" in out:
+            out["risk_score"] = min(100, fails * 30 + warns * 10)
+        return out
+    except Exception:
+        return res
+
+# -- air detection v2: content-based, slot-misplacement safe --
+def _ag_is_air(data):
+    """Override: an AWB mis-slotted into bill_of_lading is STILL air.
+    Sea iff vessel/ocean evidence; common rules unaffected."""
+    d = data or {}
+    if _ag_fields(d.get("air_waybill")):
+        return True
+    bl = _ag_fields(d.get("bill_of_lading"))
+    if bl:
+        if _ag_val(bl, "vessel_name") or _ag_val(bl, "voyage_number"):
+            return False
+        return any(_ag_val(bl, k) for k in ("airport_of_departure","airport_of_destination",
+                   "mawb_number","awb_number","flight_number","chargeable_weight"))
+    for res in d.values():
+        f = _ag_fields(res)
+        if any(_ag_val(f, k) for k in ("airport_of_departure","airport_of_destination",
+                                       "flight_number","mawb_number","awb_number","chargeable_weight")):
+            return True
+    return False
+
+
+# ===== SAFE APPEND v4: Sea Indian/Asian format guard (Air/LC frozen & untouched) =====
+import re as _s4cm_re
+
+_S4CM_VESSEL_FLIGHT_RE = _s4cm_re.compile(
+    r"(?i)\bVESSEL\s*/\s*FLIGHT(?:\s*(?:NO\.?|NUMBER|#))?\b"
+)
+_S4CM_REAL_AIR_TEXT_RE = _s4cm_re.compile(
+    r"(?i)\bAIR\s*WAYBILL\b|\bAIRWAY\s*BILL\b|\bMAWB\b|\bHAWB\b|"
+    r"\bAIRPORT\s+OF\s+(?:DEPARTURE|DESTINATION)\b|\bCHARGEABLE\s+WEIGHT\b"
+)
+_S4CM_REAL_AIR_FIELDS = (
+    "awb_number", "mawb_number", "hawb_number",
+    "airport_of_departure", "airport_of_destination", "chargeable_weight"
+)
+_S4CM_SEA_FIELDS = (
+    "container_number", "seal_number", "port_of_loading", "port_of_discharge",
+    "vessel_name", "voyage_number", "bl_number"
+)
+_S4CM_INCO_SLASH_RE = _s4cm_re.compile(
+    r"(?i)\s*/\s*(?:CAD|LC|L/C|TT|T/T|DP|D/P|DA|D/A|COLLECTION|OPEN\s+ACCOUNT|CREDIT|CASH|ADVANCE|PREPAID)\b.*$"
+)
+_S4CM_BUYER_ORDER_RE = _s4cm_re.compile(
+    r"(?i)^\s*BUYER['’]?S?\s+ORDER\b|\bORDER\s+NO\b"
+)
+
+
+def _s4cm_get_fields(doc):
+    if not isinstance(doc, dict):
+        return {}
+    f = doc.get("fields")
+    return f if isinstance(f, dict) else doc
+
+
+def _s4cm_doc_has_any(fields, keys):
+    for k in keys:
+        e = fields.get(k)
+        if isinstance(e, dict) and e.get("value"):
+            return True
+        if e not in (None, "", []):
+            return True
+    return False
+
+
+def _s4cm_is_real_air(extracted_data, all_text):
+    if _S4CM_REAL_AIR_TEXT_RE.search(all_text or ""):
+        return True
+    if isinstance(extracted_data, dict):
+        for k in ("air_waybill", "bill_of_lading"):
+            doc = extracted_data.get(k)
+            if not isinstance(doc, dict):
+                continue
+            if str(doc.get("document_type") or "").upper() == "AIR_WAYBILL":
+                return True
+            f = _s4cm_get_fields(doc)
+            if _s4cm_doc_has_any(f, _S4CM_REAL_AIR_FIELDS):
+                return True
+    return False
+
+
+def _s4cm_is_sea_context(extracted_data, all_text):
+    if isinstance(extracted_data, dict):
+        for k in ("bill_of_lading", "invoice", "packing_list"):
+            doc = extracted_data.get(k)
+            if not isinstance(doc, dict):
+                continue
+            if str(doc.get("document_type") or "").upper() == "BILL_OF_LADING":
+                return True
+            tm = str(doc.get("transport_mode") or doc.get("_transport_mode") or "").upper()
+            if tm == "SEA":
+                return True
+            f = _s4cm_get_fields(doc)
+            if _s4cm_doc_has_any(f, _S4CM_SEA_FIELDS):
+                return True
+    if _s4cm_re.search(r"(?i)\bBILL\s+OF\s+LADING\b|\bOCEAN\s+BILL\b|\bPORT\s+OF\s+(?:LOADING|DISCHARGE)\b|\bCONTAINER\b", all_text or ""):
+        return True
+    return False
+
+
+def _s4cm_sanitize_cross(extracted_data, all_text):
+    if not isinstance(extracted_data, dict):
+        return extracted_data, all_text
+    txt = str(all_text or "")
+    if _s4cm_is_real_air(extracted_data, txt):
+        return extracted_data, txt
+    has_vf = bool(_S4CM_VESSEL_FLIGHT_RE.search(txt))
+    if not (has_vf or _s4cm_is_sea_context(extracted_data, txt)):
+        return extracted_data, txt
+    data2 = {}
+    for k, v in extracted_data.items():
+        if isinstance(v, dict):
+            d2 = dict(v)
+            if str(d2.get("transport_mode") or "").upper() == "AIR":
+                d2["transport_mode"] = "SEA"
+            if str(d2.get("_transport_mode") or "").upper() == "AIR":
+                d2["_transport_mode"] = "SEA"
+            if has_vf:
+                d2["transport_mode"] = "SEA"
+                d2["_transport_mode"] = "SEA"
+            f = d2.get("fields")
+            if isinstance(f, dict):
+                f2 = dict(f)
+                if has_vf:
+                    if isinstance(f2.get("flight_number"), dict):
+                        f2.pop("flight_number", None)
+                    vn = f2.get("vessel_name")
+                    if isinstance(vn, dict) and isinstance(vn.get("value"), str) and "/" in vn["value"]:
+                        left, right = vn["value"].split("/", 1)
+                        if left.strip() and right.strip():
+                            vn = dict(vn)
+                            vn["value"] = left.strip()
+                            f2["vessel_name"] = vn
+                            if not f2.get("voyage_number"):
+                                f2["voyage_number"] = {"value": right.strip(), "confidence": 0.97,
+                                                       "source": "cross:safe4-sea",
+                                                       "source_snippet": right.strip()[:120]}
+                inc = f2.get("incoterms")
+                if isinstance(inc, dict) and inc.get("value"):
+                    old = str(inc["value"])
+                    new = _S4CM_INCO_SLASH_RE.sub("", old).strip(" ,;/-")
+                    if new and new != old:
+                        inc2 = dict(inc)
+                        inc2["value"] = new
+                        f2["incoterms"] = inc2
+                bn = f2.get("buyer_name")
+                if isinstance(bn, dict) and bn.get("value") and _S4CM_BUYER_ORDER_RE.search(str(bn["value"])):
+                    f2.pop("buyer_name", None)
+                d2["fields"] = f2
+            data2[k] = d2
+        elif isinstance(v, str) and k in ("transport_mode", "_transport_mode") and v.upper() == "AIR":
+            data2[k] = "SEA"
+        else:
+            data2[k] = v
+    txt2 = _S4CM_VESSEL_FLIGHT_RE.sub("Vessel", txt) if has_vf else txt
+    return data2, txt2
+
+
+_S4CM_PREV_RUN_CROSS_MATCH = run_cross_match
+
+
+def run_cross_match(extracted_data, all_text="", *args, **kwargs):
+    try:
+        extracted_data, all_text = _s4cm_sanitize_cross(extracted_data, all_text)
+    except Exception as exc:
+        logger.warning("[cross] source=safe4-sea-prep confidence=0.00 decision_reason=%s | skipped", exc)
+    return _S4CM_PREV_RUN_CROSS_MATCH(extracted_data, all_text, *args, **kwargs)
+# ===== END SAFE APPEND v4 =====
+
+# ===== SAFE APPEND v5: cross_matcher reinforcements (Air/LC frozen) =====
+import re as _s5cm_re
+
+_S5CM_COUNTRY_NAMES = frozenset({
+    "UNITED KINGDOM", "UK", "UNITED STATES", "USA", "US", "INDIA", "CHINA",
+    "JAPAN", "KOREA", "GERMANY", "FRANCE", "ITALY", "SPAIN", "NETHERLANDS",
+    "BELGIUM", "SWITZERLAND", "AUSTRIA", "TURKEY", "EGYPT", "UAE",
+    "UNITED ARAB EMIRATES", "SAUDI ARABIA", "KUWAIT", "QATAR", "PAKISTAN",
+    "BANGLADESH", "SINGAPORE", "MALAYSIA", "THAILAND", "VIETNAM",
+    "INDONESIA", "PHILIPPINES", "HONG KONG", "AUSTRALIA", "CANADA",
+    "MEXICO", "BRAZIL", "SOUTH AFRICA", "RUSSIA", "IRELAND", "NORWAY",
+    "SWEDEN", "DENMARK", "FINLAND",
+})
+
+
+def _s5cm_port_guard_in_docs(data):
+    """If a doc's port_of_discharge/port_of_loading equals a country name,
+    drop it so cross_doc does not produce a false conflict."""
+    if not isinstance(data, dict):
+        return
+    for key in ("invoice", "packing_list", "bill_of_lading", "air_waybill"):
+        d = data.get(key)
+        if not isinstance(d, dict):
+            continue
+        f = d.get("fields") if isinstance(d.get("fields"), dict) else d
+        if not isinstance(f, dict):
+            continue
+        for fld in ("port_of_discharge", "port_of_loading"):
+            e = f.get(fld)
+            if not isinstance(e, dict):
+                continue
+            v = str(e.get("value", "")).strip().upper().strip(" ,;.")
+            if v and v in _S5CM_COUNTRY_NAMES:
+                f.pop(fld, None)
+
+
+_S5CM_PREV_RUN_CROSS = run_cross_match
+
+
+def run_cross_match(extracted_data, all_text="", *args, **kwargs):
+    try:
+        if isinstance(extracted_data, dict):
+            # copy to avoid mutating caller state
+            data2 = {}
+            for k, v in extracted_data.items():
+                if isinstance(v, dict):
+                    d2 = dict(v)
+                    if isinstance(v.get("fields"), dict):
+                        d2["fields"] = dict(v["fields"])
+                    data2[k] = d2
+                else:
+                    data2[k] = v
+            _s5cm_port_guard_in_docs(data2)
+            extracted_data = data2
+    except Exception as exc:
+        logger.warning("[cross] source=s5cm-prep confidence=0.00 decision_reason=%s | skipped", exc)
+    return _S5CM_PREV_RUN_CROSS(extracted_data, all_text, *args, **kwargs)
+# ===== END SAFE APPEND v5 =====
+
+# ===== SAFE APPEND v7: strict doc-driven transport lock + port-warning soften =====
+import re as _s7cm_re
+
+_S7CM_BL_MARKERS = ("bl_number", "container_number", "seal_number",
+                    "vessel_name", "voyage_number", "bl_date")
+_S7CM_AWB_MARKERS = ("awb_number", "mawb_number", "hawb_number", "flight_number",
+                     "airport_of_departure", "airport_of_destination",
+                     "chargeable_weight")
+
+_S7CM_AIR_CODES = frozenset({
+    "PRESENCE_AIR_WAYBILL", "PRESENCE_AIR_WAYBILL_SECONDARY", "PRESENCE_AIRWAY_BILL",
+})
+_S7CM_AIR_PREFIXES = ("AWB_", "MC99_", "MAWB_", "HAWB_", "AIRPORT_", "CHARGEABLE_", "AIR_")
+_S7CM_SEA_CODES = frozenset({
+    "PRESENCE_BILL_OF_LADING", "PRESENCE_BILL_OF_LADING_SECONDARY",
+    "X12_CONTAINER", "X13_SEAL", "X14_VESSEL", "X14_VOYAGE", "X05_PRESENTATION_PERIOD",
+})
+
+
+def _s7cm_get_fields(doc):
+    if not isinstance(doc, dict):
+        return None
+    f = doc.get("fields")
+    return f if isinstance(f, dict) else doc
+
+
+def _s7cm_has_any(fields, markers):
+    if not isinstance(fields, dict):
+        return False
+    for k in markers:
+        e = fields.get(k)
+        if isinstance(e, dict) and e.get("value"):
+            return True
+        if e not in (None, "", []):
+            return True
+    return False
+
+
+def _s7cm_detect_transport(data):
+    if not isinstance(data, dict):
+        return "UNKNOWN"
+    bl = data.get("bill_of_lading")
+    if isinstance(bl, dict):
+        if str(bl.get("document_type") or "").upper() == "BILL_OF_LADING":
+            return "SEA"
+        f = _s7cm_get_fields(bl)
+        if _s7cm_has_any(f, _S7CM_BL_MARKERS):
+            return "SEA"
+    awb = data.get("air_waybill")
+    if isinstance(awb, dict):
+        if str(awb.get("document_type") or "").upper() == "AIR_WAYBILL":
+            return "AIR"
+        f = _s7cm_get_fields(awb)
+        if _s7cm_has_any(f, _S7CM_AWB_MARKERS):
+            return "AIR"
+    return "UNKNOWN"
+
+
+def _s7cm_is_air_code(code):
+    cu = str(code or "").upper()
+    if cu in _S7CM_AIR_CODES:
+        return True
+    for p in _S7CM_AIR_PREFIXES:
+        if cu.startswith(p):
+            return True
+    return False
+
+
+def _s7cm_filter_transport(checks, data):
+    tm = _s7cm_detect_transport(data)
+    if tm == "SEA":
+        for c in checks:
+            if _s7cm_is_air_code(c.get("code")) and c.get("status") != "SKIP":
+                c["status"] = "SKIP"
+                c["message"] = "transport_mode_mismatch: SEA shipment (B/L present) - air rule skipped."
+    elif tm == "AIR":
+        for c in checks:
+            if c.get("code") in _S7CM_SEA_CODES and c.get("status") != "SKIP":
+                c["status"] = "SKIP"
+                c["message"] = "transport_mode_mismatch: AIR shipment (AWB present) - ocean rule skipped."
+    return checks
+
+
+def _s7cm_fix_presence(checks, data):
+    inv = data.get("invoice") if isinstance(data, dict) else None
+    if not isinstance(inv, dict):
+        return checks
+    f = _s7cm_get_fields(inv)
+    if not isinstance(f, dict):
+        return checks
+    has_country_dest = False
+    for k in ("country_of_final_destination", "destination_country", "country_of_destination"):
+        e = f.get(k)
+        if isinstance(e, dict) and e.get("value"):
+            has_country_dest = True
+            break
+    if not has_country_dest:
+        return checks
+    for c in checks:
+        if c.get("code") == "PRESENCE_INVOICE_SECONDARY" and c.get("status") == "WARNING":
+            msg = str(c.get("message", ""))
+            if "port_of_discharge" in msg:
+                new_msg = _s7cm_re.sub(r"(?:,\s*)?port_of_discharge(?:,\s*)?", ", ", msg)
+                new_msg = _s7cm_re.sub(r"missing:\s*,", "missing: ", new_msg)
+                new_msg = _s7cm_re.sub(r",\s*\.", ".", new_msg).strip()
+                if "missing:" in new_msg:
+                    after = new_msg.split("missing:", 1)[1].strip(" .;,")
+                    if not after:
+                        c["status"] = "PASS"
+                        c["message"] = "Commercial Invoice mandatory fields present (country of destination specified)."
+                    else:
+                        c["message"] = new_msg
+                else:
+                    c["status"] = "PASS"
+                    c["message"] = "Commercial Invoice mandatory fields present."
+    return checks
+
+
+_S7CM_PREV_RUN_CROSS = run_cross_match
+
+
+def run_cross_match(extracted_data, all_text="", *args, **kwargs):
+    result = _S7CM_PREV_RUN_CROSS(extracted_data, all_text, *args, **kwargs)
+    try:
+        if isinstance(result, dict) and isinstance(result.get("checks"), list):
+            result["checks"] = _s7cm_filter_transport(result["checks"], extracted_data)
+            result["checks"] = _s7cm_fix_presence(result["checks"], extracted_data)
+            if "_derive" in globals():
+                try:
+                    status, risk, summary = _derive(result["checks"])
+                    result["status"] = status
+                    result["risk_score"] = risk
+                    result["executive_summary"] = summary
+                    result["errors"] = [
+                        {"rule": c["rule"], "code": c["code"], "field": c["field"],
+                         "type": c["status"], "message": c["message"],
+                         "confidence": c.get("confidence", 1.0)}
+                        for c in result["checks"] if c["status"] not in ("PASS", "SKIP")
+                    ]
+                except Exception:
+                    pass
+    except Exception as exc:
+        logger.warning("[cross] source=s7cm confidence=0.00 decision_reason=%s | skipped", exc)
+    return result
+# ===== END SAFE APPEND v7 =====
+
+# -- report 8c9d0c73: country_of_destination satisfies destination presence --
+def _r8c_fields(res):
+    if not isinstance(res, dict):
+        return {}
+    f = res.get("fields")
+    return f if isinstance(f, dict) else res
+
+
+def _r8c_val(f, k):
+    v = (f or {}).get(k)
+    return str(v.get("value") or "") if isinstance(v, dict) else (str(v) if v else "")
+
+
+def _r8c_destination_gate(res, data):
+    """PRESENCE_* checks: country_of_destination satisfies destination presence
+    when port_of_discharge is not printed on the commercial document."""
+    if not isinstance(res, dict):
+        return res
+    d = data or {}
+    inv_f = _r8c_fields(d.get("invoice"))
+    has_dest = bool(_r8c_val(inv_f, "country_of_destination"))
+    checks, errors = list(res.get("checks") or []), list(res.get("errors") or [])
+    out_c, out_e = [], []
+    for c in checks:
+        code = str(c.get("code") or c.get("rule_id") or c.get("rule") or "")
+        msg = str(c.get("message") or "")
+        if code.upper().startswith("PRESENCE") and "missing:" in msg:
+            slot = ("invoice" if "invoice" in msg.lower() else
+                    "packing_list" if "packing list" in msg.lower() else "")
+            f = _r8c_fields(d.get(slot)) if slot else {}
+            names = [n.strip().rstrip(".") for n in msg.split("missing:", 1)[1].split(",")]
+            keep = [n for n in names
+                    if not (n == "port_of_discharge" and (has_dest or _r8c_val(f, "country_of_destination")))]
+            c = dict(c)
+            if keep:
+                c["message"] = msg.split("missing:", 1)[0] + "missing: " + ", ".join(keep) + "."
+            else:
+                c["status"] = "PASS"
+                c["message"] = (msg.split("missing:", 1)[0].strip()
+                                + ": satisfied (country_of_destination present).")
+        out_c.append(c)
+    for e in errors:
+        code = str(e.get("code") or e.get("rule") or "")
+        msg = str(e.get("message") or "")
+        drop = False
+        if code.upper().startswith("PRESENCE") and "missing:" in msg:
+            slot = ("invoice" if "invoice" in msg.lower() else
+                    "packing_list" if "packing list" in msg.lower() else "")
+            f = _r8c_fields(d.get(slot)) if slot else {}
+            names = [n.strip().rstrip(".") for n in msg.split("missing:", 1)[1].split(",")]
+            keep = [n for n in names
+                    if not (n == "port_of_discharge" and (has_dest or _r8c_val(f, "country_of_destination")))]
+            if not keep:
+                drop = True
+            else:
+                e = dict(e)
+                e["message"] = msg.split("missing:", 1)[0] + "missing: " + ", ".join(keep) + "."
+        if not drop:
+            out_e.append(e)
+    fails = sum(1 for x in out_e if str(x.get("type", "")).upper() == "CRITICAL_FAIL")
+    warns = sum(1 for x in out_e if str(x.get("type", "")).upper() in ("WARNING", "INFO"))
+    res = dict(res)
+    res["checks"], res["errors"] = out_c, out_e
+    if isinstance(res.get("executive_summary"), dict):
+        res["executive_summary"] = {"passed": sum(1 for x in out_c if x.get("status") == "PASS"),
+                                    "warnings": warns, "failures": fails,
+                                    "skipped": sum(1 for x in out_c if x.get("status") == "SKIP")}
+    if "status" in res:
+        res["status"] = "FAILED" if fails else ("REVIEW" if warns else "PASSED")
+    if "risk_score" in res:
+        res["risk_score"] = min(100, fails * 30 + warns * 10)
+    return res
+
+
+_R8C_PREV_RUN = run_cross_match
+
+
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None):
+    res = _R8C_PREV_RUN(extracted, all_text, destination_country, disabled_rules)
+    try:
+        return _r8c_destination_gate(res, extracted)
+    except Exception:
+        return res
+
+# -- report 3e6e5bb5: invoice destination presence --
+def _r3e_fields(res):
+    if not isinstance(res, dict):
+        return {}
+    f = res.get("fields")
+    return f if isinstance(f, dict) else res
+
+
+def _r3e_val(f, k):
+    v = (f or {}).get(k)
+    return str(v.get("value") or "") if isinstance(v, dict) else (str(v) if v else "")
+
+
+def _r3e_invoice_destination_gate(res, data):
+    """PRESENCE_INVOICE_*: country_of_destination satisfies destination presence
+    when port_of_discharge is not printed on the invoice. Nothing else changes."""
+    if not isinstance(res, dict):
+        return res
+    inv_f = _r3e_fields((data or {}).get("invoice"))
+    if not _r3e_val(inv_f, "country_of_destination"):
+        return res
+    checks, errors = list(res.get("checks") or []), list(res.get("errors") or [])
+    out_c, out_e = [], []
+    for c in checks:
+        code = str(c.get("code") or c.get("rule_id") or c.get("rule") or "").upper()
+        msg = str(c.get("message") or "")
+        if code.startswith("PRESENCE_INVOICE") and "missing:" in msg and "invoice" in msg.lower():
+            names = [n.strip().rstrip(".") for n in msg.split("missing:", 1)[1].split(",")]
+            keep = [n for n in names if n != "port_of_discharge"]
+            c = dict(c)
+            if keep:
+                c["message"] = msg.split("missing:", 1)[0] + "missing: " + ", ".join(keep) + "."
+            else:
+                c["status"] = "PASS"
+                c["message"] = (msg.split("missing:", 1)[0].strip()
+                                + ": satisfied (country_of_destination present).")
+        out_c.append(c)
+    for e in errors:
+        code = str(e.get("code") or e.get("rule") or "").upper()
+        msg = str(e.get("message") or "")
+        if code.startswith("PRESENCE_INVOICE") and "missing:" in msg and "invoice" in msg.lower():
+            names = [n.strip().rstrip(".") for n in msg.split("missing:", 1)[1].split(",")]
+            keep = [n for n in names if n != "port_of_discharge"]
+            if not keep:
+                continue
+            e = dict(e)
+            e["message"] = msg.split("missing:", 1)[0] + "missing: " + ", ".join(keep) + "."
+        out_e.append(e)
+    fails = sum(1 for x in out_e if str(x.get("type", "")).upper() == "CRITICAL_FAIL")
+    warns = sum(1 for x in out_e if str(x.get("type", "")).upper() in ("WARNING", "INFO"))
+    res = dict(res)
+    res["checks"], res["errors"] = out_c, out_e
+    if isinstance(res.get("executive_summary"), dict):
+        res["executive_summary"] = {"passed": sum(1 for x in out_c if x.get("status") == "PASS"),
+                                    "warnings": warns, "failures": fails,
+                                    "skipped": sum(1 for x in out_c if x.get("status") == "SKIP")}
+    if "status" in res:
+        res["status"] = "FAILED" if fails else ("REVIEW" if warns else "PASSED")
+    if "risk_score" in res:
+        res["risk_score"] = min(100, fails * 30 + warns * 10)
+    return res
+
+
+_R3E_PREV_RUN = run_cross_match
+
+
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None):
+    res = _R3E_PREV_RUN(extracted, all_text, destination_country, disabled_rules)
+    try:
+        return _r3e_invoice_destination_gate(res, extracted)
+    except Exception:
+        return res
+
+# -- report d337e74f: invoice final-destination presence --
+def _d33_fields(res):
+    if not isinstance(res, dict):
+        return {}
+    f = res.get("fields")
+    return f if isinstance(f, dict) else res
+
+
+def _d33_val(f, k):
+    v = (f or {}).get(k)
+    return str(v.get("value") or "") if isinstance(v, dict) else (str(v) if v else "")
+
+
+def _d33_destination_gate(res, data):
+    """PRESENCE_INVOICE*: a printed final-destination country satisfies the
+    destination requirement. ONLY port_of_discharge is affected; every other
+    rule (incl. X16_HS_CODE) passes through byte-identical."""
+    if not isinstance(res, dict):
+        return res
+    inv = _d33_fields((data or {}).get("invoice"))
+    dest = (_d33_val(inv, "country_of_destination")
+            or _d33_val(inv, "country_of_final_destination"))
+    if not dest:
+        return res
+    checks, errors = list(res.get("checks") or []), list(res.get("errors") or [])
+    out_c, out_e = [], []
+    for c in checks:
+        code = str(c.get("code") or c.get("rule_id") or c.get("rule") or "").upper()
+        msg = str(c.get("message") or "")
+        if code.startswith("PRESENCE_INVOICE") and "missing:" in msg and "invoice" in msg.lower():
+            names = [n.strip().rstrip(".") for n in msg.split("missing:", 1)[1].split(",")]
+            keep = [n for n in names if n != "port_of_discharge"]
+            c = dict(c)
+            if keep:
+                c["message"] = msg.split("missing:", 1)[0] + "missing: " + ", ".join(keep) + "."
+            else:
+                c["status"] = "PASS"
+                c["message"] = (msg.split("missing:", 1)[0].strip()
+                                + ": satisfied (final destination country present).")
+        out_c.append(c)
+    for e in errors:
+        code = str(e.get("code") or e.get("rule") or "").upper()
+        msg = str(e.get("message") or "")
+        if code.startswith("PRESENCE_INVOICE") and "missing:" in msg and "invoice" in msg.lower():
+            names = [n.strip().rstrip(".") for n in msg.split("missing:", 1)[1].split(",")]
+            keep = [n for n in names if n != "port_of_discharge"]
+            if not keep:
+                continue
+            e = dict(e)
+            e["message"] = msg.split("missing:", 1)[0] + "missing: " + ", ".join(keep) + "."
+        out_e.append(e)
+    fails = sum(1 for x in out_e if str(x.get("type", "")).upper() == "CRITICAL_FAIL")
+    warns = sum(1 for x in out_e if str(x.get("type", "")).upper() in ("WARNING", "INFO"))
+    res = dict(res)
+    res["checks"], res["errors"] = out_c, out_e
+    if isinstance(res.get("executive_summary"), dict):
+        res["executive_summary"] = {"passed": sum(1 for x in out_c if x.get("status") == "PASS"),
+                                    "warnings": warns, "failures": fails,
+                                    "skipped": sum(1 for x in out_c if x.get("status") == "SKIP")}
+    if "status" in res:
+        res["status"] = "FAILED" if fails else ("REVIEW" if warns else "PASSED")
+    if "risk_score" in res:
+        res["risk_score"] = min(100, fails * 30 + warns * 10)
+    return res
+
+
+_D33_PREV_RUN = run_cross_match
+
+
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None):
+    res = _D33_PREV_RUN(extracted, all_text, destination_country, disabled_rules)
+    try:
+        return _d33_destination_gate(res, extracted)
+    except Exception:
+        return res
+
+# -- FINAL AUTHORITY dest gate d337e74f --
+def _fa_fields(r):
+    if not isinstance(r, dict): return {}
+    f = r.get("fields")
+    return f if isinstance(f, dict) else r
+def _fa_v(f,k):
+    v=(f or {}).get(k)
+    return str(v.get("value") or "") if isinstance(v,dict) else (str(v) if v else "")
+def _fa_dest_gate(res, data):
+    if not isinstance(res, dict): return res
+    inv=_fa_fields((data or {}).get("invoice"))
+    if not (_fa_v(inv,"country_of_destination") or _fa_v(inv,"country_of_final_destination")):
+        return res
+    oc,oe=[],[]
+    for c in list(res.get("checks") or []):
+        code=str(c.get("code") or c.get("rule_id") or "").upper(); msg=str(c.get("message") or "")
+        if code.startswith("PRESENCE_INVOICE") and "missing:" in msg and "invoice" in msg.lower():
+            keep=[n.strip().rstrip(".") for n in msg.split("missing:",1)[1].split(",") if n.strip().rstrip(".")!="port_of_discharge"]
+            c=dict(c)
+            if keep: c["message"]=msg.split("missing:",1)[0]+"missing: "+", ".join(keep)+"."
+            else:
+                c["status"]="PASS"; c["message"]=msg.split("missing:",1)[0].strip()+": satisfied (final destination country present)."
+        oc.append(c)
+    for e in list(res.get("errors") or []):
+        code=str(e.get("code") or e.get("rule") or "").upper(); msg=str(e.get("message") or "")
+        if code.startswith("PRESENCE_INVOICE") and "missing:" in msg and "invoice" in msg.lower():
+            keep=[n.strip().rstrip(".") for n in msg.split("missing:",1)[1].split(",") if n.strip().rstrip(".")!="port_of_discharge"]
+            if not keep: continue
+            e=dict(e); e["message"]=msg.split("missing:",1)[0]+"missing: "+", ".join(keep)+"."
+        oe.append(e)
+    f=sum(1 for x in oe if str(x.get("type","")).upper()=="CRITICAL_FAIL")
+    w=sum(1 for x in oe if str(x.get("type","")).upper() in ("WARNING","INFO"))
+    res=dict(res); res["checks"],res["errors"]=oc,oe
+    if isinstance(res.get("executive_summary"),dict):
+        res["executive_summary"]={"passed":sum(1 for x in oc if x.get("status")=="PASS"),"warnings":w,"failures":f,"skipped":sum(1 for x in oc if x.get("status")=="SKIP")}
+    if "status" in res: res["status"]="FAILED" if f else ("REVIEW" if w else "PASSED")
+    if "risk_score" in res: res["risk_score"]=min(100,f*30+w*10)
+    return res
+_FA_PREV_RUN = run_cross_match
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None):
+    res=_FA_PREV_RUN(extracted, all_text, destination_country, disabled_rules)
+    try: return _fa_dest_gate(res, extracted)
+    except Exception: return res
+
+
+# ===== SAFE APPEND v9: SEA lock — strip aliased air fields + un-skip wrongly-skipped SEA rules =====
+# Fixes report 3c545971: SEA B/L rules skipped as AIR because:
+#   (a) extraction_pipeline._alias_fields creates awb_number/mawb_number/hawb_number
+#       from bl_number -> transport_doc_number -> awb_number (spurious AIR signal)
+#   (b) LC slot has transport_mode = UNKNOWN -> base transport gate misreads as AIR
+# Solution: single source of truth for transport, aggressive strip of AIR markers
+# from docs/text when SEA, then re-run any SEA rule that base wrongly skipped.
+# Air-only and LC-only paths (when no B/L) untouched.
+import re as _s9cm_re
+import logging as _s9cm_logging
+
+_s9cm_logger = _s9cm_logging.getLogger(__name__)
+
+_S9CM_BL_MARKERS = ("bl_number", "container_number", "seal_number",
+                    "vessel_name", "voyage_number", "bl_date", "clean_on_board_date")
+_S9CM_AWB_MARKERS = ("awb_number", "mawb_number", "hawb_number", "flight_number",
+                     "airport_of_departure", "airport_of_destination",
+                     "chargeable_weight")
+_S9CM_AIR_FIELDS = ("flight_number", "awb_number", "mawb_number", "hawb_number",
+                    "airport_of_departure", "airport_of_destination",
+                    "chargeable_weight")
+_S9CM_SEA_RULES = frozenset({
+    "PRESENCE_BILL_OF_LADING", "PRESENCE_BILL_OF_LADING_SECONDARY",
+    "X12_CONTAINER", "X13_SEAL", "X14_VESSEL", "X14_VOYAGE", "X05_PRESENTATION_PERIOD",
+    "X18_INCOTERMS_FREIGHT",
+})
+_S9CM_AIR_TEXT_RE = _s9cm_re.compile(
+    r"(?i)\bAIR\s*WAYBILL\b|\bAIRWAY\s+BILL\b|\bMAWB\b|\bHAWB\b|"
+    r"\bAIRPORT\s+OF\s+(?:DEPARTURE|DESTINATION|LOADING)\b|\bCHARGEABLE\s+WEIGHT\b"
+)
+
+
+def _s9cm_get_fields(doc):
+    if not isinstance(doc, dict):
+        return None
+    f = doc.get("fields")
+    return f if isinstance(f, dict) else doc
+
+
+def _s9cm_has(fields, markers):
+    if not isinstance(fields, dict):
+        return False
+    for k in markers:
+        e = fields.get(k)
+        if isinstance(e, dict) and e.get("value"):
+            return True
+        if e not in (None, "", []):
+            return True
+    return False
+
+
+def _s9cm_is_sea(data):
+    if not isinstance(data, dict):
+        return False
+    bl = data.get("bill_of_lading")
+    awb = data.get("air_waybill")
+    bl_present = isinstance(bl, dict) and (
+        str(bl.get("document_type") or "").upper() == "BILL_OF_LADING"
+        or _s9cm_has(_s9cm_get_fields(bl), _S9CM_BL_MARKERS)
+    )
+    awb_present = isinstance(awb, dict) and (
+        str(awb.get("document_type") or "").upper() == "AIR_WAYBILL"
+        or _s9cm_has(_s9cm_get_fields(awb), _S9CM_AWB_MARKERS)
+    )
+    return bl_present and not awb_present
+
+
+def _s9cm_is_air(data):
+    if not isinstance(data, dict):
+        return False
+    bl = data.get("bill_of_lading")
+    awb = data.get("air_waybill")
+    bl_present = isinstance(bl, dict) and (
+        str(bl.get("document_type") or "").upper() == "BILL_OF_LADING"
+        or _s9cm_has(_s9cm_get_fields(bl), _S9CM_BL_MARKERS)
+    )
+    awb_present = isinstance(awb, dict) and (
+        str(awb.get("document_type") or "").upper() == "AIR_WAYBILL"
+        or _s9cm_has(_s9cm_get_fields(awb), _S9CM_AWB_MARKERS)
+    )
+    return awb_present and not bl_present
+
+
+def _s9cm_preprocess(data, text):
+    """Set consistent transport_mode on every doc; strip air markers when SEA."""
+    if not isinstance(data, dict):
+        return data, text
+    is_sea = _s9cm_is_sea(data)
+    is_air = _s9cm_is_air(data)
+    data2 = {}
+    for k, v in data.items():
+        if isinstance(v, dict):
+            d2 = dict(v)
+            if is_sea:
+                d2["transport_mode"] = "SEA"
+                d2["_transport_mode"] = "SEA"
+                f = d2.get("fields")
+                if isinstance(f, dict):
+                    f2 = dict(f)
+                    for ak in _S9CM_AIR_FIELDS:
+                        if ak in f2:
+                            f2.pop(ak, None)
+                    d2["fields"] = f2
+            elif is_air:
+                d2["transport_mode"] = "AIR"
+                d2["_transport_mode"] = "AIR"
+            data2[k] = d2
+        else:
+            data2[k] = v
+    text2 = text or ""
+    if is_sea:
+        text2 = _S9CM_AIR_TEXT_RE.sub("", text2)
+    return data2, text2
+
+
+def _s9cm_severity(status):
+    return {"CRITICAL_FAIL": 2, "WARNING": 1, "PASS": 0, "SKIP": -1}.get(str(status), -1)
+
+
+def _s9cm_unskip_sea_rules(result, data_p, text_p):
+    """Re-run SEA-only rules that base skipped with an 'air'/'transport' reason."""
+    try:
+        RULE_FNS_l = globals().get("RULE_FNS") or {}
+        RULE_SCOPE_l = globals().get("RULE_SCOPE") or {}
+        present_fn = globals().get("_present_docs")
+        if not RULE_FNS_l or not callable(present_fn):
+            return
+        present = present_fn(data_p)
+        for c in result.get("checks", []):
+            code = c.get("code")
+            if code not in _S9CM_SEA_RULES:
+                continue
+            if c.get("status") != "SKIP":
+                continue
+            msg_l = str(c.get("message", "")).lower()
+            if "air" not in msg_l and "transport" not in msg_l:
+                continue
+            fn = RULE_FNS_l.get(code)
+            if not callable(fn):
+                continue
+            scope = RULE_SCOPE_l.get(code, ("invoice", "packing_list", "bill_of_lading"))
+            avail = tuple(k for k in scope if k in present)
+            need = 1 if len(scope) == 1 else (2 if len(scope) >= 3 else len(scope))
+            if len(avail) < need:
+                continue
+            scoped = {k: data_p.get(k) for k in avail}
+            local = []
+            def add(rid, status, message):
+                local.append({"status": status, "message": message})
+            try:
+                fn(scoped, text_p, "", add)
+            except Exception:
+                continue
+            if not local:
+                continue
+            worst = max(local, key=lambda x: _s9cm_severity(x["status"]))
+            c["status"] = worst["status"]
+            c["message"] = worst["message"]
+            c["_s9_re_run"] = True
+        # Re-derive summary
+        derive_l = globals().get("_derive")
+        if callable(derive_l):
+            try:
+                status, risk, summary = derive_l(result["checks"])
+                result["status"] = status
+                result["risk_score"] = risk
+                result["executive_summary"] = summary
+                result["errors"] = [
+                    {"rule": c["rule"], "code": c["code"], "field": c["field"],
+                     "type": c["status"], "message": c["message"],
+                     "confidence": c.get("confidence", 1.0)}
+                    for c in result["checks"] if c["status"] not in ("PASS", "SKIP")
+                ]
+            except Exception:
+                pass
+    except Exception as exc:
+        _s9cm_logger.warning("[cross] source=s9cm-unskip confidence=0.00 decision_reason=%s | skipped", exc)
+
+
+_S9CM_PREV_RUN = run_cross_match
+
+
+def run_cross_match(extracted_data, all_text="", *args, **kwargs):
+    data_p, text_p = _s9cm_preprocess(extracted_data, all_text)
+    result = _S9CM_PREV_RUN(data_p, text_p, *args, **kwargs)
+    try:
+        if _s9cm_is_sea(extracted_data) and isinstance(result, dict) and isinstance(result.get("checks"), list):
+            _s9cm_unskip_sea_rules(result, data_p, text_p)
+    except Exception as exc:
+        _s9cm_logger.warning("[cross] source=s9cm confidence=0.00 decision_reason=%s | skipped", exc)
+    return result
+# ===== END SAFE APPEND v9 =====
+
+
+# -- unified transport mode v1: single source of truth (mandated semantics) --
+try:
+    from . import transport_mode as _TM
+except Exception:
+    try:
+        import transport_mode as _TM
+    except Exception:
+        _TM = None
+
+if _TM is not None:
+    def _ag_is_air(data):
+        return _TM.is_air_shipment(data)
+
+    def _is_air(data):
+        return _TM.is_air_shipment(data)
+
+    def is_air_shipment(data):
+        return _TM.is_air_shipment(data)
+
+    def _is_air_shipment(data, modes=None):
+        return _TM.is_air_shipment(data)
+
+    def _ag_is_sea(data):
+        return _TM.is_sea_shipment(data)
+
+    def _is_sea(data):
+        return _TM.is_sea_shipment(data)
+
+    def is_sea_shipment(data):
+        return _TM.is_sea_shipment(data)
+
+    def _is_sea_shipment(data, modes=None):
+        return _TM.is_sea_shipment(data)
+
+_TM_PREV_RUN = run_cross_match
+
+
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None, **kwargs):
+    res = _TM_PREV_RUN(extracted, all_text, destination_country, disabled_rules, **kwargs)
+    if _TM is None:
+        return res
+    try:
+        return _TM.reconcile(res, extracted,
+                             lambda clean: _TM_PREV_RUN(clean, all_text, destination_country,
+                                                        disabled_rules, **kwargs))
+    except Exception:
+        return res
+
+# -- additive cross-document identity branch v1 (X13_SEAL, X12_CONTAINER) --
+import re as _xdoc_re
+
+_XDOC_SLOTS = ("invoice", "packing_list", "bill_of_lading", "air_waybill")
+_XDOC_FIELDS = {
+    "seal_number": ("X13_SEAL", "Seal number"),
+    "container_number": ("X12_CONTAINER", "Container number"),
+}
+_XDOC_NULL = {"", "-", "--", "N/A", "NA", "NIL", "NONE", "MISSING", "NULL", "TBA"}
+
+
+def _xdoc_fields(res):
+    if not isinstance(res, dict):
+        return {}
+    f = res.get("fields")
+    return f if isinstance(f, dict) else res
+
+
+def _xdoc_val(f, k):
+    v = (f or {}).get(k)
+    if isinstance(v, dict):
+        return str(v.get("value") or "").strip()
+    return str(v).strip() if v is not None else ""
+
+
+def _xdoc_norm(v):
+    """Path-agnostic identity normalisation: same on digital and OCR."""
+    return _xdoc_re.sub(r"[^A-Z0-9]", "", str(v or "").upper())
+
+
+try:
+    from . import extraction_contracts as _xdoc_C
+except Exception:
+    try:
+        import extraction_contracts as _xdoc_C
+    except Exception:
+        _xdoc_C = None
+
+_XDOC_ISO_SHAPE = _xdoc_re.compile(r"^[A-Z]{4}\d{7}$")
+_XDOC_LV = {}
+_n = 10
+for _ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+    while _n % 11 == 0:
+        _n += 1
+    _XDOC_LV[_ch] = _n
+    _n += 1
+
+
+def _xdoc_iso_ok(code):
+    """ISO 6346 checksum; authoritative helper first, published algorithm as fallback."""
+    try:
+        if _xdoc_C is not None:
+            return bool(_xdoc_C.iso6346_ok(code))
+    except Exception:
+        pass
+    if not _XDOC_ISO_SHAPE.fullmatch(code or ""):
+        return False
+    total = 0
+    for i, ch in enumerate(code[:10]):
+        v = _XDOC_LV[ch] if ch.isalpha() else int(ch)
+        total += v * (2 ** i)
+    cd = total % 11
+    if cd == 10:
+        cd = 0
+    return cd == int(code[10])
+
+
+def _xdoc_trustworthy(field, norm, slot_fields):
+    """Only structurally trustworthy values may drive an identity finding.
+    A checksum-invalid container is already owned by X12's checksum finding,
+    so it must never be re-reported as a cross-document mismatch (this is the
+    engine's existing 'invoice container must not leak' contract)."""
+    if not norm:
+        return False
+    if field == "container_number":
+        return _xdoc_iso_ok(norm)
+    if field == "seal_number":
+        if _XDOC_ISO_SHAPE.fullmatch(norm):
+            return False
+        cv = _xdoc_norm(_xdoc_val(slot_fields, "container_number"))
+        if cv and norm == cv:
+            return False
+        return len(norm) >= 3
+    return True
+
+
+def _xdoc_mismatches(data):
+    d = data if isinstance(data, dict) else {}
+    out = {}
+    for field, (code, label) in _XDOC_FIELDS.items():
+        seen = {}
+        for slot in _XDOC_SLOTS:
+            sf = _xdoc_fields(d.get(slot))
+            raw = _xdoc_val(sf, field)
+            if not raw or raw.upper() in _XDOC_NULL:
+                continue
+            n = _xdoc_norm(raw)
+            if n and _xdoc_trustworthy(field, n, sf):
+                seen.setdefault(n, []).append((slot, raw))
+        if len(seen) > 1:
+            out[field] = (code, label, seen)
+    return out
+
+
+def _xdoc_code(e):
+    return str(e.get("code") or e.get("rule_id") or e.get("rule") or "").upper() \
+        if isinstance(e, dict) else ""
+
+
+def _xdoc_apply(res, data):
+    """ADDITIVE ONLY. The original rule already ran untouched; this appends a
+    cross-document verdict to the SAME rule code. Existing findings/messages are
+    preserved (never replaced), one entry per rule, counts recomputed from checks.
+    No mismatch => the result is returned byte-identical."""
+    if not isinstance(res, dict):
+        return res
+    mm = _xdoc_mismatches(data)
+    if not mm:
+        return res
+    checks = list(res.get("checks") or [])
+    errors = list(res.get("errors") or [])
+    changed = False
+    for _field, (code, label, seen) in mm.items():
+        detail = "; ".join("%s=%s" % (slot, raw) for g in seen.values() for slot, raw in g)
+        msg = "%s mismatch across documents (%s)." % (label, detail)
+        idx = next((i for i, c in enumerate(checks) if _xdoc_code(c) == code), None)
+        if idx is None:
+            checks.append({"rule": label, "rule_id": code, "field": label, "name": label,
+                           "code": code, "status": "CRITICAL_FAIL", "message": msg,
+                           "confidence": 1.0})
+            changed = True
+        else:
+            c = dict(checks[idx])
+            if msg not in str(c.get("message") or ""):
+                old = str(c.get("message") or "").rstrip()
+                c["message"] = (old + " " + msg).strip() if old else msg
+                c["status"] = "CRITICAL_FAIL"
+                c["confidence"] = 1.0
+                checks[idx] = c
+                changed = True
+        ei = next((i for i, e in enumerate(errors) if _xdoc_code(e) == code), None)
+        if ei is None:
+            errors.append({"rule": label, "rule_id": code, "field": label, "code": code,
+                           "type": "CRITICAL_FAIL", "message": msg, "confidence": 1.0})
+            changed = True
+        else:
+            e = dict(errors[ei])
+            if msg not in str(e.get("message") or ""):
+                old = str(e.get("message") or "").rstrip()
+                e["message"] = (old + " " + msg).strip() if old else msg
+                e["type"] = "CRITICAL_FAIL"
+                errors[ei] = e
+                changed = True
+    if not changed:
+        return res
+    out = dict(res)
+    out["checks"], out["errors"] = checks, errors
+    fails = sum(1 for c in checks if str(c.get("status")).upper() in ("CRITICAL_FAIL", "FAIL"))
+    warns = sum(1 for c in checks if str(c.get("status")).upper() == "WARNING")
+    if isinstance(out.get("executive_summary"), dict):
+        es = dict(out["executive_summary"])
+        es["failures"] = fails
+        es["warnings"] = warns
+        es["passed"] = sum(1 for c in checks if str(c.get("status")).upper() == "PASS")
+        es["skipped"] = sum(1 for c in checks if str(c.get("status")).upper() == "SKIP")
+        out["executive_summary"] = es
+    if "status" in out:
+        out["status"] = "FAILED" if fails else ("REVIEW" if warns else "PASSED")
+    if "risk_score" in out:
+        out["risk_score"] = min(100, fails * 30 + warns * 10)
+    return out
+
+
+_XDOC_PREV_RUN = run_cross_match
+
+
+def run_cross_match(extracted, all_text="", destination_country="", disabled_rules=None, **kwargs):
+    """Original engine untouched + additive cross-document identity branch."""
+    res = _XDOC_PREV_RUN(extracted, all_text, destination_country, disabled_rules, **kwargs)
+    try:
+        return _xdoc_apply(res, extracted)
+    except Exception:
+        return res
+

@@ -577,7 +577,7 @@ def _textract_page(img_bytes: bytes, deadline: float,
         _emit(logging.WARNING, "aws_textract", 0.0, "budget exhausted before call",
               "skip page")
         return None
-    if not _SEM.acquire(timeout=5.0):
+    if not _SEM.acquire(timeout = 30):
         _emit(logging.WARNING, "aws_textract", 0.0, "concurrency gate busy", "skip page")
         return None
     try:
@@ -1354,3 +1354,20 @@ def _self_test() -> None:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     _self_test()
+
+# -- authoritative OCR limits: 10 pages / 30s --
+OCR_MAX_PAGES = 10
+OCR_TIMEOUT_S = 30
+OCR_MIN_TIMEOUT_S = 25
+
+
+def _limit_pages(items):
+    """Up to 10 pages; beyond that always keep first 2 + the final page."""
+    try:
+        seq = list(items)
+    except Exception:
+        return items
+    if len(seq) <= OCR_MAX_PAGES:
+        return seq
+    return seq[:OCR_MAX_PAGES - 1] + [seq[-1]]
+
