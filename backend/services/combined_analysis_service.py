@@ -10,18 +10,17 @@ v9 ROOT-CAUSE FIXES (the air-shipment report failures):
          printed on an invoice or packing list can never evict it);
       c) a standalone TITLE of another known type -> re-route to that type's
          slot (suffixed if occupied) and accept;
-      d) no title, confident foreign type with a free slot -> re-route;
+      d) no title, confident foreign type -> re-route to a unique slot;
       e) otherwise -> keep the user's slot, accept, and raise a transparent
          DOC_SLOT_REVIEW WARNING (never CRITICAL_FAIL).
  F2 HONEST MESSAGES: the parser's *success* decision_reason ("digital PDF
     deterministic sufficient; ZERO AWS; detector embedded") is NEVER used as a
     failure message. Guard rejections carry the real cap/password reason;
     routing decisions carry their own explanation.
- F3 RULES SEE REAL LABELS: when an Air Waybill is the transport document, the
-    rules input mirrors it under bill_of_lading and adds space-separated label
-    keys ("airport of departure", "gross weight", ...), so rules_catalog /
-    cross_matcher label regexes match without editing those engines. This ends
-    the false "AWB lacks departure, destination, weight (MC99 Art 5)".
+ F3 RULES SEE REAL LABELS: the rules input retains each document in its actual
+    slot, includes its detected type, and adds space-separated label keys
+    ("airport of departure", "gross weight", ...). Air documents are never
+    mirrored into the sea slot.
  F4 ONE FINDING, ONE ROW: summary/risk are computed from the full deduped error
     set, then display duplicates (same code+message already present in checks)
     are pruned so the report never prints the same finding twice.
@@ -55,17 +54,20 @@ logger = logging.getLogger(__name__)
 try:  # package-first, flat fallback (Render layout tolerant)
     from . import document_parser_v2 as parser
     from . import extraction_pipeline as xpipe
-    from .doc_type_detector import classify as _classify_type, detect as _detect_type
+    from .doc_type_detector import (
+        classify as _classify_type, detect as _detect_type, title_lock as _title_lock)
 except Exception:  # pragma: no cover
     try:
         import document_parser_v2 as parser  # type: ignore
         import extraction_pipeline as xpipe  # type: ignore
-        from doc_type_detector import classify as _classify_type, detect as _detect_type  # type: ignore
+        from doc_type_detector import (  # type: ignore
+            classify as _classify_type, detect as _detect_type, title_lock as _title_lock)
     except Exception:
         parser = None  # type: ignore
         xpipe = None  # type: ignore
         _classify_type = None  # type: ignore
         _detect_type = None  # type: ignore
+        _title_lock = None  # type: ignore
 
 TOTAL_BUDGET = 60.0
 _PASS1_WORKERS = int(os.getenv("COMMANDER_PASS1_WORKERS", "32"))
@@ -136,22 +138,10 @@ def _base_name(path: str) -> str:
 
 
 def _title_type(raw: str) -> str:
-    """Standalone document title near the top; '' when there is none.
-    Reference lines ("Air Waybill No.: x") can never match because the whole
-    first pipe-cell must equal (or end with) a known title phrase."""
+    """Return only an explicit page-one title, never a body reference."""
     try:
-        lines = [ln.strip() for ln in str(raw or "").splitlines() if ln.strip()]
-        for line in lines[:15]:
-            cand = line.split("|")[0].strip(" -:—–|.#\t")
-            up = re.sub(r"\s+", " ", cand.upper())
-            if not up or len(up) > 60:
-                continue
-            hit = _TITLE_PHRASES.get(up)
-            if hit:
-                return hit
-            for phrase, dtype in _TITLE_PHRASES.items():
-                if up.endswith(phrase):
-                    return dtype
+        if _title_lock is not None:
+            return str(_title_lock(str(raw or ""), "") or "")
         return ""
     except Exception:
         return ""
@@ -180,16 +170,16 @@ def _spaced_labels(fields: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _rules_input(extracted: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """Flat per-slot field map for cross_matcher / rules_catalog, plus the
-    transport mirror so an AWB is examined as the transport document."""
+    """Flat per-slot field map for cross_matcher / rules_catalog."""
     out: Dict[str, Dict[str, Any]] = {}
     for slot, res in (extracted or {}).items():
-        out[slot] = _spaced_labels(dict((res or {}).get("fields") or {}))
-    transport = next((s for s in _TRANSPORT_SLOTS if out.get(s)), None)
-    if transport:
-        for slot in _TRANSPORT_SLOTS:
-            if slot not in out:
-                out[slot] = dict(out[transport])
+        document = res or {}
+        fields = _spaced_labels(dict(document.get("fields") or {}))
+        doc_type = str(document.get("document_type") or
+                       document.get("_document_type") or "").upper()
+        if doc_type:
+            fields["document_type"] = doc_type
+        out[slot] = fields
     return out
 
 
@@ -314,17 +304,27 @@ def _weakest_confidence(extracted: Dict[str, Dict[str, Any]]) -> float:
 
 def _detect_transport(extracted: Dict[str, Dict[str, Any]]) -> str:
     """Choose mode from the uploaded transport document type, not body wording."""
+    slot_types = {
+        "BILL_OF_LADING" if slot == "bill_of_lading" else
+        "AIR_WAYBILL" if slot == "air_waybill" else ""
+        for slot in extracted
+    }
     if "bill_of_lading" in extracted:
-        return "SEA"
+        slot_types.add("BILL_OF_LADING")
     if "air_waybill" in extracted:
-        return "AIR"
+        slot_types.add("AIR_WAYBILL")
     for res in extracted.values():
-        if str((res or {}).get("document_type") or
-               (res or {}).get("_document_type") or "").upper() == "BILL_OF_LADING":
-            return "SEA"
-    if any(str((res or {}).get("document_type") or
-               (res or {}).get("_document_type") or "").upper() == "AIR_WAYBILL"
-           for res in extracted.values()):
+        doc_type = str((res or {}).get("document_type") or
+                       (res or {}).get("_document_type") or "").upper()
+        if doc_type in ("BILL_OF_LADING", "AIR_WAYBILL"):
+            slot_types.add(doc_type)
+    has_sea = "BILL_OF_LADING" in slot_types
+    has_air = "AIR_WAYBILL" in slot_types
+    if has_sea and has_air:
+        return "MULTIMODAL"
+    if has_sea:
+        return "SEA"
+    if has_air:
         return "AIR"
     return "UNKNOWN"
 
@@ -448,6 +448,7 @@ def analyze_documents(invoice_path: Optional[str] = None,
             suffix += 1
         used.add(key)
         specs.append((key, path, expected, routed is None))
+    reserved_records = {record for record, _, _, _ in specs}
     _emit(logging.INFO, "commander", 1.0, "analysis started",
           f"Started: {len(specs)} documents, destination={destination_country}, lc_mode={mode}")
     if not specs:
@@ -474,9 +475,10 @@ def analyze_documents(invoice_path: Optional[str] = None,
     parse_error_reasons: Dict[str, str] = {}
     claimed: Set[str] = set()
 
-    def _free_key(base: str) -> str:
+    def _free_key(base: str, current_record: str = "") -> str:
         key, suffix = base, 2
-        while key in claimed or key in parsed_map:
+        while (key in claimed or key in parsed_map
+               or (key in reserved_records and key != current_record)):
             key = f"{base}_{suffix}"
             suffix += 1
         return key
@@ -522,7 +524,7 @@ def analyze_documents(invoice_path: Optional[str] = None,
             if auto_detect or not expected:
                 final_type = title or (detected if detected != "UNKNOWN" else "")
                 if final_type:
-                    slot = _free_key(_TYPE_SLOT.get(final_type, record))
+                    slot = _free_key(_TYPE_SLOT.get(final_type, record), record)
                     note = f"auto-classified as {final_type}"
                 else:
                     final_type = expected or "UNKNOWN"
@@ -532,14 +534,13 @@ def analyze_documents(invoice_path: Optional[str] = None,
                 note = "document title confirms uploaded slot"
             elif title and title != expected:
                 target = _TYPE_SLOT.get(title, record)
-                slot = _free_key(target) if target not in paths else record
-                final_type = title if slot != record else expected
-                note = (f"title shows {title}; re-routed to {slot}" if slot != record
-                        else f"title shows {title}; retained in {record} for review")
+                slot = _free_key(target, record)
+                final_type = title
+                note = f"title shows {title}; re-routed to {slot}"
             elif detected not in ("UNKNOWN", expected) and dconf >= _ROUTE_MIN_CONF:
                 target = _TYPE_SLOT.get(detected, record)
-                if target not in paths and target != record:
-                    slot = _free_key(target)
+                if target != record:
+                    slot = _free_key(target, record)
                     final_type = detected
                     note = f"content indicates {detected}; re-routed to {slot}"
                 else:
@@ -696,7 +697,7 @@ def analyze_documents(invoice_path: Optional[str] = None,
               f"Mode: {transport} + {payment}" + (" (UCP 600)" if payment == "LC" else ""))
         rules_input = _rules_input(extracted)
         _emit(logging.INFO, "rules-input", 1.0,
-              "flattened field map + transport mirror + readable labels",
+              "slot-aligned document types + readable labels",
               f"slots={len(rules_input)} fields={sum(len(v) for v in rules_input.values())}")
 
         cross_res: Dict[str, Any] = {"status": "PASS", "risk_score": 0,
@@ -843,7 +844,7 @@ def _self_test() -> None:
     inv = ("COMMERCIAL INVOICE\nInvoice number: AMD-2026-501\n"
            "Air Waybill No./ Tracking No.: 020-74829104 Airport of Departure: CHICAGO ORD\n")
     assert _title_type(inv) == "INVOICE"
-    pl = "This Packing List must be completed in English.\nPACKING LIST\nEXPORTER: APEX\n"
+    pl = "PACKING LIST\nThis document must be completed in English.\nEXPORTER: APEX\n"
     assert _title_type(pl) == "PACKING_LIST"
     awb = "LUFTHANSA CARGO — AIR WAYBILL | MAWB No: 020-74829104\n"
     assert _title_type(awb) == "AIR_WAYBILL"
@@ -856,15 +857,14 @@ def _self_test() -> None:
     bad = {"text": "", "hard_reject": True,
            "decision_reason": "page count 30 > 20 hard cap"}
     assert _slot_verdict(bad, {})[0] == "reject"
-    # F3: readable labels + transport mirror.
+    # F3: readable labels remain within their real document slot.
     ri = _rules_input({"air_waybill": {"fields": {
         "airport_of_departure": {"value": "CHICAGO(ORD)"},
         "airport_of_destination": {"value": "FRANKFURT(FRA)"},
         "gross_weight": {"value": "175.00"}}}})
-    assert "bill_of_lading" in ri
-    assert ri["bill_of_lading"]["airport of departure"]["value"] == "CHICAGO(ORD)"
-    assert ri["bill_of_lading"]["gross weight"]["value"] == "175.00"
+    assert "bill_of_lading" not in ri
     assert ri["air_waybill"]["airport_of_departure"]["value"] == "CHICAGO(ORD)"
+    assert ri["air_waybill"]["airport of departure"]["value"] == "CHICAGO(ORD)"
     # F5: transport presence.
     entry = {"code": "DOCUMENTS_PRESENT", "status": "WARNING",
              "message": "Not uploaded: Bill of Lading."}
@@ -954,7 +954,7 @@ def _self_test() -> None:
                 assert duplicates["documents_count"] == 2
                 assert set(duplicates["extracted"]) == {"invoice", "invoice_2"}
                 assert any(e.get("message") == "Not uploaded: Bill of Lading."
-                           for e in duplicates["cross_match"]["errors"])
+                           for e in duplicates["cross_match"]["checks"])
                 customs_batch = analyze_documents(
                     additional_documents=[docs[i] for i in (0, 2, 3, 4, 5, 6)],
                     purge_temp=False)
@@ -971,7 +971,7 @@ def _self_test() -> None:
     assert _detect_transport({"b": {"document_type": "BILL_OF_LADING", "fields": {}}}) == "SEA"
     assert _detect_transport({
         "bill_of_lading": {"document_type": "UNKNOWN"},
-        "air_waybill": {"document_type": "AIR_WAYBILL"}}) == "SEA"
+        "air_waybill": {"document_type": "AIR_WAYBILL"}}) == "MULTIMODAL"
     assert _detect_transport({"air_waybill": {"document_type": "UNKNOWN"}}) == "AIR"
     assert _detect_transport({"b": {"document_type": "AIR_WAYBILL", "fields": {}}}) == "AIR"
     assert _detect_payment("D/P", {}, False, True) == "COLLECTION"
@@ -1048,7 +1048,8 @@ def _self_test() -> None:
         presence = next(c for c in batch["cross_match"]["checks"]
                         if c.get("code") == "DOCUMENTS_PRESENT")
         assert presence["status"] == "PASS"
-        assert "airport of departure" in captured["rules_input"]["bill_of_lading"]
+        assert "bill_of_lading" not in captured["rules_input"]
+        assert "airport of departure" in captured["rules_input"]["air_waybill"]
         assert batch["profile"]["transport_mode"] == "AIR"
     finally:
         for path in fixtures:

@@ -1,35 +1,13 @@
-"""FalcTrust — doc_type_detector.py (v7: OCR-RESILIENT MULTI-SIGNAL).
-One job: content-only document typing + slot guard. No I/O, no AI, never raises.
+"""OCR-resilient, multi-signal classification for trade documents.
 
-v7 ROOT-CAUSE FIXES (scanned/Textract resilience, over v6):
- S1 WHITESPACE-TOLERANT TITLES: titles are now matched after collapsing all
-    whitespace variations (spaces, tabs, newlines within the title phrase) so
-    "BILL   OF    LADING" and "BILL\nOF\nLADING" both match.
- S2 MULTI-KEYWORD BODY SCORING FALLBACK: when title margin is narrow OR
-    expected is empty, body evidence with >= 2 strong markers wins:
-      • >= 2 LC markers (DOCUMENTARY CREDIT, MT700, :40A:, :31D:, :32B:, :45A:,
-        :46A:, IRREVOCABLE, UCP 600) -> LETTER_OF_CREDIT
-      • >= 2 B/L markers (BILL OF LADING, B/L NO, SHIPPED ON BOARD, CLEAN ON
-        BOARD, VESSEL, PORT OF LOADING, CONSIGNEE, NOTIFY PARTY) AND NOT
-        Invoice/Packing List -> BILL_OF_LADING
-      • >= 2 AWB markers (AIR WAYBILL, MAWB, HAWB, AIRPORT OF DEPARTURE,
-        AIRPORT OF DESTINATION, FLIGHT, CHARGEABLE WEIGHT) AND NOT Invoice/PL
-        -> AIR_WAYBILL
- S3 OCR NOISE RESILIENCE: body rules now tolerate OCR artifacts (extra spaces,
-    broken words, missing punctuation) by using flexible regex patterns.
- S4 TITLE DOMINANCE PRESERVED: one clear title still wins unless body evidence
-    is overwhelming (margin >= 8 AND >= 4 markers), preventing false re-routes
-    on documents that merely *reference* another type.
+Page-one titles are authoritative; weighted structural signatures classify
+content when no primary title is available.
 
-RETAINED v6: line-title detection, dedup body scoring, narrow-margin ai_verify,
-auto_reroute, content_confidence, suggested_slot.
-
-CONTRACT UNCHANGED: detect(text, expected) / classify(text) / from_type(...) /
-strong_type(text); DetectorResult keys identical.
 """
 from __future__ import annotations
 
 import logging
+import math
 import re
 from typing import Dict, List, Optional, Tuple, TypedDict
 
@@ -64,21 +42,61 @@ _OVERRIDE_MARKERS = 4
 # Whitespace-tolerant title phrases: collapse \s+ to single space for matching
 _TITLE_PHRASES: Dict[str, str] = {
     "COMMERCIAL INVOICE": "INVOICE", "TAX INVOICE": "INVOICE",
-    "PROFORMA INVOICE": "INVOICE", "INVOICE": "INVOICE",
+    "EXPORT INVOICE": "INVOICE", "PROFORMA INVOICE": "INVOICE",
+    "FINAL INVOICE": "INVOICE", "INVOICE": "INVOICE",
     "PACKING LIST": "PACKING_LIST", "PACKING LIST AND WEIGHT CERTIFICATE": "PACKING_LIST",
+    "DETAILED PACKING LIST": "PACKING_LIST", "PACKING AND WEIGHT LIST": "PACKING_LIST",
+    "WEIGHT AND PACKING LIST": "PACKING_LIST",
     "WEIGHT CERTIFICATE": "PACKING_LIST", "PACKING SPECIFICATION": "PACKING_LIST",
     "BILL OF LADING": "BILL_OF_LADING", "OCEAN BILL OF LADING": "BILL_OF_LADING",
-    "SEA WAYBILL": "BILL_OF_LADING", "MULTIMODAL BILL OF LADING": "BILL_OF_LADING",
-    "AIR WAYBILL": "AIR_WAYBILL", "AIRWAY BILL": "AIR_WAYBILL",
+    "NEGOTIABLE OCEAN BILL OF LADING": "BILL_OF_LADING",
+    "MARINE BILL OF LADING": "BILL_OF_LADING",
+    "COMBINED TRANSPORT BILL OF LADING": "BILL_OF_LADING",
+    "MULTIMODAL BILL OF LADING": "BILL_OF_LADING",
+    "MULTIMODAL TRANSPORT DOCUMENT": "BILL_OF_LADING", "SEA WAYBILL": "BILL_OF_LADING",
+    "AIR WAYBILL": "AIR_WAYBILL", "AIR WAY BILL": "AIR_WAYBILL", "AIRWAY BILL": "AIR_WAYBILL",
     "HOUSE AIR WAYBILL": "AIR_WAYBILL", "MASTER AIR WAYBILL": "AIR_WAYBILL",
     "LETTER OF CREDIT": "LETTER_OF_CREDIT", "DOCUMENTARY CREDIT": "LETTER_OF_CREDIT",
-    "SWIFT MT700": "LETTER_OF_CREDIT", "MT700": "LETTER_OF_CREDIT",
+    "IRREVOCABLE DOCUMENTARY CREDIT": "LETTER_OF_CREDIT",
+    "ISSUE OF A DOCUMENTARY CREDIT": "LETTER_OF_CREDIT",
+    "SWIFT MT700": "LETTER_OF_CREDIT", "MT700": "LETTER_OF_CREDIT", "MT 700": "LETTER_OF_CREDIT",
     "GOODS DECLARATION": "CUSTOMS_DECLARATION",
     "CUSTOMS DECLARATION": "CUSTOMS_DECLARATION",
     "BILL OF ENTRY": "CUSTOMS_DECLARATION",
+    "SINGLE ADMINISTRATIVE DOCUMENT": "CUSTOMS_DECLARATION",
+    "SHIPPING BILL": "CUSTOMS_DECLARATION",
     "CERTIFICATE OF ORIGIN": "CERTIFICATE_OF_ORIGIN",
+    "COUNTRY OF ORIGIN CERTIFICATE": "CERTIFICATE_OF_ORIGIN",
+    "PREFERENTIAL CERTIFICATE OF ORIGIN": "CERTIFICATE_OF_ORIGIN",
     "ORIGIN CERTIFICATE": "CERTIFICATE_OF_ORIGIN",
 }
+
+_HEADER_TITLE_RULES: Tuple[Tuple[str, re.Pattern], ...] = (
+    ("INVOICE", re.compile(
+        r"\b(?:COMMERCIAL|TAX|EXPORT|PROFORMA|FINAL)\s+INVOICE\b|^\s*INVOICE\s*$", re.I)),
+    ("PACKING_LIST", re.compile(
+        r"\bDETAILED\s+PACKING\s+LIST\b|\bPACKING\s+LIST\s+AND\s+WEIGHT\s+CERTIFICATE\b|"
+        r"\bPACKING\s+SPECIFICATION\b|\bWEIGHT\s+CERTIFICATE\b|\bPACKING\s+LIST\b|"
+        r"\bPACKING\s+(?:AND|&)\s+WEIGHT\s+LIST\b|"
+        r"\bWEIGHT\s+(?:AND|&)\s+PACKING\s+LIST\b", re.I)),
+    ("LETTER_OF_CREDIT", re.compile(
+        r"\b(?:IRREVOCABLE\s+DOCUMENTARY\s+CREDIT|ISSUE\s+OF\s+A\s+DOCUMENTARY\s+CREDIT|"
+        r"DOCUMENTARY\s+CREDIT|LETTER\s+OF\s+CREDIT|SWIFT\s+MT\s?700|MT\s?700)\b", re.I)),
+    ("CUSTOMS_DECLARATION", re.compile(
+        r"\b(?:GOODS\s+DECLARATION|CUSTOMS\s+DECLARATION|"
+        r"SINGLE\s+ADMINISTRATIVE\s+DOCUMENT|BILL\s+OF\s+ENTRY|SHIPPING\s+BILL)\b", re.I)),
+    ("CERTIFICATE_OF_ORIGIN", re.compile(
+        r"\b(?:PREFERENTIAL\s+CERTIFICATE\s+OF\s+ORIGIN|"
+        r"COUNTRY\s+OF\s+ORIGIN\s+CERTIFICATE|CERTIFICATE\s+OF\s+ORIGIN|"
+        r"ORIGIN\s+CERTIFICATE)\b", re.I)),
+    ("BILL_OF_LADING", re.compile(
+        r"\b(?:NEGOTIABLE\s+OCEAN\s+BILL\s+OF\s+LADING|OCEAN\s+BILL\s+OF\s+LADING|"
+        r"MARINE\s+BILL\s+OF\s+LADING|COMBINED\s+TRANSPORT\s+BILL\s+OF\s+LADING|"
+        r"MULTIMODAL\s+TRANSPORT\s+DOCUMENT|BILL\s+OF\s+LADING|SEA\s+WAYBILL)\b", re.I)),
+    ("AIR_WAYBILL", re.compile(
+        r"\b(?:MASTER\s+AIR\s+WAYBILL|HOUSE\s+AIR\s+WAYBILL|AIR\s+WAY\s*BILL|"
+        r"AIRWAY\s+BILL)\b|^\s*(?:MAWB|HAWB)\s*$", re.I)),
+)
 
 
 def _r(w: float, *pats: str) -> Tuple[float, Tuple[re.Pattern, ...]]:
@@ -190,27 +208,127 @@ def from_type(detected: str, expected: str, confidence: float,
             "action": action, "decision_reason": reason}
 
 
-def _titles(unique_lines: List[str]) -> Dict[str, int]:
-    """S1: Whitespace-tolerant title matching."""
-    found: Dict[str, int] = {}
-    for line in unique_lines[:20]:
-        cand = line.split("|")[0].strip(" -:—–|.#\t")
-        # Collapse whitespace for matching
-        up = re.sub(r"\s+", " ", cand.upper())
-        t = _TITLE_PHRASES.get(up)
-        if t is None and 0 < len(up) <= 60:
-            t = next((tt for ph, tt in _TITLE_PHRASES.items() if up.endswith(ph)), None)
-        if t:
-            found[t] = found.get(t, 0) + 1
-    return found
+_PAGE_TWO_MARKER_RE = re.compile(r"(?im)^\s*(?:={3,}\s*)?PAGE\s*2\b[^\n]*$")
+_TITLE_FIELD_RE = re.compile(
+    r"^\s*(?:(?:(?:COMMERCIAL|TAX|EXPORT|PROFORMA|FINAL)\s+)?INVOICE|"
+    r"PACKING\s+LIST|AIR\s+WAY\s*BILL|BILL\s+OF\s+LADING|LETTER\s+OF\s+CREDIT|"
+    r"OCEAN\s+BILL\s+OF\s+LADING|MAWB|HAWB|B/?L)\s*(?:NO|NUMBER|REF|REFERENCE)\b", re.I)
+_SHORT_AWB_TITLE_RE = re.compile(r"^\s*(?:MAWB|HAWB)(?:\s*[:#]\s*[A-Z0-9/-]+)?\s*$", re.I)
+
+
+def _normalize_title_line(line: str) -> str:
+    up = str(line or "").replace("\u00a0", " ").upper().strip()
+    groups = re.split(r"[ \t]{2,}", up)
+    repaired = []
+    for group in groups:
+        group = re.sub(r"[ \t]+", " ", group).strip()
+        tokens = group.split()
+        if len(tokens) >= 3 and all(len(token) == 1 and token.isalpha() for token in tokens):
+            repaired.append("".join(tokens))
+        else:
+            repaired.append(group)
+    return " ".join(repaired)
+
+
+def _primary_title(text: str) -> Optional[Tuple[str, str]]:
+    """Return a title anchored in the top quarter of page one, if present."""
+    page_one = _PAGE_TWO_MARKER_RE.split(str(text or "").split("\f", 1)[0], maxsplit=1)[0]
+    lines = [line.strip() for line in page_one.splitlines() if line.strip()]
+    if not lines:
+        return None
+    header = lines[:max(1, math.ceil(len(lines) * 0.25))]
+    for line in header:
+        for segment in line.split("|"):
+            normalized = _normalize_title_line(segment).strip(" -:—–|.#\t")
+            if not normalized or _TITLE_FIELD_RE.search(normalized):
+                continue
+            short_awb = _SHORT_AWB_TITLE_RE.fullmatch(normalized)
+            if short_awb:
+                return "AIR_WAYBILL", short_awb.group(0).strip()
+            if (_REFERENCE_LINE_RE.search(normalized)
+                    or _VESSEL_FLIGHT_LINE_RE.search(normalized)):
+                continue
+            for doc_type, pattern in _HEADER_TITLE_RULES:
+                match = pattern.search(normalized)
+                if match and re.fullmatch(
+                        r"\s*(?:[:#-]\s*(?:ORIGINAL|COPY|DUPLICATE)?)?"
+                        r"|\s*(?:NO\.?|NUMBER|REF(?:ERENCE)?)\s*[:#-]?\s*[A-Z0-9/-]*",
+                        normalized[match.end():], re.I):
+                    label = re.sub(r"\s+", " ", match.group(0)).strip()
+                    return doc_type, label
+    return None
+
+
+def _titles(unique_lines: List[str], text: Optional[str] = None) -> Dict[str, int]:
+    """Tier 1: only a page-one title in its top-quarter header is authoritative."""
+    source = text if text is not None else "\n".join(unique_lines)
+    primary = _primary_title(source)
+    return {primary[0]: 1} if primary else {}
+
+
+_STRUCTURAL_MARKERS: Dict[str, Tuple[Tuple[float, re.Pattern], ...]] = {
+    "INVOICE": tuple((weight, re.compile(pattern, re.I)) for weight, pattern in (
+        (2, r"\bUNIT\s+PRICE\b"),
+        (2, r"\b(?:TOTAL\s+(?:AMOUNT|VALUE|DECLARED\s+VALUE)|INVOICE\s+VALUE|GRAND\s+TOTAL)\b"),
+        (1, r"\bINCOTERMS?\b"), (1, r"\b(?:USD|EUR|GBP)\b"),
+        (1, r"\bPAYMENT\s+TERMS?\b"), (1, r"\bHS\s*(?:CODE|NO\.?)\b"))),
+    "PACKING_LIST": tuple((weight, re.compile(pattern, re.I)) for weight, pattern in (
+        (2, r"\b(?:CARTON\s+RANGE|BOX\s+NO\.?|PACKAGE\s+NO\.?|PKG\s+NO\.?)\b"),
+        (2, r"\bNET\s+WEIGHT\b|\bN\.?\s?W\.?\b"),
+        (2, r"\bGROSS\s+WEIGHT\b|\bG\.?\s?W\.?\b"),
+        (1, r"\bDIMENSIONS?\b|\bCBM\b|\bMEASUREMENT\b|\bVOLUME\b"))),
+    "AIR_WAYBILL": tuple((weight, re.compile(pattern, re.I)) for weight, pattern in (
+        (2, r"\b(?:MAWB|HAWB)\b"), (2, r"\b\d{3}-\d{8}\b"),
+        (2, r"\bAIRPORT\s+OF\s+DEPARTURE\b"), (2, r"\bAIRPORT\s+OF\s+DESTINATION\b"),
+        (2, r"\bCHARGEABLE\s+WEIGHT\b"), (1, r"\bFLIGHT\s*/\s*DATE\b"),
+        (1, r"\bHANDLING\s+INFORMATION\b"),
+        (1, r"\bNATURE\s+AND\s+QUANTITY\s+OF\s+GOODS\b"))),
+    "BILL_OF_LADING": tuple((weight, re.compile(pattern, re.I)) for weight, pattern in (
+        (2, r"\bSHIPPED\s+ON\s+BOARD\b"), (2, r"\bCLEAN\s+ON\s+BOARD\b"),
+        (1, r"\bVESSEL\b"), (1, r"\bVOYAGE\b"),
+        (1, r"\bPORT\s+OF\s+(?:LOADING|DISCHARGE)\b"),
+        (1, r"\bCONTAINER\b"), (1, r"\bSEAL\b"), (2, r"\bNOTIFY\s+PARTY\b"),
+        (1, r"\bCARRIER\b"), (1, r"\bORIGINALS?\b"))),
+    "CUSTOMS_DECLARATION": tuple((weight, re.compile(pattern, re.I)) for weight, pattern in (
+        (2, r"\bHS\s*(?:CODE|NO\.?)\b|\bTARIFF\b"),
+        (2, r"\b(?:CUSTOMS|ASSESSED)\s+VALUE\b"), (1, r"\bDUTY\b|\bTAX\b"),
+        (2, r"\bDECLARANT\b"), (2, r"\b(?:IMPORTER|EXPORTER)\s+CODE\b"))),
+    "CERTIFICATE_OF_ORIGIN": tuple((weight, re.compile(pattern, re.I)) for weight, pattern in (
+        (2, r"\bCHAMBER\s+OF\s+COMMERCE\b"),
+        (2, r"\bCERTIFY\s+THAT\s+THE\s+GOODS\b"), (2, r"\bORIGIN\s+CRITERIA\b"),
+        (1, r"\bCOUNTRY\s+OF\s+ORIGIN\b"))),
+}
+_LC_TAGS = ("40A", "20", "31C", "31D", "32B", "44E", "44F", "45A", "46A", "48")
+_LC_WORD_MARKERS = tuple(re.compile(p, re.I) for p in (
+    r"\bIRREVOCABLE\b", r"\bAPPLICANT\b", r"\bBENEFICIARY\b", r"\bEXPIRY\b"))
+_REFERENCE_LINE_RE = re.compile(
+    r"(?i)\b(?:AIR\s+WAYBILL|AWB|MAWB|HAWB|B/?L|BILL\s+OF\s+LADING)\s*"
+    r"(?:(?:NO\.?|NUMBER|REF(?:ERENCE)?|TRACKING)\b|[:#])")
+_VESSEL_FLIGHT_LINE_RE = re.compile(r"(?i)\bVESSEL\s*/\s*FLIGHT\b")
+
+
+def _signature_text(joined: str) -> str:
+    lines = []
+    for line in str(joined or "").splitlines():
+        if _VESSEL_FLIGHT_LINE_RE.search(line) or _REFERENCE_LINE_RE.search(line):
+            continue
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def _body(joined: str) -> Dict[str, float]:
-    scores: Dict[str, float] = {t: 0.0 for t in _PRIORITY}
-    for t, rules in _BODY_RULES.items():
-        for w, pats in rules:
-            if all(p.search(joined) for p in pats):
-                scores[t] += w
+    """Tier 2: count structural field signatures, not cross-document references."""
+    text = _signature_text(joined)
+    scores = {doc_type: float(sum(weight for weight, marker in markers if marker.search(text)))
+              for doc_type, markers in _STRUCTURAL_MARKERS.items()}
+    swift_tags = {tag for tag in _LC_TAGS
+                  if re.search(rf":{tag}:", text, re.I)}
+    lc_words = sum(bool(marker.search(text)) for marker in _LC_WORD_MARKERS)
+    scores["LETTER_OF_CREDIT"] = float(len(swift_tags) + lc_words)
+
+    invoice_core = _STRUCTURAL_MARKERS["INVOICE"][:2]
+    if any(pattern.search(text) for _, pattern in invoice_core):
+        scores["PACKING_LIST"] = 0.0
     return scores
 
 
@@ -221,58 +339,40 @@ def _strong_marker_count(joined: str, doc_type: str) -> int:
 
 
 def _decide(titles: Dict[str, int], body: Dict[str, float], joined: str) -> Tuple[str, float, List[str], str]:
-    """S2/S4: Title dominance with multi-keyword body fallback."""
-    totals = {t: body[t] + (_TITLE_W if titles.get(t) else 0.0) for t in _PRIORITY}
-    ranked = sorted(_PRIORITY, key=lambda t: (-totals[t], _PRIORITY.index(t)))
-    best, second = ranked[0], ranked[1]
-    signals = [f"title:{t}" for t in titles] + [f"body:{t}={body[t]:.0f}" for t in _PRIORITY if body[t]]
+    """Tier 1 title lock; otherwise require multiple structural signals."""
+    if titles:
+        doc_type = next(iter(titles))
+        return doc_type, 0.99, [f"primary-header:{doc_type}"], "page-one top-quarter title lock"
 
-    if totals[best] < _MIN_BODY:
-        return "UNKNOWN", _CONF_UNKNOWN, signals, "insufficient evidence; ai_verify"
+    signals = [f"signature:{doc_type}={count:.0f}"
+               for doc_type, count in body.items() if count]
+    lc_count = body.get("LETTER_OF_CREDIT", 0.0)
+    if lc_count >= 3:
+        return "LETTER_OF_CREDIT", 0.98, signals, "three or more SWIFT/credit markers"
 
-    titled = [t for t in _PRIORITY if titles.get(t)]
-    margin = totals[best] - totals[second]
-
-    # S2: Multi-keyword fallback when margin is narrow or no title
-    if len(titled) == 0 or (len(titled) == 1 and margin < 4):
-        for dtype in ("LETTER_OF_CREDIT", "BILL_OF_LADING", "AIR_WAYBILL"):
-            marker_count = _strong_marker_count(joined, dtype)
-            if marker_count >= 2:
-                # Check it's not an Invoice/PL that merely references this type
-                inv_score = body.get("INVOICE", 0)
-                pl_score = body.get("PACKING_LIST", 0)
-                if dtype == "LETTER_OF_CREDIT" or (inv_score < 4 and pl_score < 4):
-                    if marker_count >= _OVERRIDE_MARKERS and body[dtype] + marker_count >= body[best] + _OVERRIDE_GAP:
-                        signals.append(f"multi-keyword:{dtype}={marker_count}")
-                        return dtype, _CONF_BODY_STRONG, signals, f"strong multi-keyword evidence ({marker_count} markers)"
-                    elif marker_count >= 2 and not titled:
-                        signals.append(f"multi-keyword:{dtype}={marker_count}")
-                        return dtype, _CONF_BODY, signals, f"multi-keyword fallback ({marker_count} markers)"
-
-    if len(titled) == 1:
-        c = titled[0]
-        w = max((t for t in _PRIORITY if t != c), key=lambda t: body[t])
-        # S4: Overwhelming body evidence can override a stray title
-        marker_count = _strong_marker_count(joined, w)
-        if (body[w] >= body[c] + _OVERRIDE_GAP and body[w] >= _OVERRIDE_ABS
-                and marker_count >= _OVERRIDE_MARKERS):
-            signals.append(f"override:{w}={marker_count}")
-            return w, _CONF_BODY_STRONG, signals, "overwhelming body evidence overrides stray title"
-        if best == c:
-            conf = _CONF_TITLE if margin >= 4 else _CONF_TITLE_NARROW
-            return c, conf, signals, "document title verified by body margin"
-        return c, _CONF_TITLE_NARROW, signals, "title breaks a close contest"
-
-    if len(titled) >= 2:
-        if margin >= 2:
-            return best, (_CONF_TITLE if margin >= 4 else _CONF_TITLE_NARROW), signals, "title margin decisive"
-        return "UNKNOWN", _CONF_UNKNOWN, signals, "competing titles; ambiguous; ai_verify"
-
-    if margin >= 4:
-        return best, _CONF_BODY_STRONG, signals, "strong body margin without title"
-    if margin >= 2:
-        return best, _CONF_BODY, signals, "body margin without title"
-    return "UNKNOWN", _CONF_UNKNOWN, signals, "narrow margin without title; ai_verify"
+    signature_text = _signature_text(joined)
+    marker_counts = {
+        doc_type: sum(bool(marker.search(signature_text)) for _, marker in markers)
+        for doc_type, markers in _STRUCTURAL_MARKERS.items()
+    }
+    minimum = {"INVOICE": 3, "PACKING_LIST": 4, "AIR_WAYBILL": 4,
+               "BILL_OF_LADING": 4, "CUSTOMS_DECLARATION": 4,
+               "CERTIFICATE_OF_ORIGIN": 3}
+    minimum_markers = {"INVOICE": 2, "PACKING_LIST": 3, "AIR_WAYBILL": 3,
+                       "BILL_OF_LADING": 3, "CUSTOMS_DECLARATION": 3,
+                       "CERTIFICATE_OF_ORIGIN": 3}
+    eligible = [(count, doc_type) for doc_type, count in body.items()
+                if count >= minimum.get(doc_type, 3)
+                and marker_counts.get(doc_type, 0) >= minimum_markers.get(doc_type, 3)]
+    eligible.sort(key=lambda item: (-item[0], _PRIORITY.index(item[1])))
+    if not eligible:
+        return "UNKNOWN", _CONF_UNKNOWN, signals, "insufficient structural evidence; ai_verify"
+    best_score, best_type = eligible[0]
+    second_score = eligible[1][0] if len(eligible) > 1 else 0.0
+    if best_score - second_score < 1:
+        return "UNKNOWN", _CONF_UNKNOWN, signals, "conflicting structural signatures; ai_verify"
+    confidence = 0.96 if best_score >= 4 else 0.88
+    return best_type, confidence, signals, "multi-signal structural signature"
 
 
 def _prepare(text: str) -> Tuple[List[str], str]:
@@ -291,7 +391,7 @@ def classify(text: str) -> DetectorResult:
         if not text or not text.strip():
             return from_type("UNKNOWN", "", 0.0, [], "empty text; vision verification required")
         unique, joined = _prepare(text)
-        best, conf, sig, reason = _decide(_titles(unique), _body(joined), joined)
+        best, conf, sig, reason = _decide(_titles(unique, text), _body(joined), joined)
         res = from_type(best, best if best != "UNKNOWN" else "", conf, sig,
                         f"content classification: {reason}")
         res["content_confidence"] = round(conf, 2)
@@ -311,7 +411,7 @@ def detect(text: str, expected_type: str) -> DetectorResult:
         if expected and expected not in _KNOWN:
             return from_type("UNKNOWN", expected, _CONF_UNKNOWN, [], f"invalid slot '{expected_type}'")
         unique, joined = _prepare(text)
-        best, conf, sig, reason = _decide(_titles(unique), _body(joined), joined)
+        best, conf, sig, reason = _decide(_titles(unique, text), _body(joined), joined)
         res = from_type(best, expected, conf, sig, f"line-title + dedup body evidence: {reason}")
         res["content_confidence"] = round(conf, 2)
         res["suggested_slot"] = best if best != "UNKNOWN" else ""
@@ -349,7 +449,9 @@ def _self_test() -> None:
     assert d3["detected_type"] == "BILL_OF_LADING", d3
 
     # S2: Multi-keyword AWB fallback
-    awb_no_title = "MAWB No: 020-74829104\nAIRPORT OF DEPARTURE: CHICAGO\nAIRPORT OF DESTINATION: FRANKFURT\nFLIGHT: LH-8201\n"
+    awb_no_title = ("MAWB No: 020-74829104\nAIRPORT OF DEPARTURE: CHICAGO\n"
+                    "AIRPORT OF DESTINATION: FRANKFURT\nFLIGHT / DATE: LH-8201 / 22 NOV 2026\n"
+                    "CHARGEABLE WEIGHT: 200.00 KGS\n")
     d4 = detect(awb_no_title, "")
     assert d4["detected_type"] == "AIR_WAYBILL", d4
 
@@ -406,65 +508,11 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     _self_test()
 
-# -- page-1 explicit title lock v1 --
-import re as _tl_re
-_TL_NORM = _tl_re.compile(r"(?i)([A-Z])\(")
-_TL_TITLES = (
-    ("COMMERCIAL INVOICE", "INVOICE"), ("TAX INVOICE", "INVOICE"),
-    ("PROFORMA INVOICE", "INVOICE"), ("INVOICE", "INVOICE"),
-    ("PACKING LIST", "PACKING_LIST"), ("PACKING LIST", "PACKING_LIST"),
-    ("AIR WAYBILL", "AIR_WAYBILL"), ("AIRWAYBILL", "AIR_WAYBILL"),
-    ("BILL OF LADING", "BILL_OF_LADING"),
-    ("DOCUMENTARY CREDIT", "LETTER_OF_CREDIT"), ("MT700", "LETTER_OF_CREDIT"),
-    ("GOODS DECLARATION", "CUSTOMS_DECLARATION"),
-    ("CUSTOMS DECLARATION", "CUSTOMS_DECLARATION"),
-    ("BILL OF ENTRY", "CUSTOMS_DECLARATION"),
-    ("CERTIFICATE OF ORIGIN", "CERTIFICATE_OF_ORIGIN"),
-)
-
-
-def title_lock(text, expected):
-    """Page-1 explicit document title outranks any body evidence, so a
-    multi-page invoice with a weight/volume summary is never re-routed."""
+def title_lock(text, expected=""):
+    """Return page-one's primary title family, regardless of the uploaded slot."""
     try:
-        head = _TL_NORM.sub(r"\1 (", str(text or ""))[:2500].upper()
-        exp = str(expected or "").upper()
-        for needle, fam in _TL_TITLES:
-            if needle in head:
-                return fam if fam == exp else None
+        primary = _primary_title(str(text or ""))
+        return primary[0] if primary else None
     except Exception:
-        pass
-    return None
-
-
-def _tl_wrap(fn):
-    def wrapped(*args, **kwargs):
-        res = fn(*args, **kwargs)
-        try:
-            txt = kwargs.get("text") or (args[0] if args and isinstance(args[0], str) else "")
-            exp = kwargs.get("expected_doc_type") or kwargs.get("expected") or ""
-            if not exp:
-                for a in args:
-                    if isinstance(a, str) and a.isupper() and "_" in a or a in (
-                            "INVOICE", "PACKING_LIST", "BILL_OF_LADING", "AIR_WAYBILL", "LETTER_OF_CREDIT"):
-                        exp = a
-                        break
-            fam = title_lock(txt, exp)
-            if fam and isinstance(res, dict):
-                res = dict(res)
-                res["detected_type"] = fam
-                res["slot_mismatch"] = False
-                res["action"] = "accept"
-                res["detection_confidence"] = max(float(res.get("detection_confidence") or 0), 0.97)
-                res["decision_reason"] = "page-1 explicit title lock"
-        except Exception:
-            pass
-        return res
-    return wrapped
-
-
-for _n in list(globals()):
-    _o = globals().get(_n)
-    if callable(_o) and _n.startswith(("detect", "classify")) and not _n.startswith("_"):
-        globals()[_n] = _tl_wrap(_o)
+        return None
 
