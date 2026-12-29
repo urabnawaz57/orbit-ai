@@ -386,3 +386,62 @@ def _self_test() -> None:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     _self_test()
+
+# -- page-1 explicit title lock v1 --
+import re as _tl_re
+_TL_NORM = _tl_re.compile(r"(?i)([A-Z])\(")
+_TL_TITLES = (
+    ("COMMERCIAL INVOICE", "INVOICE"), ("TAX INVOICE", "INVOICE"),
+    ("PROFORMA INVOICE", "INVOICE"), ("INVOICE", "INVOICE"),
+    ("PACKING LIST", "PACKING_LIST"), ("PACKING LIST", "PACKING_LIST"),
+    ("AIR WAYBILL", "AIR_WAYBILL"), ("AIRWAYBILL", "AIR_WAYBILL"),
+    ("BILL OF LADING", "BILL_OF_LADING"),
+    ("DOCUMENTARY CREDIT", "LETTER_OF_CREDIT"), ("MT700", "LETTER_OF_CREDIT"),
+)
+
+
+def title_lock(text, expected):
+    """Page-1 explicit document title outranks any body evidence, so a
+    multi-page invoice with a weight/volume summary is never re-routed."""
+    try:
+        head = _TL_NORM.sub(r"\1 (", str(text or ""))[:2500].upper()
+        exp = str(expected or "").upper()
+        for needle, fam in _TL_TITLES:
+            if needle in head:
+                return fam if fam == exp else None
+    except Exception:
+        pass
+    return None
+
+
+def _tl_wrap(fn):
+    def wrapped(*args, **kwargs):
+        res = fn(*args, **kwargs)
+        try:
+            txt = kwargs.get("text") or (args[0] if args and isinstance(args[0], str) else "")
+            exp = kwargs.get("expected_doc_type") or kwargs.get("expected") or ""
+            if not exp:
+                for a in args:
+                    if isinstance(a, str) and a.isupper() and "_" in a or a in (
+                            "INVOICE", "PACKING_LIST", "BILL_OF_LADING", "AIR_WAYBILL", "LETTER_OF_CREDIT"):
+                        exp = a
+                        break
+            fam = title_lock(txt, exp)
+            if fam and isinstance(res, dict):
+                res = dict(res)
+                res["detected_type"] = fam
+                res["slot_mismatch"] = False
+                res["action"] = "accept"
+                res["detection_confidence"] = max(float(res.get("detection_confidence") or 0), 0.97)
+                res["decision_reason"] = "page-1 explicit title lock"
+        except Exception:
+            pass
+        return res
+    return wrapped
+
+
+for _n in list(globals()):
+    _o = globals().get(_n)
+    if callable(_o) and _n.startswith(("detect", "classify")) and not _n.startswith("_"):
+        globals()[_n] = _tl_wrap(_o)
+

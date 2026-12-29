@@ -2058,3 +2058,98 @@ def run_catalog_checks(data, all_text="", lc_on=True, disabled=None, **kwargs):
         pass
     return res
 
+# -- UCP05 signature + ISBP19 proxy + 44C late shipment --
+_RC_SIG = re.compile(r"(?i)\bSIGNED\s+(?:FOR\s+AND\s+)?ON\s+BEHALF\s+OF\b|\bAS\s+CARRIER\b|\bSIGNED\s+BY\b")
+_RC_PREV = run_catalog_checks
+
+
+def _rc_date(x):
+    try:
+        r = _parse_date(x)
+        return (r[0] if isinstance(r, tuple) else r)
+    except Exception:
+        return None
+
+
+def _rc_gv(data, doc, key):
+    d = (data or {}).get(doc) or {}
+    f = d.get("fields") if isinstance(d.get("fields"), dict) else d
+    v = (f or {}).get(key)
+    return str(v.get("value") if isinstance(v, dict) else v or "").strip()
+
+
+def run_catalog_checks(data, all_text="", lc_on=True, disabled=None, **kwargs):
+    res = _RC_PREV(data, all_text, lc_on, disabled, **kwargs)
+    try:
+        if not isinstance(res, dict):
+            return res
+        checks = list(res.get("checks") or [])
+        errors = list(res.get("errors") or [])
+        blob = str(all_text or "") + "\n" + _rc_gv(data, "bill_of_lading", "signed_by")
+        changed = False
+        if _RC_SIG.search(blob):
+            i = next((k for k, c in enumerate(checks)
+                      if str(c.get("code") or "").upper() == "UCP_05_BL_SIGNED"
+                      and str(c.get("status")).upper() != "PASS"), None)
+            if i is not None:
+                c = dict(checks[i]); c["status"] = "PASS"
+                c["message"] = "B/L signed for and on behalf of the carrier (UCP 600 Art 20(a)(i))."
+                checks[i] = c
+                errors = [e for e in errors if str(e.get("code") or "").upper() != "UCP_05_BL_SIGNED"]
+                changed = True
+        if lc_on:
+            e = _rc_date(_rc_gv(data, "letter_of_credit", "expiry_date"))
+            i = next((k for k, c in enumerate(checks)
+                      if str(c.get("code") or "").upper() == "ISBP_19_BEFORE_EXPIRY"
+                      and str(c.get("status")).upper() == "SKIP"), None)
+            if i is not None and e:
+                p = (_rc_date(_rc_gv(data, "invoice", "presentation_date"))
+                     or _rc_date(_rc_gv(data, "bill_of_lading", "bl_date"))
+                     or _rc_date(_rc_gv(data, "invoice", "invoice_date")))
+                if p:
+                    c = dict(checks[i])
+                    ok = p <= e
+                    c["status"] = "PASS" if ok else "CRITICAL_FAIL"
+                    c["message"] = ("Presentation within LC expiry (ISBP 745)." if ok
+                                    else "Presentation after LC expiry (UCP 600 Art 6(e)).")
+                    checks[i] = c
+                    if not ok:
+                        errors.append({"code": "ISBP_19_BEFORE_EXPIRY", "rule": "Presentation vs Expiry",
+                                       "type": "CRITICAL_FAIL", "message": c["message"], "confidence": 1.0})
+                    changed = True
+            ls = _rc_date(_rc_gv(data, "letter_of_credit", "latest_shipment_date"))
+            ob = (_rc_date(_rc_gv(data, "bill_of_lading", "clean_on_board_date"))
+                  or _rc_date(_rc_gv(data, "bill_of_lading", "bl_date")))
+            if ls and ob and not any(str(c.get("code") or "").upper() == "UCP_16_LATEST_SHIPMENT" for c in checks):
+                late = ob > ls
+                msg = ("Shipped on board %s after latest shipment date %s (UCP 600 Art 14/20)."
+                       % (ob, ls)) if late else ("On-board %s within latest shipment date %s." % (ob, ls))
+                checks.append({"code": "UCP_16_LATEST_SHIPMENT", "rule": "Latest Shipment Date",
+                               "field": "latest_shipment_date",
+                               "status": "CRITICAL_FAIL" if late else "PASS",
+                               "message": msg, "confidence": 1.0})
+                if late:
+                    errors.append({"code": "UCP_16_LATEST_SHIPMENT", "rule": "Latest Shipment Date",
+                                   "type": "CRITICAL_FAIL", "message": msg, "confidence": 1.0})
+                changed = True
+        if not changed:
+            return res
+        out = dict(res)
+        out["checks"], out["errors"] = checks, errors
+        fails = sum(1 for c in checks if str(c.get("status")).upper() in ("CRITICAL_FAIL", "FAIL"))
+        warns = sum(1 for c in checks if str(c.get("status")).upper() == "WARNING")
+        if isinstance(out.get("executive_summary"), dict):
+            es = dict(out["executive_summary"])
+            es["failures"], es["warnings"] = fails, warns
+            es["passed"] = sum(1 for c in checks if str(c.get("status")).upper() == "PASS")
+            es["skipped"] = sum(1 for c in checks if str(c.get("status")).upper() == "SKIP")
+            out["executive_summary"] = es
+        out["skipped"] = sum(1 for c in checks if str(c.get("status")).upper() == "SKIP")
+        if "status" in out:
+            out["status"] = "FAILED" if fails else ("REVIEW" if warns else "PASSED")
+        if "risk_score" in out:
+            out["risk_score"] = min(100, fails * 30 + warns * 10)
+        return out
+    except Exception:
+        return res
+

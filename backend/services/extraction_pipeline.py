@@ -5998,3 +5998,207 @@ def extract_document(*args, **kwargs):
         logger.warning("[extractor] source=limits-marks confidence=0.00 decision_reason=%s | skipped", exc)
     return res
 
+# -- shipment integrity v1 (full text, anchors, LC dates) --
+_SI_SPLIT = re.compile(
+    r"(?i)(?:\f|^[ \t]*[-=]{0,8}[ \t]*PAGE[ \t]+\d+[ \t]*(?:OF[ \t]+\d+)?[ \t]*[-=]{0,8}[ \t]*$"
+    r"|\([ \t]*PAGE[ \t]+\d+[ \t]+OF[ \t]+\d+[ \t]*\))", re.M)
+_SI_MAXP = 10
+_SI_PKG = re.compile(r"(?i)(?<![\d.,])(\d[\d,]*)[ \t]*(?:[A-Z]{2,}[ \t]+){0,2}"
+                     r"(CARTONS?|CTNS?|PACKAGES?|PKGS?|BOXES?|BALES?|PALLETS?|CRATES?|DRUMS?|BAGS?)\b")
+_SI_ITEM = re.compile(r"(?i)(?<![\d.,])(\d[\d,]*)[ \t]*(UNITS?|PCS|PIECES?|SETS?|PAIRS?)\b")
+_SI_WT = re.compile(r"(?i)(?<![\d.,])(\d[\d,]*(?:\.\d+)?)[ \t]*(KGS?|KILOS?|LBS?|MT|TONS?|TONNES?|GMS?|GRAMS?)\b")
+_SI_VOL = re.compile(r"(?i)(?<![\d.,])(\d[\d,]*(?:\.\d+)?)[ \t]*(CBM|M3)\b")
+_SI_TOT = re.compile(r"(?i)^\s*(?:GRAND[ \t]+)?TOTAL")
+_SI_HS = re.compile(r"(?i)\b(?:HS(?:[ \t]*CODE)?|HSN|TARIFF(?:[ \t]*CODE)?|COMMODITY[ \t]*CODE)"
+                    r"[ \t]*[:#]?[ \t]*(\d{4}(?:\.\d{2}){0,3}|\d{6,10})\b")
+_SI_HSD = re.compile(r"\b(\d{4}\.\d{2}(?:\.\d{2}){0,2})\b")
+_SI_INC = re.compile(r"(?i)\bINCOTERMS?[ \t]*[:\-][ \t]*"
+                     r"(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)[ \t]+"
+                     r"([A-Z][A-Z \-]{1,28}?)(?=[ \t]*(?:,|\||\bINCOTERMS\b|$))")
+_SI_MARKS = re.compile(r"(?i)\b(?:SHIPPING[ \t]+)?MARKS?(?:[ \t]*(?:&|AND)[ \t]*(?:NOS?\.?|NUMBERS?))?"
+                       r"[ \t]*[:\-][ \t]*([^\n|]+)")
+_SI_SIG = re.compile(r"(?i)\bSIGNED[ \t]+(?:FOR[ \t]+AND[ \t]+)?ON[ \t]+BEHALF[ \t]+OF\b[^\n|]*")
+_SI_ISO = re.compile(r"^[A-Z]{4}\d{7}$")
+_SI_SUFFIX = re.compile(r"(?i)\b(AB|LTD|LIMITED|LLC|INC|GMBH|AG|AS|A/S|OY|BV|NV|SA|SRL|SPA|PLC|PVT)\b")
+_SI_DESCBAD = re.compile(r"(?i)^[\d\s.,x×*/%\-]*(PCS|UNITS|SETS|KGS|CBM|CTNS|CARTONS)?[\d\s.,x×*/%\-]*$")
+_SI_LC44C = re.compile(r"(?s):44C:\s*\|?\s*(\d{6})")
+_SI_LC31D = re.compile(r"(?s):31D:\s*\|?\s*(\d{6})")
+_SI_LC48 = re.compile(r"(?s):48:\s*\|?\s*(\d+)\s*DAYS")
+_SI_BANK = re.compile(r"(?im)^\s*([A-Z][A-Z &().\-]{6,70}?)\s*[—\-]+\s*SWIFT\s+MT700")
+
+
+def _si_pages(text):
+    parts = [x for x in _SI_SPLIT.split(str(text or "")) if x and x.strip()]
+    parts = parts or [str(text or "")]
+    return parts if len(parts) <= _SI_MAXP else parts[:_SI_MAXP - 1] + [parts[-1]]
+
+
+def _si_cells(line):
+    prot = str(line or "").replace("\\|", "\x00")
+    out = [c.replace("\x00", "|").strip() for c in prot.split("|")]
+    while out and out[0] == "":
+        out.pop(0)
+    while out and out[-1] == "":
+        out.pop()
+    return out
+
+
+def _si_fulltext(parsed, kwargs):
+    """Repair parser truncation on DIGITAL files only (local pymupdf, zero AWS)."""
+    try:
+        txt = str(parsed.get("text") or "")
+        pages = int(parsed.get("pages") or parsed.get("page_count") or 1)
+        if parsed.get("is_scanned") or parsed.get("_ocr_text") or pages <= 1:
+            return txt
+        if len(txt) >= 400 * pages:
+            return txt
+        path = parsed.get("path") or parsed.get("file_path") or kwargs.get("path") or ""
+        if not path or not os.path.isfile(path):
+            return txt
+        import pymupdf
+        with pymupdf.open(path) as doc:
+            full = "\n\f\n".join(doc[i].get_text() for i in range(min(_SI_MAXP, len(doc))))
+        if len(full) > len(txt):
+            logger.info("[extractor] source=fulltext-repair confidence=0.99 "
+                        "decision_reason=parser truncation repaired locally | %d->%d chars",
+                        len(txt), len(full))
+            return full
+    except Exception as exc:
+        logger.warning("[extractor] source=fulltext-repair confidence=0.00 decision_reason=%s | skipped", exc)
+    return str(parsed.get("text") or "")
+
+
+def _si_num(tok):
+    try:
+        return float(str(tok).replace(",", ""))
+    except Exception:
+        return None
+
+
+def _si_totals(fields, text, allowed):
+    last = None
+    for page in _si_pages(text):
+        for ln in page.splitlines():
+            cells = _si_cells(ln) if "|" in ln else ln.split()
+            if len(cells) >= 3 and _SI_TOT.match(cells[0]):
+                last = " | ".join(cells)
+    vals = {}
+    if last:
+        w = [_si_num(m.group(1)) for m in _SI_WT.finditer(last)]
+        w = [x for x in w if x is not None]
+        if len(w) >= 2:
+            vals["net_weight"], vals["gross_weight"] = "%.2f" % w[0], "%.2f" % w[1]
+        v = _SI_VOL.search(last)
+        if v:
+            vals["cbm"] = "%.2f" % _si_num(v.group(1))
+        p = _SI_PKG.search(last)
+        if p:
+            vals["number_of_packages"] = str(int(_si_num(p.group(1))))
+        q = _SI_ITEM.search(last)
+        if q:
+            vals["quantity"] = str(int(_si_num(q.group(1))))
+        for c in _si_cells(last):
+            if len(c) > 25 and not _SI_DESCBAD.match(c) and len(re.findall(r"[A-Za-z]{3,}", c)) >= 4:
+                vals["goods_description"] = c
+                break
+    for fld, lab in (("net_weight", r"TOTAL[ \t]+NET[ \t]+WEIGHT"),
+                     ("gross_weight", r"TOTAL[ \t]+GROSS[ \t]+WEIGHT"),
+                     ("cbm", r"TOTAL[ \t]+(?:VOLUME|CBM)")):
+        if fld in vals:
+            continue
+        m = None
+        for m in re.finditer(r"(?i)" + lab + r"[ \t]*[:\-]?[ \t]*([\d,]+(?:\.\d+)?)", text):
+            pass
+        if m:
+            vals[fld] = "%.2f" % _si_num(m.group(1))
+    for fld, v in vals.items():
+        if fld in allowed and str((fields.get(fld) or {}).get("value")) != v:
+            fields[fld] = {"value": v, "confidence": C._DIGITAL_CONF,
+                           "source": "deterministic:shipment-integrity", "source_snippet": v[:120]}
+    return fields
+
+
+def _si_guards(fields, text, doc_type, allowed):
+    pkg = _SI_PKG.search(text)
+    if pkg:
+        v = str(int(_si_num(pkg.group(1))))
+        cur = str((fields.get("number_of_packages") or {}).get("value") or "")
+        if cur != v and "number_of_packages" in allowed:
+            fields["number_of_packages"] = {"value": v, "confidence": C._DIGITAL_CONF,
+                                            "source": "deterministic:pkg-integrity",
+                                            "source_snippet": pkg.group(0)[:120]}
+    wt_digits = {re.sub(r"\D", "", m.group(1)) for m in _SI_WT.finditer(text)}
+    hs = str((fields.get("hs_code") or {}).get("value") or "")
+    if hs and re.sub(r"\D", "", hs) in wt_digits:
+        fields.pop("hs_code", None)
+    if "hs_code" not in fields or not (fields.get("hs_code") or {}).get("value"):
+        m = _SI_HS.search(text) or _SI_HSD.search(text)
+        if m and "hs_code" in allowed:
+            fields["hs_code"] = {"value": re.sub(r"\D", "", m.group(1)), "confidence": C._DIGITAL_CONF,
+                                 "source": "deterministic:hs-anchor", "source_snippet": m.group(1)}
+    m = _SI_INC.search(text)
+    if m and not _SI_SUFFIX.search(m.group(2)) and "incoterms" in allowed:
+        v = (m.group(1) + " " + m.group(2)).strip()
+        if str((fields.get("incoterms") or {}).get("value")) != v:
+            fields["incoterms"] = {"value": v, "confidence": C._DIGITAL_CONF,
+                                   "source": "deterministic:incoterm-anchor", "source_snippet": m.group(0)[:120]}
+    cont = re.sub(r"[^A-Z0-9]", "", str((fields.get("container_number") or {}).get("value") or "").upper())
+    best = ""
+    for mm in _SI_MARKS.finditer(text):
+        v = mm.group(1).strip().strip("|").strip(" ,;:")
+        n = re.sub(r"[^A-Z0-9]", "", v.upper())
+        if v and not _SI_ISO.fullmatch(n) and n != cont:
+            best = v
+    if best and "marks_and_numbers" in allowed:
+        cur = str((fields.get("marks_and_numbers") or {}).get("value") or "")
+        if cur != best and (len(best) > len(cur) or _SI_ISO.fullmatch(re.sub(r"[^A-Z0-9]", "", cur.upper()))):
+            fields["marks_and_numbers"] = {"value": best, "confidence": C._DIGITAL_CONF,
+                                           "source": "deterministic:marks-integrity",
+                                           "source_snippet": best[:120]}
+    d = str((fields.get("goods_description") or {}).get("value") or "")
+    if d and _SI_DESCBAD.match(d):
+        fields.pop("goods_description", None)
+    if doc_type in ("BILL_OF_LADING", "AIR_WAYBILL"):
+        sm = _SI_SIG.search(text)
+        if sm and "signed_by" in allowed:
+            fields["signed_by"] = {"value": sm.group(0).strip(), "confidence": C._DIGITAL_CONF,
+                                   "source": "deterministic:carrier-signature",
+                                   "source_snippet": sm.group(0)[:120]}
+    if doc_type == "LETTER_OF_CREDIT":
+        for rx, fld in ((_SI_LC44C, "latest_shipment_date"), (_SI_LC31D, "expiry_date")):
+            mm = rx.search(text)
+            if mm and fld in allowed:
+                yy, mo, dd = mm.group(1)[:2], mm.group(1)[2:4], mm.group(1)[4:]
+                fields[fld] = {"value": "20%s-%s-%s" % (yy, mo, dd), "confidence": C._DIGITAL_CONF,
+                               "source": "deterministic:swift-tag", "source_snippet": mm.group(1)}
+        mm = _SI_LC48.search(text)
+        if mm and "presentation_days" in allowed:
+            fields["presentation_days"] = {"value": mm.group(1), "confidence": C._DIGITAL_CONF,
+                                           "source": "deterministic:swift-tag", "source_snippet": mm.group(0)[:60]}
+        bm = _SI_BANK.search(text)
+        if bm and "issuing_bank" in allowed:
+            fields["issuing_bank"] = {"value": bm.group(1).strip(), "confidence": C._DIGITAL_CONF,
+                                      "source": "deterministic:lc-header", "source_snippet": bm.group(1)[:120]}
+    return fields
+
+
+_SI_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    res = _SI_PREV_EXTRACT(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = _si_fulltext(parsed, kwargs) or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        if isinstance(f, dict) and f and txt:
+            dt = str(res.get("document_type") or "UNKNOWN").upper()
+            allowed = set(C.allowed_fields(dt)) | set(f) | {
+                "latest_shipment_date", "presentation_days", "issuing_bank", "signed_by"}
+            _si_totals(f, txt, allowed)
+            _si_guards(f, txt, dt, allowed)
+    except Exception as exc:
+        logger.warning("[extractor] source=shipment-integrity confidence=0.00 decision_reason=%s | skipped", exc)
+    return res
+
