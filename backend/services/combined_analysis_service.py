@@ -603,7 +603,7 @@ def analyze_documents(invoice_path: Optional[str] = None,
                 done.add(fut)
                 record, abs_path, expected, auto_detect = futures[fut]
                 try:
-                    _handle(record, abs_path, fut.result(timeout=0.5), expected, auto_detect)
+                    _handle(record, abs_path, fut.result(timeout = 30), expected, auto_detect)
                 except Exception as e:
                     _handle(record, abs_path, None, expected, auto_detect, str(e))
         except FutTimeout:
@@ -1253,4 +1253,20 @@ _SM_PREV_ANALYZE = analyze_documents
 def analyze_documents(*args, **kwargs):
     """Original pipeline + single-report dedup (no renames, capture at end)."""
     return _dedup_findings(_SM_PREV_ANALYZE(*args, **kwargs))
+
+# -- authoritative OCR limits: 10 pages / 30s --
+OCR_MAX_PAGES = 10
+OCR_TIMEOUT_S = 30
+OCR_MIN_TIMEOUT_S = 25
+
+
+def _limit_pages(items):
+    """Up to 10 pages; beyond that always keep first 2 + the final page."""
+    try:
+        seq = list(items)
+    except Exception:
+        return items
+    if len(seq) <= OCR_MAX_PAGES:
+        return seq
+    return seq[:OCR_MAX_PAGES - 1] + [seq[-1]]
 

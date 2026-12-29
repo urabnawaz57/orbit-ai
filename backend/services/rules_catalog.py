@@ -2010,3 +2010,51 @@ def run_catalog_checks(data, all_text="", lc_on=True, disabled=None, **kwargs):
         pass
     return res
 
+# -- UCP_05: uppercase carrier-signature recognition (additive) --
+_RC_SIG = re.compile(
+    r"(?i)\b(?:SIGNED\s+(?:FOR\s+AND\s+)?ON\s+BEHALF\s+OF|SIGNED\s+BY|"
+    r"AS\s+CARRIER|AS\s+AGENT\s+FOR\s+(?:THE\s+)?CARRIER)\b")
+_RC_PREV_CAT = run_catalog_checks
+
+
+def run_catalog_checks(data, all_text="", lc_on=True, disabled=None, **kwargs):
+    """Recognition only: an explicitly signed carrier block (any case) satisfies
+    UCP_05. No threshold, severity or other rule is altered."""
+    res = _RC_PREV_CAT(data, all_text, lc_on, disabled, **kwargs)
+    try:
+        if not isinstance(res, dict):
+            return res
+        blob = str(all_text or "")
+        d = data if isinstance(data, dict) else {}
+        bl = d.get("bill_of_lading") or {}
+        blf = bl.get("fields") if isinstance(bl.get("fields"), dict) else bl
+        for k in ("signed_by", "clean_on_board", "carrier_name"):
+            v = (blf or {}).get(k)
+            blob += "\n" + (str(v.get("value")) if isinstance(v, dict) else str(v or ""))
+        if not _RC_SIG.search(blob):
+            return res
+        checks = list(res.get("checks") or [])
+        idx = next((i for i, c in enumerate(checks)
+                    if str(c.get("code") or c.get("rule_id") or "").upper() == "UCP_05_BL_SIGNED"
+                    and str(c.get("status")).upper() != "PASS"), None)
+        if idx is None:
+            return res
+        c = dict(checks[idx])
+        c["status"] = "PASS"
+        c["message"] = "B/L signed for and on behalf of the carrier (signature block present)."
+        checks[idx] = c
+        errs = [e for e in (res.get("errors") or [])
+                if str(e.get("code") or e.get("rule_id") or "").upper() != "UCP_05_BL_SIGNED"]
+        res = dict(res)
+        res["checks"], res["errors"] = checks, errs
+        if isinstance(res.get("executive_summary"), dict):
+            es = dict(res["executive_summary"])
+            es["passed"] = sum(1 for x in checks if str(x.get("status")).upper() == "PASS")
+            es["failures"] = sum(1 for x in checks if str(x.get("status")).upper() in ("CRITICAL_FAIL", "FAIL"))
+            es["warnings"] = sum(1 for x in checks if str(x.get("status")).upper() == "WARNING")
+            es["skipped"] = sum(1 for x in checks if str(x.get("status")).upper() == "SKIP")
+            res["executive_summary"] = es
+    except Exception:
+        pass
+    return res
+

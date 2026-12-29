@@ -5919,3 +5919,82 @@ def extract_document(*args, **kwargs):
         logger.warning("[extractor] source=shipment-summary confidence=0.00 decision_reason=%s | skipped", exc)
     return res
 
+# -- 10-page parity + carrier signature + marks anchor --
+_LM_PAGES = 10
+_LM_SIG = re.compile(
+    r"(?i)\b(?:SIGNED\s+(?:FOR\s+AND\s+)?ON\s+BEHALF\s+OF|SIGNED\s+BY|AS\s+CARRIER|"
+    r"AS\s+AGENT\s+FOR\s+(?:THE\s+)?CARRIER|FOR\s+AND\s+ON\s+BEHALF\s+OF)\b")
+_LM_MARKS = re.compile(
+    r"(?im)(?:^|[\n|])\s*MARKS?\s*(?:&|AND)?\s*(?:NOS?\.?|NUMBERS?)?\s*[:\-]\s*([^\n|]+)")
+_LM_ISO = re.compile(r"^[A-Z]{4}\d{7}$")
+
+
+def _lm_pages(text):
+    parts = [x for x in re.split(r"(?im)(?:\f|^[ \t]*[-=]{0,8}[ \t]*PAGE[ \t]+\d+[ \t]*(?:OF[ \t]+\d+)?[ \t]*[-=]{0,8}[ \t]*$)",
+                                 str(text or "")) if x and x.strip()]
+    if not parts:
+        parts = [str(text or "")]
+    return parts if len(parts) <= _LM_PAGES else parts[:_LM_PAGES - 1] + [parts[-1]]
+
+
+def _lm_signature(fields, text):
+    """Uppercase carrier signature blocks are valid signatures (case-insensitive)."""
+    for ln in str(text or "").splitlines():
+        if _LM_SIG.search(ln):
+            v = ln.strip().strip("|").strip()
+            if len(v) >= 8:
+                cur = (fields.get("signed_by") or {}).get("value")
+                if not cur or len(v) > len(str(cur)):
+                    fields["signed_by"] = {"value": v, "confidence": C._DIGITAL_CONF,
+                                           "source": "deterministic:carrier-signature",
+                                           "source_snippet": v[:120]}
+                break
+    return fields
+
+
+def _lm_marks(fields, text):
+    """marks_and_numbers anchors strictly after 'Marks:' and can never be an
+    ISO container number, on any page."""
+    cont = re.sub(r"[^A-Z0-9]", "", str((fields.get("container_number") or {}).get("value", "")).upper())
+    best = ""
+    for page in _lm_pages(text):
+        for m in _LM_MARKS.finditer(page):
+            v = m.group(1).strip().strip("|").strip(" ,;:")
+            n = re.sub(r"[^A-Z0-9]", "", v.upper())
+            if not v or _LM_ISO.fullmatch(n) or (cont and n == cont):
+                continue
+            best = v
+    if best:
+        e = fields.get("marks_and_numbers")
+        if not isinstance(e, dict) or str(e.get("value")) != best:
+            fields["marks_and_numbers"] = {"value": best, "confidence": C._DIGITAL_CONF,
+                                           "source": "deterministic:marks-anchor",
+                                           "source_snippet": best[:120]}
+        return fields
+    e = fields.get("marks_and_numbers")
+    if isinstance(e, dict):
+        n = re.sub(r"[^A-Z0-9]", "", str(e.get("value", "")).upper())
+        if _LM_ISO.fullmatch(n) or (cont and n == cont):
+            fields.pop("marks_and_numbers", None)
+    return fields
+
+
+_LM_PREV_EXTRACT = extract_document
+
+
+def extract_document(*args, **kwargs):
+    res = _LM_PREV_EXTRACT(*args, **kwargs)
+    try:
+        parsed = kwargs.get("parsed")
+        parsed = parsed if isinstance(parsed, dict) else {}
+        txt = parsed.get("text") or kwargs.get("local_text") or ""
+        f = res.get("fields")
+        if isinstance(f, dict) and f and txt:
+            dt = str(res.get("document_type") or "UNKNOWN").upper()
+            if dt in ("BILL_OF_LADING", "AIR_WAYBILL", "UNKNOWN"):
+                _lm_signature(f, txt)
+            _lm_marks(f, txt)
+    except Exception as exc:
+        logger.warning("[extractor] source=limits-marks confidence=0.00 decision_reason=%s | skipped", exc)
+    return res
+
