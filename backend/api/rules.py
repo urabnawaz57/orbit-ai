@@ -73,6 +73,38 @@ class ToggleReq(BaseModel):
     enabled: bool
 
 
+class MasterToggleReq(BaseModel):
+    user_id: str
+    rule_id: str
+    enabled: bool
+
+
+@router.get("/master/{user_id}")
+async def master_rules(user_id: str, request: Request):
+    _master(request)
+    disabled = reg.disabled_for(user_id)
+    rules = _cat.catalog_list(disabled)
+    return {"rules": rules, "stats": {
+        "total": len(rules),
+        "active": sum(1 for rule in rules if rule["enabled"]),
+        "disabled": sum(1 for rule in rules if not rule["enabled"]),
+    }}
+
+
+@router.post("/master/toggle")
+async def master_toggle(req: MasterToggleReq, request: Request):
+    _master(request)
+    catalog_ids = {rule["rule_id"] for rule in _cat.catalog_list([])}
+    if req.rule_id not in catalog_ids:
+        raise HTTPException(status_code=404, detail="Unknown compliance rule.")
+    if not req.enabled and (
+        req.rule_id in reg.CORE_RULES or req.rule_id in _cat.locked_master_ids()
+    ):
+        raise HTTPException(status_code=409, detail="This compliance rule is locked and cannot be disabled.")
+    reg.set_rule(req.user_id, req.rule_id, req.enabled)
+    return {"ok": True}
+
+
 @router.post("/toggle")
 async def toggle(req: ToggleReq, authorization: str = Header(None)):
     uid = _user_id(authorization)

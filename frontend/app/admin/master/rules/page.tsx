@@ -8,6 +8,8 @@ export default function MasterRulesPage() {
   const [pw, setPw] = useState("");
   const [rules, setRules] = useState<any[]>([]);
   const [custom, setCustom] = useState<any[]>([]);
+  const [users, setUsers] = useState<any[]>([]);
+  const [selectedUser, setSelectedUser] = useState("");
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [open, setOpen] = useState(false);
@@ -21,14 +23,30 @@ export default function MasterRulesPage() {
     if (!key) return;
     setLoading(true); setErr("");
     try {
-      const a = await fetch(backendUrl + "/api/rules");
-      if (a.ok) setRules((await a.json()).rules || []);
-      const b = await fetch(backendUrl + "/api/rules/custom", { headers: H(), credentials: "include" });
-      if (b.status === 401) setKey("");
-      else if (b.ok) setCustom((await b.json()).rules || []);
+      const [userResponse, customResponse] = await Promise.all([
+        fetch(backendUrl + "/api/master-admin/users", { credentials: "include" }),
+        fetch(backendUrl + "/api/rules/custom", { headers: H(), credentials: "include" }),
+      ]);
+      if (customResponse.status === 401 || userResponse.status === 401) {
+        setKey("");
+        return;
+      }
+      if (!userResponse.ok || !customResponse.ok) throw new Error("Admin rule data could not be loaded.");
+      const availableUsers = (await userResponse.json()).users || [];
+      setUsers(availableUsers);
+      setCustom((await customResponse.json()).rules || []);
+      const targetUser = selectedUser || availableUsers[0]?.id || "";
+      if (!selectedUser && targetUser) setSelectedUser(targetUser);
+      if (targetUser) {
+        const rulesResponse = await fetch(`${backendUrl}/api/rules/master/${encodeURIComponent(targetUser)}`, { credentials: "include" });
+        if (!rulesResponse.ok) throw new Error("Built-in rules could not be loaded.");
+        setRules((await rulesResponse.json()).rules || []);
+      } else {
+        setRules([]);
+      }
     } catch (e: any) { setErr("Backend se rules load nahi ho sake - backend restart kar ke retry karein."); }
-    setLoading(false);
-  }, [key]);
+    finally { setLoading(false); }
+  }, [key, selectedUser]);
   useEffect(() => {
     fetch(backendUrl + "/api/admin/session", { credentials: "include" })
       .then((response) => setKey(response.ok ? "authenticated" : ""))
@@ -65,6 +83,21 @@ export default function MasterRulesPage() {
   };
   const tog = async (c: any) => { await fetch(backendUrl + "/api/rules/custom/toggle", { method: "POST", headers: H(), body: JSON.stringify({ id: c.id, enabled: !c.enabled }), credentials: "include" }); load(); };
   const del = async (c: any) => { await fetch(backendUrl + "/api/rules/custom/" + c.id, { method: "DELETE", headers: H(), credentials: "include" }); load(); };
+  const toggleBuiltIn = async (rule: any) => {
+    try {
+      const response = await fetch(backendUrl + "/api/rules/master/toggle", {
+        method: "POST", headers: H(), credentials: "include",
+        body: JSON.stringify({ user_id: selectedUser, rule_id: rule.rule_id, enabled: !rule.enabled }),
+      });
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.detail || "Rule update failed.");
+      }
+      await load();
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : "Rule update failed.");
+    }
+  };
   const inp = "w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm text-slate-800 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100 transition-all";
   const lbl = "block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5";
   const built = rules.filter(r => !r.custom).filter(r => !q || (r.title + " " + r.rule_id).toLowerCase().includes(q.toLowerCase()));
@@ -87,6 +120,10 @@ export default function MasterRulesPage() {
           <p className="text-sm text-slate-500 mt-1">Built-in rules appear automatically from code. Add a new rule with a simple title - it applies instantly.</p>
         </div>
         <div className="flex gap-3">
+          <select aria-label="Rule settings customer" value={selectedUser} onChange={e => setSelectedUser(e.target.value)} className="max-w-[240px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800">
+            {!users.length && <option value="">No customer accounts</option>}
+            {users.map((account: any) => <option key={account.id} value={account.id}>{account.full_name || account.email} · {account.email}</option>)}
+          </select>
           <button onClick={load} className="p-2.5 bg-white border border-slate-200 rounded-xl hover:bg-slate-50"><RefreshCw className={"w-4 h-4 text-slate-600 " + (loading ? "animate-spin" : "")} /></button>
           <button onClick={() => setOpen(!open)} className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold flex items-center gap-2"><Plus className="w-4 h-4" /> Add Rule</button>
         </div>
@@ -151,8 +188,10 @@ export default function MasterRulesPage() {
             <div key={r.rule_id} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
               <div className="flex items-start justify-between gap-2">
                 <h3 className="text-sm font-bold text-slate-900">{r.title}</h3>
-                {r.core ? <span className="px-2 py-0.5 bg-slate-900 text-white text-[10px] font-bold rounded-md flex items-center gap-1 shrink-0"><Lock className="w-3 h-3" /> ALWAYS ON</span>
-                  : <span className={"px-2 py-0.5 text-[10px] font-bold rounded-md shrink-0 " + (r.enabled ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-600")}>{r.enabled ? "ON" : "OFF"}</span>}
+                {r.core || r.locked ? <span className="px-2 py-0.5 bg-slate-900 text-white text-[10px] font-bold rounded-md flex items-center gap-1 shrink-0"><Lock className="w-3 h-3" /> {r.enabled ? "LOCKED ON" : "LOCKED"}</span>
+                  : <button type="button" role="switch" aria-checked={r.enabled} aria-label={`${r.enabled ? "Disable" : "Enable"} ${r.title}`} onClick={() => toggleBuiltIn(r)} className={"relative inline-flex h-6 w-11 items-center rounded-full shrink-0 " + (r.enabled ? "bg-emerald-500" : "bg-rose-400")}>
+                    <span className={"inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform " + (r.enabled ? "translate-x-6" : "translate-x-1")} />
+                  </button>}
               </div>
               <p className="text-[11px] text-slate-500 mt-1">{r.desc}</p>
               <div className="flex items-center gap-2 mt-2">
