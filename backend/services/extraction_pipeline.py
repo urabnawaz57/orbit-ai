@@ -1393,6 +1393,20 @@ def _self_test() -> None:
             "100% COTTON DYED WOVEN POPLIN FABRIC")
     assert _SI_DESC_SUMMARY.match("TOTAL SHIPMENT VALUE: USD 50,000.00")
 
+    digital_packing = (
+        "PACKING LIST\n"
+        "Description | Net Wt (KGS) | Gross Wt (KGS) | CBM\n"
+        "100% COTTON DYED WOVEN POPLIN FABRIC | 5400.00 | 5900.00 | 18.40\n"
+        "TOTAL NET WEIGHT: 5,400.00 KGS | TOTAL GROSS WEIGHT: 5,900.00 KGS | "
+        "Country of Origin: PAKISTAN\n")
+    digital_fields = _run(
+        digital_packing, "PACKING_LIST", False, slot="packing_list")["fields"]
+    assert digital_fields["net_weight"]["value"] == "5400.00"
+    assert digital_fields["gross_weight"]["value"] == "5900.00"
+    assert digital_fields["goods_description"]["value"] == (
+        "100% COTTON DYED WOVEN POPLIN FABRIC")
+    assert _SI_DESC_SUMMARY.match("Country of Origin: PAKISTAN")
+
     for junk in (None, 123, "x", {"text": 5}, {"detection": []}, {"vision_fields": "bad"}):
         out = extract_document(parsed=junk)
         assert isinstance(out, dict) and "fields" in out
@@ -5536,7 +5550,8 @@ def _t2_weight(cell):
 
 def _t2_desc(cell):
     t = str(cell or "").strip()
-    if not t or len(t) < 10 or _t2_is_total(t) or _T2_NUMUNIT.match(t):
+    if (not t or len(t) < 10 or _t2_is_total(t) or _T2_NUMUNIT.match(t)
+            or _SI_DESC_SUMMARY.match(t)):
         return ""
     if _T2_WCELL.match(t) or _T2_VCELL.match(t) or _T2_PCELL.match(t):
         return ""
@@ -5870,7 +5885,8 @@ def _sm_summary_values(text):
 
 def _sm_desc_ok(cand):
     t = str(cand or "").strip()
-    if not t or _sm_is_junk_desc(t) or _SM_BAD_LINE.search(t):
+    if (not t or _sm_is_junk_desc(t) or _SM_BAD_LINE.search(t)
+            or _SI_DESC_SUMMARY.match(t)):
         return False
     words = re.findall(r"[A-Za-z]{2,}", t)
     if len(words) < 4:
@@ -6058,7 +6074,9 @@ _SI_ISO = re.compile(r"^[A-Z]{4}\d{7}$")
 _SI_SUFFIX = re.compile(r"(?i)\b(AB|LTD|LIMITED|LLC|INC|GMBH|AG|AS|A/S|OY|BV|NV|SA|SRL|SPA|PLC|PVT)\b")
 _SI_DESCBAD = re.compile(r"(?i)^[\d\s.,x×*/%\-]*(PCS|UNITS|SETS|KGS|CBM|CTNS|CARTONS)?[\d\s.,x×*/%\-]*$")
 _SI_DESC_SUMMARY = re.compile(
-    r"(?i)^\s*(?:GRAND\s+)?TOTAL\s+(?:SHIPMENT\s+VALUE|NET\s+WEIGHT|GROSS\s+WEIGHT|VOLUME)\b")
+    r"(?i)^\s*(?:(?:GRAND\s+)?TOTAL\s+"
+    r"(?:SHIPMENT\s+VALUE|NET\s+WEIGHT|GROSS\s+WEIGHT|VOLUME)|"
+    r"COUNTRY\s+OF\s+ORIGIN)\b")
 _SI_BL_INV_REF = re.compile(
     r"(?im)^\s*(?:(?:BOOKING)\s*/\s*)?INVOICE\s*(?:REF(?:ERENCE)?|NO\.?|NUMBER)"
     r"\s*[:#]\s*([^|\n;]+)")
