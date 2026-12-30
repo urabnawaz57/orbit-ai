@@ -30,3 +30,4 @@ httpx
 pypdf
 pdfminer.six
 boto3
+resend>=2.0.0
