@@ -38,6 +38,7 @@ ROLLBACK: keep combined_analysis_service.py.bak; single-file swap restores v8.
 from __future__ import annotations
 
 import contextvars
+import gc
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
@@ -72,7 +73,7 @@ except Exception:  # pragma: no cover
 
 TOTAL_BUDGET = 60.0
 _PASS1_WORKERS = int(os.getenv("COMMANDER_PASS1_WORKERS", "32"))
-_PASS1_SEM = threading.BoundedSemaphore(24)
+_PASS1_SEM = threading.BoundedSemaphore(2)
 _ROUTE_MIN_CONF = 0.85
 
 SLOT_EXPECTED: Dict[str, str] = {
@@ -283,6 +284,40 @@ def _supplemental_trade_checks(data: Dict[str, Dict[str, Any]]) -> Tuple[List[Di
             fail("INSURANCE_110_CIF_CIP",
                  "Insurance coverage is below 110% of the commercial invoice value for CIF/CIP.")
 
+    return checks, errors
+
+
+def _suppress_duplicate_rkc_warnings(checks, errors):
+    primary_by_warning = {
+        "RULE_RKC_01": "DECLARANT_ACCURACY",
+        "RULE_RKC_06": "WHOLLY_OBTAINED_ORIGIN",
+    }
+    primary_codes = {
+        str(item.get("code") or item.get("rule_id") or "").upper()
+        for item in checks if isinstance(item, dict)
+    }
+    suppressed = {
+        warning for warning, primary in primary_by_warning.items()
+        if primary in primary_codes
+    }
+    if not suppressed:
+        return checks, errors
+    checks = [
+        item for item in checks
+        if not (
+            isinstance(item, dict)
+            and str(item.get("code") or item.get("rule_id") or "").upper() in suppressed
+            and str(item.get("status") or item.get("type") or "").upper() == "WARNING"
+        )
+    ]
+    errors = [
+        item for item in errors
+        if not (
+            isinstance(item, dict)
+            and str(item.get("code") or item.get("rule_id") or "").upper() in suppressed
+            and str(item.get("type") or item.get("status") or "").upper() == "WARNING"
+        )
+    ]
     return checks, errors
 
 
@@ -505,6 +540,8 @@ def _worker_parse(path: str, expected: str) -> Dict[str, Any]:
             return parser.extract_text_any(path, expected_doc_type=expected)
     except Exception as e:
         return {"_worker_error": str(e)}
+    finally:
+        gc.collect()
 
 
 def analyze_documents(invoice_path: Optional[str] = None,
@@ -841,6 +878,7 @@ def analyze_documents(invoice_path: Optional[str] = None,
         supplemental_checks, supplemental_errors = _supplemental_trade_checks(rules_input)
         checks.extend(supplemental_checks)
         errors.extend(supplemental_errors)
+        checks, errors = _suppress_duplicate_rkc_warnings(checks, errors)
 
         cites = _safe_import("rule_citations")
         if cites and hasattr(cites, "cite_for"):

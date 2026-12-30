@@ -43,6 +43,7 @@ ROLLBACK: keep vision_extractor.py.bak; single-file swap restores v10.
 """
 from __future__ import annotations
 
+import gc
 import logging
 import os
 import random
@@ -64,10 +65,12 @@ _PAGE_TIMEOUT = 10.0
 _CONNECT_TIMEOUT = 3.0
 _MAX_RETRY = 1                      # 429/503 retried ONCE, never 400/404
 _MAX_WORKERS = 8
+_MAX_CONCURRENT_DOCUMENTS = 2
 _CLIENT_ERR_TTL = 60.0
 _QUERY_MIN_CONF = 0.80              # query answer is primary at/above this
 
 _SEM = threading.BoundedSemaphore(_MAX_WORKERS)
+_DOCUMENT_SEM = threading.BoundedSemaphore(_MAX_CONCURRENT_DOCUMENTS)
 _EXEC: Optional[ThreadPoolExecutor] = None
 _EXEC_PID: int = -1
 _EXEC_LOCK = threading.Lock()
@@ -545,9 +548,10 @@ def _pdf_pages(file_bytes: bytes, deadline: float) -> List[Tuple[int, bytes]]:
                 break
             page = doc[i]
             try:
-                pix = page.get_pixmap(dpi=170)
+                pix = page.get_pixmap(dpi=120)
             except TypeError:
-                pix = page.get_pixmap(matrix=fitz.Matrix(2.0, 2.0))
+                scale = 120.0 / 72.0
+                pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale))
             pages.append((i + 1, _preprocess(pix.tobytes("jpeg"))))
             pix = None
     except Exception as e:
@@ -1126,8 +1130,8 @@ def _fields_from_textract(kv: List[Tuple[str, str, float]], text: str, text_conf
     return raw
 
 
-def extract_vision(file_bytes: bytes, mime_type: str, expected_doc_type: str,
-                   missing_fields: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
+def _extract_vision_document(file_bytes: bytes, mime_type: str, expected_doc_type: str,
+                             missing_fields: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
     t0 = time.monotonic()
     deadline = _effective_deadline(t0)
     expected = (expected_doc_type or "UNKNOWN").strip().upper()
@@ -1217,6 +1221,20 @@ def extract_vision(file_bytes: bytes, mime_type: str, expected_doc_type: str,
         _emit(logging.ERROR, "aws_textract", 0.0, f"unexpected failure: {e}",
               "never-raise; queue")
         return None
+
+
+def extract_vision(file_bytes: bytes, mime_type: str, expected_doc_type: str,
+                   missing_fields: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
+    if not _DOCUMENT_SEM.acquire(timeout=_HOOK_BUDGET):
+        _emit(logging.WARNING, "aws_textract", 0.0, "document concurrency gate busy",
+              expected_doc_type or "UNKNOWN")
+        return None
+    try:
+        return _extract_vision_document(file_bytes, mime_type, expected_doc_type,
+                                        missing_fields)
+    finally:
+        _DOCUMENT_SEM.release()
+        gc.collect()
 
 
 def extract_fields_vision_once(path: str, file_bytes: bytes,

@@ -5548,7 +5548,7 @@ def _t2_totals(fields, text, allowed):
     """TOTAL row read by CELL CONTENT (unit-bearing), so blank/merged cells
     can never shift net/gross/cbm. Last TOTAL row across ALL pages wins."""
     rows = _t2_rows(text)
-    order, header_len = ["net_weight", "gross_weight"], None
+    order, header_len, header_map = ["net_weight", "gross_weight"], None, {}
     for _pi, row in rows:
         hits = []
         for j, c in enumerate(row):
@@ -5563,6 +5563,7 @@ def _t2_totals(fields, text, allowed):
             if len(seq) == 2:
                 order = seq
             header_len = len(row)
+            header_map = {j: field for j, field in hits}
             break
     last = None
     for _pi, row in rows:
@@ -5593,15 +5594,19 @@ def _t2_totals(fields, text, allowed):
             desc = d
     for fld, w in zip(order, weights):
         vals[fld] = w
-    if "cbm" not in vals and header_len == len(last):
-        for _pi, row in rows:
-            if len(row) == header_len:
-                for j, c in enumerate(row):
-                    if any(rx.search(str(c)) for f, rx in _T2_COLS if f == "cbm") and j < len(last):
-                        n = _t2_num(last[j])
-                        if n is not None:
-                            vals["cbm"] = "%.2f" % n
-                break
+    column_offset = (
+        1 if header_len is not None and len(last) == header_len + 1
+        and _t2_is_total(last[0]) else 0
+    )
+    if header_len is not None and len(last) in (header_len, header_len + 1):
+        for j, field in header_map.items():
+            target = j + column_offset
+            if (field in vals or field not in ("net_weight", "gross_weight", "cbm")
+                    or target >= len(last)):
+                continue
+            number = _t2_num(last[target])
+            if number is not None:
+                vals[field] = "%.2f" % number
     if desc:
         vals["goods_description"] = desc
     for fld, v in vals.items():
@@ -6052,7 +6057,12 @@ _SI_SIG = re.compile(r"(?i)\bSIGNED[ \t]+(?:FOR[ \t]+AND[ \t]+)?ON[ \t]+BEHALF[ 
 _SI_ISO = re.compile(r"^[A-Z]{4}\d{7}$")
 _SI_SUFFIX = re.compile(r"(?i)\b(AB|LTD|LIMITED|LLC|INC|GMBH|AG|AS|A/S|OY|BV|NV|SA|SRL|SPA|PLC|PVT)\b")
 _SI_DESCBAD = re.compile(r"(?i)^[\d\s.,x×*/%\-]*(PCS|UNITS|SETS|KGS|CBM|CTNS|CARTONS)?[\d\s.,x×*/%\-]*$")
-_SI_DESC_SUMMARY = re.compile(r"(?i)^\s*(?:GRAND\s+)?TOTAL\s+SHIPMENT\s+VALUE\b")
+_SI_DESC_SUMMARY = re.compile(
+    r"(?i)^\s*(?:GRAND\s+)?TOTAL\s+(?:SHIPMENT\s+VALUE|NET\s+WEIGHT|GROSS\s+WEIGHT|VOLUME)\b")
+_SI_BL_INV_REF = re.compile(
+    r"(?im)^\s*(?:(?:BOOKING)\s*/\s*)?INVOICE\s*(?:REF(?:ERENCE)?|NO\.?|NUMBER)"
+    r"\s*[:#]\s*([^|\n;]+)")
+_SI_BL_NO = re.compile(r"(?im)^\s*(?:B\s*/\s*L|BL)\s*(?:NO\.?|NUMBER)\s*[:#]\s*([^\s|;]+)")
 _SI_LC44C = re.compile(r"(?s):44C:\s*\|?\s*(\d{6})")
 _SI_LC31D = re.compile(r"(?s):31D:\s*\|?\s*(\d{6})")
 _SI_LC48 = re.compile(r"(?s):48:\s*\|?\s*(\d+)\s*DAYS")
@@ -6210,6 +6220,13 @@ def _si_guards(fields, text, doc_type, allowed):
         d = str((fields.get("goods_description") or {}).get("value") or "")
         if _SI_DESC_SUMMARY.match(d):
             fields.pop("goods_description", None)
+            description = _sm_best_description(text)
+            if description and "goods_description" in allowed:
+                fields["goods_description"] = {
+                    "value": description, "confidence": C._DIGITAL_CONF,
+                    "source": "deterministic:description-summary-recovery",
+                    "source_snippet": description[:120],
+                }
     if d and _SI_DESCBAD.match(d):
         fields.pop("goods_description", None)
     if doc_type in ("BILL_OF_LADING", "AIR_WAYBILL"):
@@ -6236,6 +6253,36 @@ def _si_guards(fields, text, doc_type, allowed):
     return fields
 
 
+def _si_bl_invoice_ref(fields, text):
+    bl_numbers = {
+        re.sub(r"[^A-Z0-9]", "", str(value).upper())
+        for value in (
+            (fields.get("bl_number") or {}).get("value", ""),
+            *[match.group(1) for match in _SI_BL_NO.finditer(str(text or ""))],
+        ) if value
+    }
+    match = _SI_BL_INV_REF.search(str(text or ""))
+    if match:
+        reference = match.group(1).strip()
+        candidate = (re.split(
+            r"\s+(?=(?:B\s*/\s*L|BL|BOOKING)\s*(?:NO|NUMBER|REF)\b)",
+            reference, maxsplit=1, flags=re.I)[0].split(maxsplit=1) or [""])[0]
+        candidate = candidate.strip(" ,;:")
+        normalized = re.sub(r"[^A-Z0-9]", "", candidate.upper())
+        if candidate and normalized not in bl_numbers:
+            fields["invoice_number"] = {
+                "value": candidate, "confidence": C._DIGITAL_CONF,
+                "source": "deterministic:bl-invoice-reference",
+                "source_snippet": match.group(0).strip()[:120],
+            }
+            return
+    invoice = fields.get("invoice_number")
+    if isinstance(invoice, dict):
+        normalized = re.sub(r"[^A-Z0-9]", "", str(invoice.get("value") or "").upper())
+        if normalized and normalized in bl_numbers:
+            fields.pop("invoice_number", None)
+
+
 _SI_PREV_EXTRACT = extract_document
 
 
@@ -6252,6 +6299,8 @@ def extract_document(*args, **kwargs):
                 "latest_shipment_date", "presentation_days", "issuing_bank", "signed_by"}
             _si_totals(f, txt, allowed)
             _si_guards(f, txt, dt, allowed)
+            if dt == "BILL_OF_LADING":
+                _si_bl_invoice_ref(f, txt)
     except Exception as exc:
         logger.warning("[extractor] source=shipment-integrity confidence=0.00 decision_reason=%s | skipped", exc)
     return res
