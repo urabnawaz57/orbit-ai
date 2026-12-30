@@ -1407,6 +1407,32 @@ def _self_test() -> None:
         "100% COTTON DYED WOVEN POPLIN FABRIC")
     assert _SI_DESC_SUMMARY.match("Country of Origin: PAKISTAN")
 
+    unitless_weight_rows = (
+        ("Net Wt (KGS) | Gross Wt (KGS) | CBM", "Cotton fabric | 210.00 | 240.00 | 1.25",
+         "210.00", "240.00", "1.25"),
+        ("Description | Net Wt (KGS) | Gross Wt (KGS) | CBM",
+         "Cotton fabric | 5,400.00 | 5,900.00 | 22.00",
+         "5400.00", "5900.00", "22.00"),
+        ("Description | Net Weight | Gross Weight | CBM",
+         "Cotton fabric | 9,200.00 | 9,800.00 | 24.00",
+         "9200.00", "9800.00", "24.00"),
+    )
+    for header, row, net, gross, cbm in unitless_weight_rows:
+        unitless_packing = "PACKING LIST\n%s\n%s\n" % (header, row)
+        unitless_fields = _run(
+            unitless_packing, "PACKING_LIST", False,
+            slot="packing_list")["fields"]
+        assert unitless_fields["net_weight"]["value"] == net, unitless_fields
+        assert unitless_fields["gross_weight"]["value"] == gross, unitless_fields
+        assert unitless_fields["cbm"]["value"] == cbm, unitless_fields
+
+    recovered_weights = _t2_header_weights(
+        {"net_weight": {"value": "9200.00"}},
+        "PACKING LIST\nNet Weight Gross Weight CBM\n"
+        "Cotton fabric 9,200.00 9,800.00 24.00\n",
+        "PACKING_LIST", {"gross_weight"})
+    assert recovered_weights["gross_weight"]["value"] == "9800.00"
+
     for junk in (None, 123, "x", {"text": 5}, {"detection": []}, {"vision_fields": "bad"}):
         out = extract_document(parsed=junk)
         assert isinstance(out, dict) and "fields" in out
@@ -5638,6 +5664,55 @@ def _t2_totals(fields, text, allowed):
     return fields
 
 
+def _t2_header_weights(fields, text, doc_type, allowed):
+    if doc_type != "PACKING_LIST":
+        return fields
+    current_gross = fields.get("gross_weight")
+    if isinstance(current_gross, dict) and current_gross.get("value") not in (None, ""):
+        return fields
+    lines = str(text or "").splitlines()
+    header_rx = (
+        re.compile(r"(?i)\bnet\s*(?:weight|wt\.?)\b"),
+        re.compile(r"(?i)\bgross\s*(?:weight|wt\.?)\b"),
+        re.compile(r"(?i)\b(?:cbm|volume|measurement|m3)\b"),
+    )
+    header_index = None
+    for i, line in enumerate(lines):
+        matches = [rx.search(line) for rx in header_rx]
+        if (all(matches)
+                and matches[0].start() < matches[1].start() < matches[2].start()):
+            header_index = i
+            break
+    net_entry = fields.get("net_weight")
+    current_net = _t2_num(net_entry.get("value")) if isinstance(net_entry, dict) else None
+    if header_index is None and current_net is None:
+        return fields
+    first_line = header_index + 1 if header_index is not None else 0
+    last_line = header_index + 9 if header_index is not None else len(lines)
+    number_rx = re.compile(r"(?<![\w.,])([0-9][0-9,]*(?:\.\d+)?)(?![\w/])")
+    for line in lines[first_line:last_line]:
+        numbers = [_t2_num(match.group(1)) for match in number_rx.finditer(line)]
+        numbers = [number for number in numbers if number is not None]
+        triples = [numbers[-3:]] if current_net is None and len(numbers) >= 3 else [
+            numbers[i:i + 3] for i in range(max(0, len(numbers) - 2))
+            if current_net is not None and abs(numbers[i] - current_net) < 0.01
+        ]
+        candidate = next((triple for triple in triples
+                          if triple[1] >= triple[0] and triple[2] > 0), None)
+        if candidate is None:
+            continue
+        net, gross, cbm = candidate
+        if "gross_weight" not in allowed:
+            return fields
+        fields["gross_weight"] = {
+            "value": "%.2f" % gross, "confidence": C._DIGITAL_CONF,
+            "source": "deterministic:packing-weight-columns",
+            "source_snippet": "%.2f %.2f %.2f" % (net, gross, cbm),
+        }
+        return fields
+    return fields
+
+
 _T2_PREV_EXTRACT = extract_document
 
 
@@ -6311,14 +6386,16 @@ def extract_document(*args, **kwargs):
         parsed = parsed if isinstance(parsed, dict) else {}
         txt = _si_fulltext(parsed, kwargs) or kwargs.get("local_text") or ""
         f = res.get("fields")
-        if isinstance(f, dict) and f and txt:
+        if isinstance(f, dict) and txt:
             dt = str(res.get("document_type") or "UNKNOWN").upper()
             allowed = set(C.allowed_fields(dt)) | set(f) | {
                 "latest_shipment_date", "presentation_days", "issuing_bank", "signed_by"}
-            _si_totals(f, txt, allowed)
-            _si_guards(f, txt, dt, allowed)
-            if dt == "BILL_OF_LADING":
-                _si_bl_invoice_ref(f, txt)
+            _t2_header_weights(f, txt, dt, allowed)
+            if f:
+                _si_totals(f, txt, allowed)
+                _si_guards(f, txt, dt, allowed)
+                if dt == "BILL_OF_LADING":
+                    _si_bl_invoice_ref(f, txt)
     except Exception as exc:
         logger.warning("[extractor] source=shipment-integrity confidence=0.00 decision_reason=%s | skipped", exc)
     return res
