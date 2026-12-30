@@ -11,9 +11,20 @@ from fastapi import (
 )
 from pydantic import BaseModel, Field
 
-from backend.services.document_service import (
-    analyze_document, analyze_multiple, ALLOWED_DOC_TYPES,
-)
+try:
+    from backend.services.document_service import (
+        analyze_document, analyze_multiple, ALLOWED_DOC_TYPES,
+    )
+    _LEGACY_ANALYZER_AVAILABLE = True
+except ModuleNotFoundError as exc:
+    if exc.name != "backend.services.document_service":
+        raise
+    from backend.services.doc_type_detector import _KNOWN
+
+    analyze_document = None
+    analyze_multiple = None
+    ALLOWED_DOC_TYPES = _KNOWN
+    _LEGACY_ANALYZER_AVAILABLE = False
 from backend.services import audit_ai as audit
 from backend.services.report_generator import generate_ai_docs_report
 from backend.services.rate_limit_service import (
@@ -24,7 +35,7 @@ router = APIRouter(prefix="/api/ai-docs", tags=["AI Docs"])
 
 MAX_SIZE_MB = 20
 MAX_SIZE_BYTES = MAX_SIZE_MB * 1024 * 1024
-MAX_FILES = 5
+MAX_FILES = 6
 
 
 class ConfirmRequest(BaseModel):
@@ -41,6 +52,13 @@ def _validate_doc_type(dt: str) -> None:
     if dt not in ALLOWED_DOC_TYPES:
         raise HTTPException(status_code=400,
                             detail="invalid_doc_type: " + str(dt))
+
+
+def _require_legacy_analyzer() -> None:
+    if not _LEGACY_ANALYZER_AVAILABLE:
+        raise HTTPException(
+            status_code=503,
+            detail="legacy AI Docs analysis service is unavailable")
 
 
 def _enforce_rate(user_id: Optional[str], size_bytes: int) -> None:
@@ -81,6 +99,7 @@ async def upload_single(
     x_user_id: Optional[str] = Header(None),
     x_transaction_id: Optional[str] = Header(None),
 ):
+    _require_legacy_analyzer()
     _validate_doc_type(doc_type)
     data = await _read_and_check(file)
     _enforce_rate(x_user_id, len(data))
@@ -100,6 +119,7 @@ async def analyze_multi(
     x_user_id: Optional[str] = Header(None),
     x_transaction_id: Optional[str] = Header(None),
 ):
+    _require_legacy_analyzer()
     if len(files) > MAX_FILES:
         raise HTTPException(status_code=400, detail="too_many_files")
     types = [t.strip() for t in doc_types.split(",") if t.strip()]

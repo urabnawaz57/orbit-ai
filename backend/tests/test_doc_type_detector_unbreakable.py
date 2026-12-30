@@ -102,6 +102,208 @@ class DocumentTypeDetectorAdversarialTests(unittest.TestCase):
             )["detected_type"],
             "CERTIFICATE_OF_ORIGIN")
 
+    def test_insurance_certificate_title_maps_to_insurance_slot(self):
+        text = (
+            "MARINE INSURANCE CERTIFICATE\nPolicy No: MC-2026-001\n"
+            "Insurer: Global Underwriter\nSum Insured: USD 10,000.00\n"
+        )
+        self.assertEqual(detector.classify(text)["detected_type"], "INSURANCE_CERTIFICATE")
+        self.assertEqual(commander.SLOT_EXPECTED["insurance_certificate"],
+                         "INSURANCE_CERTIFICATE")
+
+    def test_insurance_extraction_keeps_coverage_and_policy_fields_separate(self):
+        from backend.services.field_extractors import extract_raw_fields
+
+        fields = extract_raw_fields(
+            "MARINE INSURANCE CERTIFICATE\nPolicy No: MC-2026-001\n"
+            "Insurer: Global Underwriter\nSum Insured: USD 10,000.00\n")
+        self.assertEqual(fields["insurance_policy_number"], "MC-2026-001")
+        self.assertEqual(fields["coverage_amount"], "10,000.00")
+        self.assertEqual(fields["insurer_name"], "Global Underwriter")
+
+    def test_cross_field_stress_keeps_weight_hs_incoterms_and_packages_isolated(self):
+        from backend.services.field_extractors import extract_raw_fields
+
+        weight_fields = extract_raw_fields(
+            "NET WEIGHT: 19850.00 KGS\nContainer No: ABCD1234567\n")
+        self.assertEqual(weight_fields["net_weight"], "19850.00")
+        self.assertNotIn("hs_code", weight_fields)
+
+        invoice_fields = extract_raw_fields(
+            "Incoterms: CIF GOTHENBURG / LC\nBuyer: Nordic Retail Group AB\n")
+        self.assertEqual(invoice_fields["incoterms"], "CIF GOTHENBURG")
+        self.assertNotIn("Nordic Retail Group AB", invoice_fields["incoterms"])
+
+        package_fields = extract_raw_fields("00\nTOTAL\nCARTONS\n500 CARTONS\n")
+        self.assertEqual(package_fields["number_of_packages"], "500")
+
+        transport_fields = extract_raw_fields(
+            "Seal No: CMAU88102\nContainer No: ABCD1234567\n"
+            "Marks & Nos: CARTON 1-10\n")
+        self.assertEqual(transport_fields["seal_number"], "CMAU88102")
+        self.assertEqual(transport_fields["container_number"], "ABCD1234567")
+        self.assertEqual(transport_fields["marks_and_numbers"], "CARTON 1-10")
+
+        party_fields = extract_raw_fields(
+            "Seller: GLOBAL TRADE EXPORTS LTD.\nExporter Ref: EXP-00281\n"
+            "Authorized Signatory: QRS2026\nBuyer: INTERNATIONAL RETAIL LLC\n")
+        self.assertEqual(party_fields["seller_name"], "GLOBAL TRADE EXPORTS LTD")
+        self.assertEqual(party_fields["buyer_name"], "INTERNATIONAL RETAIL LLC")
+        self.assertNotIn("EXP-00281", party_fields["seller_name"])
+
+    def test_customs_and_insurance_critical_discrepancy_checks_are_additive(self):
+        data = {
+            "invoice": {
+                "hs_code": {"value": "1234.56"},
+                "country_of_origin": {"value": "India"},
+                "gross_weight": {"value": "500.00"},
+                "number_of_packages": {"value": "10"},
+                "total_amount": {"value": "1000.00"},
+                "currency": {"value": "USD"},
+                "incoterms": {"value": "CIF London"},
+            },
+            "customs_declaration": {
+                "hs_code": {"value": "1234.57"},
+                "country_of_origin": {"value": "Vietnam"},
+                "gross_weight": {"value": "600.00"},
+                "number_of_packages": {"value": "12"},
+                "customs_value": {"value": "1200.00"},
+                "currency": {"value": "USD"},
+            },
+            "insurance_certificate": {
+                "coverage_amount": {"value": "1000.00"},
+                "currency": {"value": "USD"},
+            },
+        }
+        checks, errors = commander._supplemental_trade_checks(commander._rules_input({
+            slot: {"document_type": slot.upper(), "fields": fields}
+            for slot, fields in data.items()
+        }))
+        critical = {check["code"] for check in checks
+                    if check["status"] == "CRITICAL_FAIL"}
+        self.assertTrue({
+            "RKC_HS_CODE", "RKC_COUNTRY_OF_ORIGIN", "RKC_GROSS_WEIGHT",
+            "RKC_PACKAGE_COUNT", "RKC_CUSTOMS_VALUE", "INSURANCE_110_CIF_CIP",
+        }.issubset(critical))
+        self.assertEqual(len(errors), len(checks))
+
+    def test_insurance_at_110_percent_does_not_fail(self):
+        data = {
+            "invoice": {
+                "total_amount": {"value": "1000.00"},
+                "currency": {"value": "USD"},
+                "incoterms": {"value": "CIP Paris"},
+            },
+            "insurance_certificate": {
+                "coverage_amount": {"value": "1100.00"},
+                "currency": {"value": "USD"},
+            },
+        }
+        checks, errors = commander._supplemental_trade_checks(
+            commander._rules_input({
+                slot: {"fields": fields} for slot, fields in data.items()
+            }))
+        self.assertEqual(checks, [])
+        self.assertEqual(errors, [])
+
+    def test_six_document_customs_batch_routes_and_checks_digital_and_simulated_ocr(self):
+        documents = [
+            ("COMMERCIAL INVOICE\n", "INVOICE", {
+                "hs_code": "1234.56", "country_of_origin": "India",
+                "gross_weight": "500.00", "number_of_packages": "10",
+                "total_amount": "1000.00", "currency": "USD",
+                "incoterms": "CIF London",
+            }),
+            ("PACKING LIST\n", "PACKING_LIST", {
+                "gross_weight": "500.00", "number_of_packages": "10",
+            }),
+            ("OCEAN BILL OF LADING\n", "BILL_OF_LADING", {
+                "container_number": "ABCD1234567", "seal_number": "SEAL-001",
+            }),
+            ("GOODS DECLARATION\n", "CUSTOMS_DECLARATION", {
+                "hs_code": "1234.57", "country_of_origin": "Vietnam",
+                "gross_weight": "600.00", "number_of_packages": "12",
+                "customs_value": "1200.00", "currency": "USD",
+            }),
+            ("CERTIFICATE OF ORIGIN\n", "CERTIFICATE_OF_ORIGIN", {
+                "country_of_origin": "Vietnam",
+            }),
+            ("MARINE INSURANCE CERTIFICATE\n", "INSURANCE_CERTIFICATE", {
+                "insurance_policy_number": "POL-1", "insurer_name": "Global Underwriter",
+                "coverage_amount": "1000.00", "currency": "USD",
+            }),
+        ]
+
+        for simulated_ocr in (False, True):
+            paths = []
+            uploads = []
+            by_text = {}
+            for index, (title, doc_type, values) in enumerate(documents):
+                text = title + f"Document reference: DOC-{index + 1}\n"
+                with tempfile.NamedTemporaryFile(
+                        mode="w", suffix=".txt", encoding="utf-8", delete=False) as file:
+                    file.write(text)
+                    paths.append(file.name)
+                by_text[text] = (doc_type, values)
+                uploads.append({
+                    "document_id": f"auto-{index}",
+                    "path": file.name,
+                    "tag": "auto",
+                    "filename": f"document-{index}.txt",
+                })
+
+            def fake_parse(path, expected_doc_type=""):
+                with open(path, encoding="utf-8") as file:
+                    text = file.read()
+                return {
+                    "text": text,
+                    "mime_type": "text/plain",
+                    "is_scanned": simulated_ocr,
+                    "confidence": 0.99,
+                    "extraction_confidence": 0.99,
+                    "detection": detector.detect(text, expected_doc_type),
+                }
+
+            def fake_extract(**kwargs):
+                doc_type, values = by_text[kwargs["local_text"]]
+                return {
+                    "document_type": doc_type,
+                    "confidence_avg": 0.99,
+                    "fields": {key: {"value": value, "confidence": 0.99}
+                               for key, value in values.items()},
+                    "_slot_mismatch": {"value": False},
+                }
+
+            try:
+                with patch.object(
+                        commander.parser, "extract_text_any", side_effect=fake_parse), \
+                        patch.object(
+                            commander.xpipe, "extract_document", side_effect=fake_extract):
+                    result = commander.analyze_documents(
+                        additional_documents=uploads, purge_temp=False)
+                self.assertEqual(result["documents_count"], 6)
+                self.assertEqual(set(result["extracted"]), {
+                    "invoice", "packing_list", "bill_of_lading", "customs_declaration",
+                    "certificate_of_origin", "insurance_certificate",
+                })
+                self.assertTrue(all(
+                    doc["document_type"] != "UNKNOWN"
+                    for doc in result["extracted"].values()))
+                codes = {check.get("code") for check in result["cross_match"]["checks"]}
+                self.assertTrue({
+                    "RKC_HS_CODE", "RKC_COUNTRY_OF_ORIGIN", "RKC_GROSS_WEIGHT",
+                    "RKC_PACKAGE_COUNT", "RKC_CUSTOMS_VALUE", "RKC_CERTIFICATE_ORIGIN",
+                    "INSURANCE_110_CIF_CIP",
+                }.issubset(codes))
+                self.assertEqual(result["profile"]["transport_mode"], "SEA")
+            finally:
+                for path in paths:
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+                    commander.release_queue(path)
+
     def test_page_two_title_cannot_override_page_one(self):
         text = (
             "Shipment reference: REF-01\nGoods description: machinery\n"

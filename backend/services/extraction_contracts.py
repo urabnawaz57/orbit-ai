@@ -174,6 +174,34 @@ TEXTRACT_QUERIES: Dict[str, List[Tuple[str, str]]] = {
         ("presentation_period", "What is the period for presentation in field 48?"),
         ("issuing_bank", "Which bank issued this credit?"),
     ],
+    "CUSTOMS_DECLARATION": [
+        ("hs_code", "What is the declared HS or tariff code?"),
+        ("customs_value", "What is the customs or assessed value?"),
+        ("country_of_origin", "What is the declared country of origin?"),
+        ("gross_weight", "What is the declared gross weight?"),
+        ("net_weight", "What is the declared net weight?"),
+        ("number_of_packages", "What is the declared number of packages?"),
+        ("goods_description", "What is the declared goods description?"),
+        ("currency", "What is the declared currency?"),
+    ],
+    "CERTIFICATE_OF_ORIGIN": [
+        ("country_of_origin", "What is the certified country of origin?"),
+        ("goods_description", "What is the description of goods?"),
+        ("hs_code", "What is the HS or tariff code?"),
+        ("invoice_number", "What is the referenced invoice number?"),
+    ],
+    "INSURANCE_CERTIFICATE": [
+        ("insurance_policy_number", "What is the insurance policy or certificate number?"),
+        ("insurer_name", "What is the insurer or underwriter name?"),
+        ("coverage_amount", "What is the sum insured or coverage amount?"),
+        ("currency", "What is the currency code?"),
+        ("insurance_ratio", "What is the percentage of the insured amount?"),
+        ("goods_description", "What is the description of insured goods?"),
+        ("invoice_number", "What is the referenced invoice number?"),
+        ("bl_number", "What is the referenced bill of lading number?"),
+        ("awb_number", "What is the referenced air waybill number?"),
+        ("country_of_origin", "What is the country of origin?"),
+    ],
 }
 
 # ------------------------------------------------------------- vocabularies --
@@ -275,14 +303,15 @@ _CNO_RE = re.compile(r"(?i)c\s*/\s*no")
 # --------------------------------------------------------- canonical fields --
 _CANONICAL_FIELDS: Tuple[str, ...] = (
     # references
-    "invoice_number", "bl_number", "lc_number", "awb_number", "mawb_number",
+    "invoice_number", "insurance_policy_number", "bl_number", "lc_number", "awb_number", "mawb_number",
     "hawb_number", "transport_doc_number", "bl_invoice_ref", "tracking_number",
     # dates
     "invoice_date", "packing_date", "bl_date", "clean_on_board_date", "lc_date",
     "expiry_date", "presentation_date", "executed_date", "flight_date",
     "latest_shipment_date",
     # money
-    "total_amount", "lc_amount", "insurance_amount", "freight_amount", "currency",
+    "total_amount", "lc_amount", "insurance_amount", "coverage_amount", "customs_value",
+    "freight_amount", "currency",
     "unit_price", "line_amount",
     # parties
     "seller_name", "buyer_name", "seller_address", "buyer_address", "seller_contact",
@@ -305,7 +334,9 @@ _CANONICAL_FIELDS: Tuple[str, ...] = (
     "number_of_originals", "signed_by", "clean_on_board", "charter_party",
     "endorsement", "amendments",
     # LC instructions
-    "partial_shipment", "transshipment", "insurance_ratio", "presentation_period",
+    "partial_shipment", "transshipment", "insurance_ratio", "insurer_name",
+    "risks_covered", "presentation_period", "declarant", "importer_code",
+    "exporter_code", "origin_criteria", "chamber_of_commerce",
     "form_of_credit", "applicable_rules", "charges",
     # certificates / tax
     "certificate_of_origin", "inspection_certificate", "tax_id", "vat_number",
@@ -342,7 +373,7 @@ _DOC_TYPE_SPECIFIC: Dict[str, Set[str]] = {
     "INVOICE": {
         "seller_address", "buyer_address", "seller_contact", "dimensions",
         "carton_ranges", "freight_amount", "insurance_amount", "insurance_ratio",
-        "amendments",
+        "customs_value", "amendments",
     },
     "PACKING_LIST": {
         "seller_address", "buyer_address", "dimensions", "carton_ranges",
@@ -350,10 +381,20 @@ _DOC_TYPE_SPECIFIC: Dict[str, Set[str]] = {
     "BILL_OF_LADING": set(_TRANSPORT_EXECUTION),
     "AIR_WAYBILL": set(_TRANSPORT_EXECUTION) | {"chargeable_weight", "executed_date",
                                                "flight_date"},
+    "CUSTOMS_DECLARATION": {
+        "customs_value", "importer_code", "exporter_code", "declarant",
+    },
+    "CERTIFICATE_OF_ORIGIN": {"origin_criteria", "chamber_of_commerce"},
     "LETTER_OF_CREDIT": {
         "latest_shipment_date", "presentation_period", "form_of_credit",
         "applicable_rules", "charges", "insurance_amount", "insurance_ratio",
         "amendments", "number_of_originals",
+    },
+    "INSURANCE_CERTIFICATE": {
+        "insurance_policy_number", "insurer_name", "coverage_amount",
+        "insurance_amount", "insurance_ratio", "risks_covered",
+        "currency", "goods_description", "invoice_number",
+        "bl_number", "awb_number", "country_of_origin",
     },
     # C3: an unclassified document must never lose its own fields.
     "UNKNOWN": set(_CANONICAL_FIELDS),
@@ -373,6 +414,11 @@ REQUIRED: Dict[str, List[str]] = {
                     "gross_weight", "executed_date"],
     "LETTER_OF_CREDIT": ["lc_number", "lc_date", "applicant", "beneficiary",
                          "issuing_bank", "lc_amount", "currency", "expiry_date"],
+    "INSURANCE_CERTIFICATE": ["insurance_policy_number", "insurer_name",
+                              "coverage_amount", "currency"],
+    "CUSTOMS_DECLARATION": ["hs_code", "customs_value", "country_of_origin",
+                            "gross_weight", "number_of_packages"],
+    "CERTIFICATE_OF_ORIGIN": ["country_of_origin", "goods_description"],
 }
 _CORE_REQUIRED: List[str] = ["seller_name", "buyer_name", "total_amount", "currency",
                              "port_of_loading", "port_of_discharge", "gross_weight"]
@@ -528,7 +574,9 @@ def _self_test() -> None:
     assert set(_DOC_TYPE_SPECIFIC) >= {"INVOICE", "PACKING_LIST", "BILL_OF_LADING",
                                        "AIR_WAYBILL", "LETTER_OF_CREDIT", "UNKNOWN"}
     assert set(REQUIRED) == {"INVOICE", "PACKING_LIST", "BILL_OF_LADING",
-                             "AIR_WAYBILL", "LETTER_OF_CREDIT"}
+                             "AIR_WAYBILL", "LETTER_OF_CREDIT",
+                             "CUSTOMS_DECLARATION", "CERTIFICATE_OF_ORIGIN",
+                             "INSURANCE_CERTIFICATE"}
     # C1: execution dates/flags never leak onto invoice / packing list / LC.
     for dtype in ("INVOICE", "PACKING_LIST", "LETTER_OF_CREDIT"):
         gate = allowed_fields(dtype)
@@ -586,7 +634,9 @@ def _self_test() -> None:
     # queries cover every gated type and only canonical fields.
     assert QUERIES_FEATURE_TYPES == ["TABLES", "QUERIES"]
     assert set(TEXTRACT_QUERIES) == {"INVOICE", "PACKING_LIST", "BILL_OF_LADING",
-                                     "AIR_WAYBILL", "LETTER_OF_CREDIT"}
+                                     "AIR_WAYBILL", "LETTER_OF_CREDIT",
+                                     "CUSTOMS_DECLARATION", "CERTIFICATE_OF_ORIGIN",
+                                     "INSURANCE_CERTIFICATE"}
     for dtype, pairs in TEXTRACT_QUERIES.items():
         assert pairs, dtype
         for field, question in pairs:

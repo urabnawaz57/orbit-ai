@@ -22,6 +22,7 @@ are unchanged, so a single-file swap restores prior behaviour.
 from __future__ import annotations
 
 import base64
+import asyncio
 import hashlib
 import json
 import logging
@@ -265,7 +266,7 @@ async def analyze_documents_stream(
         try:
             yield _sse({"progress": 10, "message": "Files uploaded. Processing..."})
             # Accepted files are purged; queued/rejected files remain available for review.
-            result = await run_in_threadpool(
+            analysis_task = asyncio.create_task(run_in_threadpool(
                 combined_analysis_service.analyze_documents,
                 invoice_path=temp_paths.get("invoice"),
                 packing_list_path=temp_paths.get("packing_list"),
@@ -277,7 +278,14 @@ async def analyze_documents_stream(
                 disabled_rules=disabled_rules,
                 lc_mode=lc_mode,
                 purge_temp=True,
-            )
+            ))
+            while True:
+                try:
+                    result = await asyncio.wait_for(
+                        asyncio.shield(analysis_task), timeout=12.0)
+                    break
+                except asyncio.TimeoutError:
+                    yield _sse({"progress": 15, "message": "Documents are still being processed."})
             profile = (result or {}).get("profile", {}) or {}
             preserved = set(profile.get("preserved_files") or [])
             _emit(logging.INFO, "commander", float((result or {}).get("confidence", 0.0) or 0.0),

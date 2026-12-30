@@ -38,6 +38,7 @@ ROLLBACK: keep combined_analysis_service.py.bak; single-file swap restores v8.
 from __future__ import annotations
 
 import contextvars
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import logging
@@ -82,6 +83,7 @@ SLOT_EXPECTED: Dict[str, str] = {
     "letter_of_credit": "LETTER_OF_CREDIT",
     "customs_declaration": "CUSTOMS_DECLARATION",
     "certificate_of_origin": "CERTIFICATE_OF_ORIGIN",
+    "insurance_certificate": "INSURANCE_CERTIFICATE",
 }
 _TYPE_SLOT: Dict[str, str] = {v: k for k, v in SLOT_EXPECTED.items()}
 _TRANSPORT_SLOTS = ("bill_of_lading", "air_waybill")
@@ -100,6 +102,15 @@ _TITLE_PHRASES: Dict[str, str] = {
     "LETTER OF_CREDIT": "LETTER_OF_CREDIT", "LETTER OF CREDIT": "LETTER_OF_CREDIT",
     "DOCUMENTARY CREDIT": "LETTER_OF_CREDIT", "SWIFT MT700": "LETTER_OF_CREDIT",
     "MT700": "LETTER_OF_CREDIT",
+    "INSURANCE POLICY / CERTIFICATE": "INSURANCE_CERTIFICATE",
+    "MARINE CARGO INSURANCE CERTIFICATE": "INSURANCE_CERTIFICATE",
+    "MARINE CARGO INSURANCE POLICY": "INSURANCE_CERTIFICATE",
+    "MARINE INSURANCE CERTIFICATE": "INSURANCE_CERTIFICATE",
+    "CARGO INSURANCE CERTIFICATE": "INSURANCE_CERTIFICATE",
+    "INSURANCE CERTIFICATE": "INSURANCE_CERTIFICATE",
+    "MARINE INSURANCE POLICY": "INSURANCE_CERTIFICATE",
+    "CARGO INSURANCE POLICY": "INSURANCE_CERTIFICATE",
+    "INSURANCE POLICY": "INSURANCE_CERTIFICATE",
 }
 # Real input guards (never re-routable).
 _GUARD_RE = re.compile(
@@ -181,6 +192,98 @@ def _rules_input(extracted: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, An
             fields["document_type"] = doc_type
         out[slot] = fields
     return out
+
+
+def _field_value(document: Dict[str, Any], field: str) -> str:
+    entry = document.get(field) or document.get(field.replace("_", " "))
+    if isinstance(entry, dict):
+        entry = entry.get("value")
+    return str(entry).strip() if entry not in (None, "", []) else ""
+
+
+def _decimal_value(value: str) -> Optional[Decimal]:
+    cleaned = re.sub(r"[^0-9.,+-]", "", value or "").replace(",", "")
+    try:
+        return Decimal(cleaned) if cleaned else None
+    except InvalidOperation:
+        return None
+
+
+def _supplemental_trade_checks(data: Dict[str, Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    checks: List[Dict[str, Any]] = []
+    errors: List[Dict[str, Any]] = []
+
+    def fail(code: str, message: str) -> None:
+        check = _guard_check(code, "CRITICAL_FAIL", message)
+        checks.append(check)
+        errors.append({"type": "CRITICAL_FAIL", "field": code, "code": code,
+                       "message": message})
+
+    invoice = data.get("invoice", {})
+    customs = data.get("customs_declaration", {})
+    origin_certificate = data.get("certificate_of_origin", {})
+    insurance = data.get("insurance_certificate", {})
+
+    comparisons = (
+        ("hs_code", "Declared HS code differs from the commercial invoice.", "RKC_HS_CODE"),
+        ("country_of_origin", "Declared country of origin differs from the commercial invoice.",
+         "RKC_COUNTRY_OF_ORIGIN"),
+        ("gross_weight", "Declared gross weight differs from the commercial documents.",
+         "RKC_GROSS_WEIGHT"),
+        ("net_weight", "Declared net weight differs from the commercial documents.",
+         "RKC_NET_WEIGHT"),
+        ("number_of_packages", "Declared package count differs from the commercial documents.",
+         "RKC_PACKAGE_COUNT"),
+    )
+    for field, message, code in comparisons:
+        declared, commercial = _field_value(customs, field), _field_value(invoice, field)
+        if not commercial:
+            commercial = _field_value(data.get("packing_list", {}), field)
+        if not declared or not commercial:
+            continue
+        if field in ("hs_code", "country_of_origin"):
+            same = re.sub(r"[^A-Z0-9]", "", declared.upper()) == \
+                re.sub(r"[^A-Z0-9]", "", commercial.upper())
+        else:
+            left, right = _decimal_value(declared), _decimal_value(commercial)
+            same = left is not None and right is not None and left == right
+        if not same:
+            fail(code, message)
+
+    customs_value = _field_value(customs, "customs_value")
+    invoice_value = _field_value(invoice, "total_amount")
+    left, right = _decimal_value(customs_value), _decimal_value(invoice_value)
+    customs_currency = _field_value(customs, "currency").upper()
+    invoice_currency = _field_value(invoice, "currency").upper()
+    if left is not None and right is not None and customs_currency and \
+            customs_currency == invoice_currency and left != right:
+        fail("RKC_CUSTOMS_VALUE", "Declared customs value differs from the commercial invoice value.")
+
+    certified_origin = _field_value(origin_certificate, "country_of_origin")
+    invoice_origin = _field_value(invoice, "country_of_origin") or \
+        _field_value(customs, "country_of_origin")
+    if certified_origin and invoice_origin and \
+            re.sub(r"[^A-Z0-9]", "", certified_origin.upper()) != \
+            re.sub(r"[^A-Z0-9]", "", invoice_origin.upper()):
+        fail("RKC_CERTIFICATE_ORIGIN",
+             "Certificate of origin differs from the commercial invoice country of origin.")
+
+    terms = _field_value(invoice, "incoterms").upper()
+    if re.search(r"\b(?:CIF|CIP)\b", terms):
+        insured = _field_value(insurance, "coverage_amount") or \
+            _field_value(insurance, "insurance_amount") or \
+            _field_value(invoice, "insurance_amount")
+        total = _field_value(invoice, "total_amount")
+        insured_value, total_value = _decimal_value(insured), _decimal_value(total)
+        insured_currency = _field_value(insurance, "currency").upper()
+        invoice_currency = _field_value(invoice, "currency").upper()
+        if insured_value is not None and total_value is not None and \
+                insured_currency and invoice_currency and insured_currency == invoice_currency and \
+                insured_value < total_value * Decimal("1.10"):
+            fail("INSURANCE_110_CIF_CIP",
+                 "Insurance coverage is below 110% of the commercial invoice value for CIF/CIP.")
+
+    return checks, errors
 
 
 def _get_exec() -> ThreadPoolExecutor:
@@ -430,7 +533,9 @@ def analyze_documents(invoice_path: Optional[str] = None,
                   "awb": "air_waybill", "air_waybill": "air_waybill",
                   "lc": "letter_of_credit", "letter_of_credit": "letter_of_credit",
                   "customs_declaration": "customs_declaration",
-                  "certificate_of_origin": "certificate_of_origin"}
+                  "certificate_of_origin": "certificate_of_origin",
+                  "insurance_certificate": "insurance_certificate",
+                  "insurance": "insurance_certificate"}
     specs: List[Tuple[str, str, str, bool]] = [
         (slot, path, SLOT_EXPECTED[slot], False) for slot, path in paths.items()]
     used: Set[str] = set(paths)
@@ -733,6 +838,9 @@ def analyze_documents(invoice_path: Optional[str] = None,
         cross_res["errors"] = _fix_transport_presence(cross_res.get("errors", []), has_transport, False)
         checks.extend(cross_res.get("checks", []))
         errors.extend(cross_res.get("errors", []))
+        supplemental_checks, supplemental_errors = _supplemental_trade_checks(rules_input)
+        checks.extend(supplemental_checks)
+        errors.extend(supplemental_errors)
 
         cites = _safe_import("rule_citations")
         if cites and hasattr(cites, "cite_for"):

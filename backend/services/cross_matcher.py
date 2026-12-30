@@ -363,7 +363,7 @@ def _present_docs(extracted_data: dict) -> set:
     present = set()
     ignore_keys = {"metadata", "file_name", "page_count", "source", "confidence",
                    "raw_text", "ocr_confidence", "file_size", "upload_time", "doc_type"}
-    for key in ALL_DOCS:
+    for key in ALL_DOCS + ("air_waybill",):
         d = extracted_data.get(key)
         if isinstance(d, dict):
             has_data = False
@@ -417,7 +417,9 @@ def _presentation(d, txt, dest, add):
 
 def _freight(d, txt, dest, add):
     inc = norm(gv(d.get("invoice"), "incoterms"))
-    fr = norm(gv(d.get("bill_of_lading"), "freight_terms"))
+    is_air = "air_waybill" in d and "bill_of_lading" not in d
+    transport = d.get("air_waybill") if is_air else d.get("bill_of_lading")
+    fr = norm(gv(transport, "freight_terms"))
     if not inc or not fr:
         return
     prepaid = {"CIF", "CFR", "CPT", "CIP", "DAP", "DPU", "DDP"}
@@ -429,7 +431,9 @@ def _freight(d, txt, dest, add):
     if expect in fr:
         add("X18_INCOTERMS_FREIGHT", "PASS", f"Incoterm {term} correctly matches freight {fr}.")
     else:
-        add("X18_INCOTERMS_FREIGHT", "CRITICAL_FAIL", f"Incoterm {term} requires {expect} but B/L shows {fr}.")
+        doc_name = "AWB" if is_air else "B/L"
+        add("X18_INCOTERMS_FREIGHT", "CRITICAL_FAIL",
+            f"Incoterm {term} requires {expect} but {doc_name} shows {fr}.")
 
 
 def _line_math(d, txt, dest, add):
@@ -725,12 +729,14 @@ def run_cross_match(extracted_data: dict, all_text: str = "",
             if air_only and rid in {
                     "PRESENCE_BILL_OF_LADING", "PRESENCE_BILL_OF_LADING_SECONDARY",
                     "X05_PRESENTATION_PERIOD", "X12_CONTAINER", "X13_SEAL",
-                    "X14_VESSEL", "X14_VOYAGE", "X18_INCOTERMS_FREIGHT"}:
+                    "X14_VESSEL", "X14_VOYAGE"}:
                 continue
             if rid in disabled and rid not in CORE_RULES:
                 logger.info("[cross] Rule %s disabled by user - skipped", rid)
                 continue
-            scope = RULE_SCOPE.get(rid, ALL_DOCS)
+            scope = (("invoice", "air_waybill")
+                     if rid == "X18_INCOTERMS_FREIGHT" and air_only
+                     else RULE_SCOPE.get(rid, ALL_DOCS))
             avail = tuple(k for k in scope if k in present)
             need = 1 if len(scope) == 1 else (2 if len(scope) >= 3 else len(scope))
             if len(avail) < need:
@@ -2329,7 +2335,6 @@ _S9CM_AIR_FIELDS = ("flight_number", "awb_number", "mawb_number", "hawb_number",
 _S9CM_SEA_RULES = frozenset({
     "PRESENCE_BILL_OF_LADING", "PRESENCE_BILL_OF_LADING_SECONDARY",
     "X12_CONTAINER", "X13_SEAL", "X14_VESSEL", "X14_VOYAGE", "X05_PRESENTATION_PERIOD",
-    "X18_INCOTERMS_FREIGHT",
 })
 _S9CM_AIR_TEXT_RE = _s9cm_re.compile(
     r"(?i)\bAIR\s*WAYBILL\b|\bAIRWAY\s+BILL\b|\bMAWB\b|\bHAWB\b|"

@@ -88,7 +88,7 @@ _iso6346_ok = C.iso6346_ok
 _entity_name = X.entity_name
 entity_name = X.entity_name
 
-_AMOUNT_FIELDS = frozenset({"total_amount", "lc_amount", "insurance_amount",
+_AMOUNT_FIELDS = frozenset({"total_amount", "lc_amount", "insurance_amount", "coverage_amount",
                             "freight_amount", "unit_price", "line_amount"})
 _DATE_FIELDS = frozenset({"invoice_date", "packing_date", "bl_date", "lc_date",
                           "expiry_date", "presentation_date", "clean_on_board_date",
@@ -821,10 +821,6 @@ def _self_test() -> None:
         assert isinstance(out, dict) and "fields" in out and "_verification" in out
     print("extraction_pipeline self-test OK")
 
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    _self_test()
 
 # -- table-fix v5: universal aliases + single-source provenance + PL/INV bridge --
 _AIR_HINTS = ("airport_of_departure", "airport_of_destination", "flight_number",
@@ -6075,6 +6071,16 @@ def _si_num(tok):
         return None
 
 
+def _si_total_packages(text):
+    pattern = re.compile(
+        r"(?im)^\s*(?:grand\s+)?total\s+"
+        r"(?:no\.?\s+of\s+|number\s+of\s+)?"
+        r"(?:packages?|pkgs?|cartons?|ctns?|boxes?|bales?|pallets?|crates?)"
+        r"\s*[:\-]?\s*([\d,]+)\b")
+    matches = list(pattern.finditer(str(text or "")))
+    return str(int(matches[-1].group(1).replace(",", ""))) if matches else None
+
+
 def _si_totals(fields, text, allowed):
     last = None
     for page in _si_pages(text):
@@ -6111,6 +6117,9 @@ def _si_totals(fields, text, allowed):
             pass
         if m:
             vals[fld] = "%.2f" % _si_num(m.group(1))
+    total_packages = _si_total_packages(text)
+    if total_packages is not None:
+        vals["number_of_packages"] = total_packages
     for fld, v in vals.items():
         if fld in allowed and str((fields.get(fld) or {}).get("value")) != v:
             fields[fld] = {"value": v, "confidence": C._DIGITAL_CONF,
@@ -6119,14 +6128,16 @@ def _si_totals(fields, text, allowed):
 
 
 def _si_guards(fields, text, doc_type, allowed):
+    total_packages = _si_total_packages(text)
     pkg = _SI_PKG.search(text)
-    if pkg:
-        v = str(int(_si_num(pkg.group(1))))
+    if total_packages is not None or pkg:
+        v = total_packages or str(int(_si_num(pkg.group(1))))
         cur = str((fields.get("number_of_packages") or {}).get("value") or "")
         if cur != v and "number_of_packages" in allowed:
             fields["number_of_packages"] = {"value": v, "confidence": C._DIGITAL_CONF,
                                             "source": "deterministic:pkg-integrity",
-                                            "source_snippet": pkg.group(0)[:120]}
+                                            "source_snippet": ("TOTAL PACKAGES: " + v) if total_packages
+                                            else pkg.group(0)[:120]}
     wt_digits = {re.sub(r"\D", "", m.group(1)) for m in _SI_WT.finditer(text)}
     hs = str((fields.get("hs_code") or {}).get("value") or "")
     if hs and re.sub(r"\D", "", hs) in wt_digits:
@@ -6201,4 +6212,9 @@ def extract_document(*args, **kwargs):
     except Exception as exc:
         logger.warning("[extractor] source=shipment-integrity confidence=0.00 decision_reason=%s | skipped", exc)
     return res
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    _self_test()
 

@@ -26,7 +26,7 @@ class DetectorResult(TypedDict):
 
 _PRIORITY: Tuple[str, ...] = ("BILL_OF_LADING", "AIR_WAYBILL", "LETTER_OF_CREDIT",
                               "CUSTOMS_DECLARATION", "CERTIFICATE_OF_ORIGIN",
-                              "PACKING_LIST", "INVOICE")
+                              "INSURANCE_CERTIFICATE", "PACKING_LIST", "INVOICE")
 _KNOWN = frozenset(_PRIORITY)
 _TITLE_W = 6.0
 _MIN_BODY = 2.0
@@ -69,6 +69,16 @@ _TITLE_PHRASES: Dict[str, str] = {
     "COUNTRY OF ORIGIN CERTIFICATE": "CERTIFICATE_OF_ORIGIN",
     "PREFERENTIAL CERTIFICATE OF ORIGIN": "CERTIFICATE_OF_ORIGIN",
     "ORIGIN CERTIFICATE": "CERTIFICATE_OF_ORIGIN",
+    "INSURANCE POLICY / CERTIFICATE": "INSURANCE_CERTIFICATE",
+    "INSURANCE POLICY/CERTIFICATE": "INSURANCE_CERTIFICATE",
+    "MARINE CARGO INSURANCE CERTIFICATE": "INSURANCE_CERTIFICATE",
+    "MARINE CARGO INSURANCE POLICY": "INSURANCE_CERTIFICATE",
+    "MARINE INSURANCE CERTIFICATE": "INSURANCE_CERTIFICATE",
+    "CARGO INSURANCE CERTIFICATE": "INSURANCE_CERTIFICATE",
+    "INSURANCE CERTIFICATE": "INSURANCE_CERTIFICATE",
+    "MARINE INSURANCE POLICY": "INSURANCE_CERTIFICATE",
+    "CARGO INSURANCE POLICY": "INSURANCE_CERTIFICATE",
+    "INSURANCE POLICY": "INSURANCE_CERTIFICATE",
 }
 
 _HEADER_TITLE_RULES: Tuple[Tuple[str, re.Pattern], ...] = (
@@ -89,6 +99,12 @@ _HEADER_TITLE_RULES: Tuple[Tuple[str, re.Pattern], ...] = (
         r"\b(?:PREFERENTIAL\s+CERTIFICATE\s+OF\s+ORIGIN|"
         r"COUNTRY\s+OF\s+ORIGIN\s+CERTIFICATE|CERTIFICATE\s+OF\s+ORIGIN|"
         r"ORIGIN\s+CERTIFICATE)\b", re.I)),
+    ("INSURANCE_CERTIFICATE", re.compile(
+        r"\b(?:MARINE\s+CARGO\s+INSURANCE\s+(?:CERTIFICATE|POLICY)|"
+        r"INSURANCE\s+POLICY\s*/?\s*CERTIFICATE|MARINE\s+INSURANCE\s+"
+        r"CERTIFICATE|CARGO\s+INSURANCE\s+CERTIFICATE|MARINE\s+INSURANCE\s+"
+        r"POLICY|CARGO\s+INSURANCE\s+POLICY|INSURANCE\s+CERTIFICATE|"
+        r"INSURANCE\s+POLICY)\b", re.I)),
     ("BILL_OF_LADING", re.compile(
         r"\b(?:NEGOTIABLE\s+OCEAN\s+BILL\s+OF\s+LADING|OCEAN\s+BILL\s+OF\s+LADING|"
         r"MARINE\s+BILL\s+OF\s+LADING|COMBINED\s+TRANSPORT\s+BILL\s+OF\s+LADING|"
@@ -212,7 +228,8 @@ _PAGE_TWO_MARKER_RE = re.compile(r"(?im)^\s*(?:={3,}\s*)?PAGE\s*2\b[^\n]*$")
 _TITLE_FIELD_RE = re.compile(
     r"^\s*(?:(?:(?:COMMERCIAL|TAX|EXPORT|PROFORMA|FINAL)\s+)?INVOICE|"
     r"PACKING\s+LIST|AIR\s+WAY\s*BILL|BILL\s+OF\s+LADING|LETTER\s+OF\s+CREDIT|"
-    r"OCEAN\s+BILL\s+OF\s+LADING|MAWB|HAWB|B/?L)\s*(?:NO|NUMBER|REF|REFERENCE)\b", re.I)
+    r"OCEAN\s+BILL\s+OF\s+LADING|INSURANCE\s+(?:POLICY|CERTIFICATE)|"
+    r"MAWB|HAWB|B/?L)\s*(?:NO|NUMBER|REF|REFERENCE)\b", re.I)
 _SHORT_AWB_TITLE_RE = re.compile(r"^\s*(?:MAWB|HAWB)(?:\s*[:#]\s*[A-Z0-9/-]+)?\s*$", re.I)
 
 
@@ -297,6 +314,12 @@ _STRUCTURAL_MARKERS: Dict[str, Tuple[Tuple[float, re.Pattern], ...]] = {
         (2, r"\bCHAMBER\s+OF\s+COMMERCE\b"),
         (2, r"\bCERTIFY\s+THAT\s+THE\s+GOODS\b"), (2, r"\bORIGIN\s+CRITERIA\b"),
         (1, r"\bCOUNTRY\s+OF\s+ORIGIN\b"))),
+    "INSURANCE_CERTIFICATE": tuple((weight, re.compile(pattern, re.I)) for weight, pattern in (
+        (2, r"\b(?:POLICY|CERTIFICATE)\s+(?:NO|NUMBER|REF)\b"),
+        (2, r"\b(?:INSURED|COVERED)\s+AMOUNT\b|\bSUM\s+INSURED\b"),
+        (2, r"\bINSURER\b|\bUNDERWRITER\b|\bINSURANCE\s+COMPANY\b"),
+        (1, r"\bMARINE\s+RISKS?\b|\bCARGO\s+INSURANCE\b"),
+        (1, r"\bINSTITUTE\s+CARGO\s+CLAUSES?\b"))),
 }
 _LC_TAGS = ("40A", "20", "31C", "31D", "32B", "44E", "44F", "45A", "46A", "48")
 _LC_WORD_MARKERS = tuple(re.compile(p, re.I) for p in (
@@ -357,10 +380,10 @@ def _decide(titles: Dict[str, int], body: Dict[str, float], joined: str) -> Tupl
     }
     minimum = {"INVOICE": 3, "PACKING_LIST": 4, "AIR_WAYBILL": 4,
                "BILL_OF_LADING": 4, "CUSTOMS_DECLARATION": 4,
-               "CERTIFICATE_OF_ORIGIN": 3}
+               "CERTIFICATE_OF_ORIGIN": 3, "INSURANCE_CERTIFICATE": 4}
     minimum_markers = {"INVOICE": 2, "PACKING_LIST": 3, "AIR_WAYBILL": 3,
                        "BILL_OF_LADING": 3, "CUSTOMS_DECLARATION": 3,
-                       "CERTIFICATE_OF_ORIGIN": 3}
+                       "CERTIFICATE_OF_ORIGIN": 3, "INSURANCE_CERTIFICATE": 3}
     eligible = [(count, doc_type) for doc_type, count in body.items()
                 if count >= minimum.get(doc_type, 3)
                 and marker_counts.get(doc_type, 0) >= minimum_markers.get(doc_type, 3)]
@@ -412,6 +435,10 @@ def detect(text: str, expected_type: str) -> DetectorResult:
             return from_type("UNKNOWN", expected, _CONF_UNKNOWN, [], f"invalid slot '{expected_type}'")
         unique, joined = _prepare(text)
         best, conf, sig, reason = _decide(_titles(unique, text), _body(joined), joined)
+        if best == "UNKNOWN" and expected:
+            best, conf = expected, 0.60
+            sig = list(sig) + [f"selected-slot-fallback:{expected}"]
+            reason = "selected document type used because content evidence was insufficient"
         res = from_type(best, expected, conf, sig, f"line-title + dedup body evidence: {reason}")
         res["content_confidence"] = round(conf, 2)
         res["suggested_slot"] = best if best != "UNKNOWN" else ""

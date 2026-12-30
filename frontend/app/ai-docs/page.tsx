@@ -5,7 +5,7 @@ import { createBrowserClient } from "@supabase/ssr";
 import CombinedAnalysisPanel from "@/components/CombinedAnalysisPanel";
 
 type Status = "idle" | "uploading" | "success" | "error";
-type DocTag = "invoice" | "packing_list" | "bl" | "awb" | "lc" | "customs_declaration" | "certificate_of_origin" | "auto";
+type DocTag = "invoice" | "packing_list" | "bl" | "awb" | "lc" | "customs_declaration" | "certificate_of_origin" | "insurance_certificate" | "auto";
 
 interface UploadedFile {
   id: string;
@@ -23,6 +23,7 @@ const TAG_LABEL: Record<DocTag, string> = {
   lc: "Letter of Credit (L/C)",
   customs_declaration: "Goods Declaration (GD)",
   certificate_of_origin: "Certificate of Origin",
+  insurance_certificate: "Insurance Policy / Certificate",
   auto: "Auto-Detect",
 };
 const TAG_BADGE: Record<DocTag, string> = {
@@ -33,9 +34,10 @@ const TAG_BADGE: Record<DocTag, string> = {
   lc: "bg-amber-50 text-amber-700 border-amber-200",
   customs_declaration: "bg-orange-50 text-orange-700 border-orange-200",
   certificate_of_origin: "bg-teal-50 text-teal-700 border-teal-200",
+  insurance_certificate: "bg-rose-50 text-rose-700 border-rose-200",
   auto: "bg-slate-50 text-slate-700 border-slate-200",
 };
-const TAG_OPTIONS: DocTag[] = ["invoice", "packing_list", "bl", "awb", "lc", "customs_declaration", "certificate_of_origin", "auto"];
+const TAG_OPTIONS: DocTag[] = ["invoice", "packing_list", "bl", "awb", "lc", "customs_declaration", "certificate_of_origin", "insurance_certificate", "auto"];
 const MAX_FILES = 6;
 const MIN_FILES = 3;
 
@@ -49,6 +51,7 @@ function detectTag(name: string): DocTag {
   if (n.includes("air waybill") || n.includes("airwaybill") || /(^|[^a-z])awb([^a-z]|$)/.test(n)) return "awb";
   if (n.includes("bill of lading") || /(^|[^a-z])(bl|bol)([^a-z]|$)/.test(n)) return "bl";
   if (n.includes("certificate of origin") || /(^|[^a-z])coo([^a-z]|$)/.test(n)) return "certificate_of_origin";
+  if (n.includes("insurance") || n.includes("marine cover") || n.includes("cargo cover")) return "insurance_certificate";
   if (n.includes("goods declaration") || n.includes("customs declaration") || /(^|[^a-z])gd([^a-z]|$)/.test(n)) return "customs_declaration";
   return "auto";
 }

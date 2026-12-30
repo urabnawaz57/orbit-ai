@@ -595,7 +595,7 @@ def extract_text_any(path: str, expected_doc_type: Optional[str] = None) -> Dict
 def _self_test() -> None:
     """Offline tests: hook reserve, separate pools, ctx propagation, HTML, caps."""
     import tempfile
-    global _ENGINES
+    global _ENGINES, _pdf_meta
     inv = ("COMMERCIAL INVOICE\nINVOICE NO: APEX-2026-1142\nINVOICE DATE: 2026-11-15\n"
            "SELLER: APEX TRADING LTD\nBUYER: GLOBAL IMPORTS INC\nTOTAL AMOUNT: 185700.00\n"
            "CURRENCY: USD\nHS CODE: 847130\nINCOTERMS: CIF\nCOUNTRY OF ORIGIN: CHINA\n"
@@ -607,6 +607,7 @@ def _self_test() -> None:
                              "source": "aws_textract", "source_snippet": "INVOICE NO: APEX-1"}}
     orig_engines, orig_meta = _ENGINES, _pdf_meta
     orig_hook = _vx.extract_fields_vision_once if _vx else None
+    _pdf_meta = lambda _data: (1, False)
     tmp: List[str] = []
 
     def _mk(suffix: str, data: bytes) -> str:

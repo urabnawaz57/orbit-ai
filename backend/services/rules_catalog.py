@@ -1353,11 +1353,6 @@ def _self_test() -> None:
     print("rules_catalog self-test OK")
 
 
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    _self_test()
-
-
 # -- air transport gate v1: sea-only rules never fire on an AIR shipment --
 _AIR_SEA_CODES = {
     "PRESENCE_BILL_OF_LADING", "PRESENCE_BILL_OF_LADING_SECONDARY",
@@ -2246,4 +2241,9 @@ def run_catalog_checks(data, all_text="", lc_on=True, disabled=None, **kwargs):
         return out
     except Exception:
         return res
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    _self_test()
 

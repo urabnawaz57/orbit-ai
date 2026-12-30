@@ -101,7 +101,8 @@ _BUYER_LABELS = (
     r"BILL\s+TO|SOLD\s+TO|RECEIVER|BUYER|IMPORTER")
 _NUMERIC_FIELDS = frozenset({
     "gross_weight", "net_weight", "chargeable_weight", "cbm", "total_amount", "lc_amount",
-    "unit_price", "line_amount", "quantity", "number_of_packages", "insurance_amount"})
+    "unit_price", "line_amount", "quantity", "number_of_packages", "insurance_amount",
+    "coverage_amount", "customs_value"})
 _PLACE = {"ZURICH", "SWITZERLAND", "GENEVA", "BASEL", "LAUSANNE", "BERN", "ROTTERDAM",
           "AMSTERDAM", "NETHERLANDS", "HOLLAND"}
 _SUFFIX = {"LTD", "LIMITED", "INC", "INCORPORATED", "LLC", "LLP", "GMBH", "MBH", "AG", "SE",
@@ -248,7 +249,8 @@ def canonicalize_value(field: str, val: Any) -> Optional[str]:
     elif field == "vessel_name":
         v = N.strip_clause(v)
     elif field in ("total_amount", "lc_amount", "unit_price", "line_amount",
-                   "insurance_amount", "freight_amount"):
+                   "insurance_amount", "coverage_amount", "customs_value",
+                   "freight_amount"):
         v = _CUR_PREFIX_RE.sub("", v).strip()
     elif field in C._PARTY_FIELDS:
         v = entity_name(v)
@@ -712,6 +714,10 @@ def extract_raw_fields(text: str) -> Dict[str, str]:
                   r"(?![A-Za-z])[^|\d\n]{0,20}([0-9][0-9,]*\.?[0-9]{0,2})", expanded)
     if m:
         put("total_amount", m.group(1))
+    m = re.search(r"(?i)(?:CUSTOMS|ASSESSED|DECLARED\s+CUSTOMS)\s+VALUE"
+                  r"[^|\d\n]{0,20}([0-9][0-9,]*\.?[0-9]{0,2})", expanded)
+    if m:
+        put("customs_value", m.group(1))
     m = re.search(r"(?i)(?:LC|L/C)\s+(?:AMOUNT|VALUE)[^|\d\n]{0,20}([0-9][0-9,]*\.?[0-9]{0,2})", expanded)
     if m:
         put("lc_amount", m.group(1))
@@ -747,6 +753,19 @@ def extract_raw_fields(text: str) -> Dict[str, str]:
                   r"([0-9][0-9,]*\.?[0-9]{0,2})", expanded)
     if m:
         put("insurance_amount", m.group(1))
+        put("coverage_amount", m.group(1))
+    m = re.search(r"(?i)(?:SUM\s+INSURED|COVERAGE\s+AMOUNT|AMOUNT\s+INSURED|"
+                  r"INSURED\s+AMOUNT)[^|\d\n]{0,20}([0-9][0-9,]*\.?[0-9]{0,2})", expanded)
+    if m:
+        put("coverage_amount", m.group(1))
+    put("insurance_policy_number",
+        _grab(expanded, r"(?:POLICY|CERTIFICATE)\s*(?:NO\.?|NUMBER|REF(?:ERENCE)?)",
+              cut_label=True))
+    put("insurer_name", _grab(expanded,
+        r"(?:INSURER|UNDERWRITER|INSURANCE\s+COMPANY)", cut_label=True))
+    put("risks_covered", _grab(expanded,
+        r"(?:RISKS?\s+COVERED|COVERAGE\s+CLAUSES?|INSTITUTE\s+CARGO\s+CLAUSES?)",
+        cut_label=True, join=2))
     m = re.search(r"(?i)INSUR(?:ANCE|ED)\s+(?:COVER|RATIO)[^|\d\n]{0,10}(\d{2,3})\s*%", expanded)
     if m:
         put("insurance_ratio", m.group(1))
@@ -1099,6 +1118,23 @@ def extract_raw_fields(text):
 
 def clean_incoterms(text):
     """v7: preserve the named place (FOB SHANGHAI) even before ', INCOTERMS 2020'."""
+    labeled = re.search(
+        r"(?i)(?:INCOTERMS?|TERMS\s+OF\s+DELIVERY)\s*[:\-]\s*([^\r\n]*)",
+        str(text or ""))
+    if labeled:
+        value = labeled.group(1).strip()
+        value = re.split(
+            r"(?i)\s*/\s*(?:CAD|LC|TT|T/T|CASH|OPEN\s+ACCOUNT)\b|"
+            r"\s+(?:BUYER|APPLICANT|CONSIGNEE|SOLD\s+TO|BILL\s+TO)\b|"
+            r"\s*,?\s*INCOTERMS?\b",
+            value, maxsplit=1)[0].strip(" ,;.")
+        anchored = re.match(
+            r"(?i)^(EXW|FCA|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b(?:\s+(.*))?$",
+            value)
+        if anchored:
+            place = re.sub(r"[\u00AE\u00A9@]", " ", anchored.group(2) or "").strip()
+            return f"{anchored.group(1).upper()} {place}".strip()
+        return None
     m = re.search(r"(?i)\b(EXW|FCA|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b\s*"
                   r"([A-Za-z][A-Za-z0-9\s.',\-]{2,40}?)?\s*,?\s*(?:INCOTERMS|\n|$)", text)
     if not m:

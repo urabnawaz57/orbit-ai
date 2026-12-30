@@ -11,5 +11,5 @@ def validate_env():
         if not os.getenv(var):
             missing.append(var)
     if missing:
-        logger.warning(f"MUSSING ENV VARS: {missing")
+        logger.warning("MISSING ENV VARS: %s", missing)
         # Do not crash for local testing, but in production use sys.exit(1)
