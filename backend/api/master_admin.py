@@ -1,41 +1,50 @@
-import os, logging
-from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, HTTPException, Header, BackgroundTasks
+import logging
+from datetime import datetime, timezone
+from fastapi import APIRouter, HTTPException, Request, BackgroundTasks
 from pydantic import BaseModel
 from typing import Optional
 from backend.services import database_service
+from backend.api.admin_auth import verify_admin_session
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-KEY = os.getenv("ORBIT_ADMIN_PASSWORD", "OrbitMaster@2026!")
-PLANS = {"free": (50, None), "basic": (150, 30), "pro": (400, 30),
-         "business": (1000, 30), "annual_pro": (4800, 365)}
+PLANS = {
+    "free_trial": 15, "starter_pack": 50, "standard_pack": 150,
+    "business_pro": 400, "clearing_agency": 1000,
+    "annual_corporate": 3000, "annual_enterprise": 6000,
+}
 
 def sb():
     c = database_service.get_supabase_client()
     if not c: raise HTTPException(500, "DB unavailable")
     return c
 
-def auth(k):
-    if k != KEY: raise HTTPException(403, "Master key required.")
+def auth(request: Request):
+    return verify_admin_session(request)
 
 def _q(qb):
-    try: return qb.execute().data or []
-    except Exception as e: logger.error(f"master_admin query failed: {e}"); return []
+    try:
+        return qb.execute().data or []
+    except Exception as e:
+        logger.exception("master_admin query failed")
+        raise HTTPException(status_code=503, detail="Admin data service unavailable.") from e
 
 def _count(qb):
-    try: return qb.execute().count or 0
-    except Exception: return 0
+    try:
+        return qb.execute().count or 0
+    except Exception as e:
+        logger.exception("master_admin count query failed")
+        raise HTTPException(status_code=503, detail="Admin data service unavailable.") from e
 
 @router.get("/overview")
-async def overview(x_admin_key: str = Header(None)):
-    auth(x_admin_key); c = sb()
+async def overview(request: Request):
+    auth(request); c = sb()
     users = _q(c.table("users").select(
         "id,email,full_name,company_name,plan,status,is_blocked,blocked_reason,"
         "scans_used,scans_limit,created_at,last_login,role,subscription_end_date"
     ).order("created_at", desc=True))
     trades = _count(c.table("global_trade_intelligence").select("id", count="exact"))
-    pend = _count(c.table("payments").select("id", count="exact").eq("status", "Pending"))
+    pend = _count(c.table("payment_requests").select("id", count="exact").eq("status", "pending"))
     threads = _count(c.table("support_threads").select("id", count="exact").eq("status", "open"))
     active = sum(1 for u in users if not u.get("is_blocked"))
     blocked = sum(1 for u in users if u.get("is_blocked"))
@@ -43,16 +52,16 @@ async def overview(x_admin_key: str = Header(None)):
                       "trades": trades, "pending": pend, "openThreads": threads}, "users": users}
 
 @router.get("/users")
-async def users(x_admin_key: str = Header(None)):
-    auth(x_admin_key); return {"users": _q(sb().table("users").select("*").order("created_at", desc=True))}
+async def users(request: Request):
+    auth(request); return {"users": _q(sb().table("users").select("*").order("created_at", desc=True))}
 
 class BlockReq(BaseModel):
     blocked: bool
     reason: Optional[str] = ""
 
 @router.post("/users/{uid}/block")
-async def block(uid: str, r: BlockReq, x_admin_key: str = Header(None)):
-    auth(x_admin_key)
+async def block(uid: str, r: BlockReq, request: Request):
+    auth(request)
     sb().table("users").update({"is_blocked": r.blocked,
         "blocked_reason": r.reason if r.blocked else None,
         "blocked_at": datetime.now(timezone.utc).isoformat() if r.blocked else None}).eq("id", uid).execute()
@@ -64,27 +73,29 @@ class PlanReq(BaseModel):
     reset_used: bool = True
 
 @router.post("/users/{uid}/plan")
-async def plan(uid: str, r: PlanReq, x_admin_key: str = Header(None)):
-    auth(x_admin_key)
-    limit, days = PLANS.get(r.plan, (50, None))
+async def plan(uid: str, r: PlanReq, request: Request):
+    auth(request)
+    if r.plan not in PLANS:
+        raise HTTPException(422, "Unknown credit plan.")
+    limit = PLANS[r.plan]
     if r.scans_limit is not None: limit = r.scans_limit
     payload = {"plan": r.plan, "scans_limit": limit, "status": "Active",
-               "subscription_end_date": (datetime.now(timezone.utc) + timedelta(days=days)).isoformat() if days else None}
+               "subscription_end_date": None}
     if r.reset_used: payload["scans_used"] = 0
     sb().table("users").update(payload).eq("id", uid).execute()
     return {"ok": True}
 
 @router.get("/trades")
-async def trades(x_admin_key: str = Header(None)):
-    auth(x_admin_key); c = sb()
+async def trades(request: Request):
+    auth(request); c = sb()
     rows = _q(c.table("global_trade_intelligence").select("*").order("created_at", desc=True).limit(300))
     umap = {u["id"]: u.get("email") for u in _q(c.table("users").select("id,email"))}
     for r in rows: r["user_email"] = umap.get(r.get("user_id"), "unknown")
     return {"trades": rows}
 
 @router.get("/support/threads")
-async def threads(x_admin_key: str = Header(None)):
-    auth(x_admin_key); c = sb()
+async def threads(request: Request):
+    auth(request); c = sb()
     th = _q(c.table("support_threads").select("*").order("last_message_at", desc=True))
     umap = {u["id"]: (u.get("full_name") or u.get("email")) for u in _q(c.table("users").select("id,email,full_name"))}
     for t in th:
@@ -94,9 +105,17 @@ async def threads(x_admin_key: str = Header(None)):
     return {"threads": th}
 
 @router.get("/support/threads/{tid}/messages")
-async def messages(tid: str, x_admin_key: str = Header(None)):
-    auth(x_admin_key); c = sb()
+async def messages(tid: str, request: Request):
+    auth(request); c = sb()
     msgs = _q(c.table("support_messages").select("*").eq("thread_id", tid).order("created_at"))
+    for msg in msgs:
+        path = msg.get("attachment_path")
+        if path:
+            try:
+                signed = c.storage.from_("support-attachments").create_signed_url(path, 3600)
+                msg["attachment_url"] = signed.get("signedURL") or signed.get("signed_url")
+            except Exception as exc:
+                logger.warning("Support image URL could not be signed: %s", exc)
     try: c.table("support_threads").update({"unread_admin": 0}).eq("id", tid).execute()
     except Exception: pass
     return {"messages": msgs}
@@ -105,23 +124,34 @@ class ReplyReq(BaseModel):
     body: str
 
 @router.post("/support/threads/{tid}/reply")
-async def reply(tid: str, r: ReplyReq, x_admin_key: str = Header(None)):
-    auth(x_admin_key); c = sb()
+async def reply(tid: str, r: ReplyReq, request: Request):
+    auth(request); c = sb()
     c.table("support_messages").insert({"thread_id": tid, "sender": "admin", "body": r.body}).execute()
-    th = _q(c.table("support_threads").select("unread_user").eq("id", tid)) or [{}]
+    th = _q(c.table("support_threads").select("user_id,unread_user").eq("id", tid)) or [{}]
     c.table("support_threads").update({"unread_user": (th[0].get("unread_user") or 0) + 1,
         "last_message_at": datetime.now(timezone.utc).isoformat()}).eq("id", tid).execute()
+    _notify(c, th[0].get("user_id"), "support_reply", "New support reply", r.body)
     return {"ok": True}
 
 @router.get("/payments")
-async def payments(x_admin_key: str = Header(None)):
-    auth(x_admin_key); c = sb()
-    rows = _q(c.table("payments").select("*").order("created_at", desc=True))
+async def payments(request: Request):
+    auth(request); c = sb()
+    rows = _q(c.table("payment_requests").select("*").order("created_at", desc=True))
     umap = {u["id"]: u.get("email") for u in _q(c.table("users").select("id,email"))}
     for r in rows:
         if r.get("user_id"): r["user_email"] = umap.get(r.get("user_id"), r.get("user_email", "unknown"))
         r.setdefault("plan_name", str(r.get("plan_id", "")).title())
-        r.setdefault("screenshot", r.get("screenshot_url", ""))
+        stored_path = str(r.get("screenshot_url") or "")
+        if stored_path.startswith("payment-proofs/"):
+            try:
+                signed = c.storage.from_("payment-proofs").create_signed_url(
+                    stored_path.removeprefix("payment-proofs/"), 3600)
+                r["screenshot"] = signed.get("signedURL") or signed.get("signed_url") or ""
+            except Exception as exc:
+                logger.warning("Payment screenshot URL could not be signed: %s", exc)
+                r["screenshot"] = ""
+        else:
+            r["screenshot"] = stored_path
     return {"payments": rows}
 
 class NoteReq(BaseModel):
@@ -135,35 +165,28 @@ def _notify(c, user_id, kind, title, body):
     except Exception as e: logger.warning(f"notify failed: {e}")
 
 @router.post("/payments/{pid}/approve")
-async def approve(pid: str, background_tasks: BackgroundTasks, x_admin_key: str = Header(None)):
-    auth(x_admin_key); c = sb()
-    pr = _q(c.table("payments").select("*").eq("id", pid))
-    if not pr: raise HTTPException(404, "Payment not found")
-    p = pr[0]
-    if (p.get("status") or "").lower() != "pending": raise HTTPException(400, "Payment already processed")
-    user_id = p.get("user_id"); user_email = p.get("user_email")
-    plan_id = str(p.get("plan_id", "free")).lower()
-    limit, days = PLANS.get(plan_id, (50, None))
-    if not user_id and user_email:
-        u = _q(c.table("users").select("id").eq("email", user_email).limit(1))
-        if u: user_id = u[0]["id"]
-    if not user_id: raise HTTPException(404, "User not found for this payment")
-    c.table("users").update({"plan": plan_id, "scans_limit": limit, "scans_used": 0, "status": "Active",
-        "subscription_end_date": (datetime.now(timezone.utc) + timedelta(days=days)).isoformat() if days else None
-    }).eq("id", user_id).execute()
-    c.table("payments").update({"status": "Approved", "reviewed_at": datetime.now(timezone.utc).isoformat()}).eq("id", pid).execute()
-    background_tasks.add_task(_notify, c, user_id, "approval", f"Package Approved: {plan_id}",
-        f"Your {plan_id} plan is active for {days or 'lifetime'} days. Quota: {limit} scans.")
-    return {"ok": True}
+async def approve(pid: str, request: Request):
+    auth(request); c = sb()
+    try:
+        result = c.rpc("approve_payment_request", {"p_payment_id": pid}).execute()
+    except Exception as exc:
+        logger.exception("Atomic payment approval failed")
+        raise HTTPException(409, "Payment approval failed; the request was not changed.") from exc
+    data = result.data or {}
+    if isinstance(data, list):
+        data = data[0] if data else {}
+    if not data.get("ok"):
+        raise HTTPException(409, "Payment approval failed; the request was not changed.")
+    return data
 
 @router.post("/payments/{pid}/reject")
-async def reject(pid: str, r: NoteReq, background_tasks: BackgroundTasks, x_admin_key: str = Header(None)):
-    auth(x_admin_key); c = sb()
-    pr = _q(c.table("payments").select("*").eq("id", pid).eq("status", "Pending"))
+async def reject(pid: str, r: NoteReq, background_tasks: BackgroundTasks, request: Request):
+    auth(request); c = sb()
+    pr = _q(c.table("payment_requests").select("*").eq("id", pid).eq("status", "pending"))
     if not pr: raise HTTPException(404, "Pending payment not found")
     p = pr[0]
-    c.table("payments").update({"status": "Rejected", "admin_note": r.note,
-        "reviewed_at": datetime.now(timezone.utc).isoformat()}).eq("id", pid).execute()
+    c.table("payment_requests").update({"status": "rejected", "admin_note": r.note,
+        "reviewed_at": datetime.now(timezone.utc).isoformat()}).eq("id", pid).eq("status", "pending").execute()
     background_tasks.add_task(_notify, c, p.get("user_id"), "rejection", "Payment Rejected",
         f"Your payment for {p.get('plan_id')} was rejected. {r.note or 'Contact support.'}")
     return {"ok": True}

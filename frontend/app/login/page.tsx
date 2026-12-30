@@ -15,7 +15,7 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [formData, setFormData] = useState({ name: "", email: "", password: "" });
+  const [formData, setFormData] = useState({ name: "", company: "", email: "", password: "" });
 
   // Initialize Supabase safely
   useEffect(() => {
@@ -38,28 +38,33 @@ export default function LoginPage() {
     try {
       if (isLogin) {
         // REAL LOGIN
-        const { error } = await supabase.auth.signInWithPassword({ 
+        const { data, error } = await supabase.auth.signInWithPassword({
           email: formData.email, 
           password: formData.password 
         });
         if (error) throw error;
+        if (!data.user?.email_confirmed_at) {
+          await supabase.auth.signOut();
+          router.push(`/verify-email?email=${encodeURIComponent(formData.email)}`);
+          return;
+        }
         router.push("/dashboard");
       } else {
         // REAL SIGN UP
         const { data, error } = await supabase.auth.signUp({ 
           email: formData.email, 
           password: formData.password,
-          options: { data: { full_name: formData.name } }
+          options: {
+            emailRedirectTo: `${window.location.origin}/auth/callback?next=/dashboard`,
+            data: { full_name: formData.name, company_name: formData.company },
+          }
         });
         if (error) throw error;
         
-        if (data.session) {
-          // If email confirmation is disabled in Supabase
+        if (data.session?.user.email_confirmed_at) {
           router.push("/dashboard");
         } else {
-          // If email confirmation is required
-          alert("Account created! Please check your email to verify your account before logging in.");
-          setIsLogin(true); 
+          router.push(`/verify-email?email=${encodeURIComponent(formData.email)}`);
         }
       }
     } catch (err: any) {
@@ -150,6 +155,8 @@ export default function LoginPage() {
                     <User className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400" />
                     <input type="text" required placeholder="John Doe" value={formData.name} onChange={(e) => setFormData({...formData, name: e.target.value})} className="w-full pl-10 pr-4 py-3 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-sky-500 transition-all" />
                   </div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-1.5 mt-4">Company Name</label>
+                  <input type="text" required placeholder="Acme Trading Ltd" value={formData.company} onChange={(e) => setFormData({...formData, company: e.target.value})} className="w-full px-4 py-3 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-sky-500 transition-all" />
                 </div>
               )}
               

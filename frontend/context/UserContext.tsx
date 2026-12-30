@@ -3,7 +3,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, Rea
 import { createBrowserClient } from "@supabase/ssr";
 export interface User { id?: string; name: string; email: string; role: string; plan: string; company?: string; phone?: string; avatarUrl?: string; }
 interface Ctx { user: User; loading: boolean; updateUser: (d: Partial<User>) => void; saveProfile: (d: { name?: string; company?: string; phone?: string }) => Promise<void>; uploadAvatar: (f: File) => Promise<void>; refresh: () => Promise<void>; }
-const guest: User = { name: "Guest User", email: "", role: "User", plan: "free" };
+const guest: User = { name: "Account", email: "", role: "User", plan: "free_trial" };
 const sb = () => createBrowserClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!);
 const C = createContext<Ctx | undefined>(undefined);
 export function UserProvider({ children }: { children: ReactNode }) {
@@ -17,16 +17,31 @@ export function UserProvider({ children }: { children: ReactNode }) {
     try {
       const client = sb();
       const { data: { session } } = await client.auth.getSession();
-      if (!session?.user) { setLoading(false); return; }
+      if (!session?.user) {
+        setUser(guest);
+        localStorage.removeItem("orbit_user_data");
+        setLoading(false);
+        return;
+      }
+      if (!session.user.email_confirmed_at) {
+        setUser(guest);
+        localStorage.removeItem("orbit_user_data");
+        setLoading(false);
+        return;
+      }
       const uid = session.user.id; const email = session.user.email || "";
       const meta: any = session.user.user_metadata || {};
-      const fallbackName = meta.full_name || meta.name || email.split("@")[0] || "User";
+      const fallbackName = meta.full_name || meta.name || email.split("@")[0] || "Account";
       // core columns (hamesha mojood) - avatar alag se taake column na hone par bhi hydrate na toote
       let row: any = null;
       const core = await client.from("users").select("full_name,company_name,phone,plan,role").eq("id", uid).maybeSingle();
       row = core.data;
       if (!row && !core.error) {
-        const ins = await client.from("users").insert({ id: uid, email, full_name: fallbackName }).select("full_name,company_name,phone,plan,role").maybeSingle();
+        const ins = await client.from("users").insert({
+          id: uid, email, full_name: fallbackName,
+          company_name: meta.company_name || "", plan: "free_trial",
+          scans_used: 0, scans_limit: 15,
+        }).select("full_name,company_name,phone,plan,role").maybeSingle();
         row = ins.data;
       }
       let avatar = meta.avatar_url || "";

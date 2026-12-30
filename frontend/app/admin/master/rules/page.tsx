@@ -4,7 +4,7 @@ import { Scale, Plus, Trash2, Lock, ShieldAlert, AlertTriangle, KeyRound, Refres
 const DOCS = ["invoice", "packing_list", "bill_of_lading"];
 const FIELDS = ["invoice_number","invoice_date","seller_name","buyer_name","total_amount","currency","incoterms","hs_code","country_of_origin","net_weight","gross_weight","number_of_packages","cbm","container_number","seal_number","vessel_name","voyage_number","port_of_loading","port_of_discharge","freight_terms","mark_and_numbers","goods_description","notify_party","quantity","bl_number","bl_date"];
 export default function MasterRulesPage() {
-  const [key, setKey] = useState<string>(typeof window !== "undefined" ? sessionStorage.getItem("orbit_master_key") || "" : "");
+  const [key, setKey] = useState("");
   const [pw, setPw] = useState("");
   const [rules, setRules] = useState<any[]>([]);
   const [custom, setCustom] = useState<any[]>([]);
@@ -16,33 +16,55 @@ export default function MasterRulesPage() {
   const [toast, setToast] = useState<any>(null);
   const [form, setForm] = useState({ title: "", descr: "", doc_a: "invoice", field_a: "total_amount", doc_b: "packing_list", field_b: "total_amount", match_type: "numeric", tolerance: 1, severity: "WARNING" });
   const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-  const H = (extra: any = {}) => ({ "Content-Type": "application/json", "x-admin-key": key, ...extra });
+  const H = (extra: any = {}) => ({ "Content-Type": "application/json", ...extra });
   const load = useCallback(async () => {
     if (!key) return;
     setLoading(true); setErr("");
     try {
       const a = await fetch(backendUrl + "/api/rules");
       if (a.ok) setRules((await a.json()).rules || []);
-      const b = await fetch(backendUrl + "/api/rules/custom", { headers: H() });
-      if (b.status === 403) { sessionStorage.removeItem("orbit_master_key"); setKey(""); }
+      const b = await fetch(backendUrl + "/api/rules/custom", { headers: H(), credentials: "include" });
+      if (b.status === 401) setKey("");
       else if (b.ok) setCustom((await b.json()).rules || []);
     } catch (e: any) { setErr("Backend se rules load nahi ho sake - backend restart kar ke retry karein."); }
     setLoading(false);
   }, [key]);
+  useEffect(() => {
+    fetch(backendUrl + "/api/admin/session", { credentials: "include" })
+      .then((response) => setKey(response.ok ? "authenticated" : ""))
+      .catch(() => setKey(""));
+  }, [backendUrl]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (toast) { const t = setTimeout(() => setToast(null), 2600); return () => clearTimeout(t); } }, [toast]);
   const submit = async () => {
     setBusy(true);
     try {
-      const res = await fetch(backendUrl + "/api/rules/custom", { method: "POST", headers: H(), body: JSON.stringify(form) });
+      const res = await fetch(backendUrl + "/api/rules/custom", { method: "POST", headers: H(), body: JSON.stringify(form), credentials: "include" });
       if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || "Save failed"); }
       setToast({ type: "success", message: "Rule saved - engine applies it immediately." });
       setOpen(false); setForm({ ...form, title: "", descr: "" }); load();
     } catch (e: any) { setToast({ type: "error", message: e.message }); }
     setBusy(false);
   };
-  const tog = async (c: any) => { await fetch(backendUrl + "/api/rules/custom/toggle", { method: "POST", headers: H(), body: JSON.stringify({ id: c.id, enabled: !c.enabled }) }); load(); };
-  const del = async (c: any) => { await fetch(backendUrl + "/api/rules/custom/" + c.id, { method: "DELETE", headers: H() }); load(); };
+  const loginAdmin = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      const response = await fetch(backendUrl + "/api/admin/login", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        credentials: "include", body: JSON.stringify({ password: pw }),
+      });
+      if (!response.ok) throw new Error("Invalid password or admin service unavailable.");
+      setPw("");
+      setKey("authenticated");
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : "Admin sign-in failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const tog = async (c: any) => { await fetch(backendUrl + "/api/rules/custom/toggle", { method: "POST", headers: H(), body: JSON.stringify({ id: c.id, enabled: !c.enabled }), credentials: "include" }); load(); };
+  const del = async (c: any) => { await fetch(backendUrl + "/api/rules/custom/" + c.id, { method: "DELETE", headers: H(), credentials: "include" }); load(); };
   const inp = "w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm text-slate-800 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100 transition-all";
   const lbl = "block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5";
   const built = rules.filter(r => !r.custom).filter(r => !q || (r.title + " " + r.rule_id).toLowerCase().includes(q.toLowerCase()));
@@ -51,8 +73,9 @@ export default function MasterRulesPage() {
     <div className="min-h-screen bg-slate-100 flex items-center justify-center p-6">
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-8 w-full max-w-sm space-y-4">
         <h1 className="text-xl font-extrabold text-slate-900 flex items-center gap-2"><KeyRound className="w-5 h-5 text-sky-600" /> Master Rules Access</h1>
-        <input type="password" value={pw} onChange={e => setPw(e.target.value)} onKeyDown={e => e.key === "Enter" && (sessionStorage.setItem("orbit_master_key", pw), setKey(pw))} placeholder="Master password" className={inp} />
-        <button onClick={() => { sessionStorage.setItem("orbit_master_key", pw); setKey(pw); }} disabled={!pw} className="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm disabled:bg-slate-300">Unlock</button>
+        <input type="password" value={pw} onChange={e => setPw(e.target.value)} onKeyDown={e => e.key === "Enter" && pw && loginAdmin()} placeholder="Master password" className={inp} />
+        {err && <p role="alert" className="text-sm font-semibold text-rose-700">{err}</p>}
+        <button onClick={loginAdmin} disabled={!pw || busy} className="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm disabled:bg-slate-300">Unlock</button>
       </div>
     </div>
   );

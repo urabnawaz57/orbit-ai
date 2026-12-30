@@ -1,47 +1,68 @@
-﻿import os
+import hmac
+import os
+from datetime import datetime, timedelta, timezone
+
 import jwt
-import bcrypt
-from datetime import datetime, timedelta
-from fastapi import APIRouter, Response, HTTPException
-from pydantic import BaseModel
-from backend.services import database_service
+from fastapi import APIRouter, HTTPException, Request, Response
+from pydantic import BaseModel, Field
 
 router = APIRouter()
-JWT_SECRET = os.getenv("JWT_SECRET", "super-secret-enterprise-jwt-key")
+SESSION_COOKIE = "admin_token"
+SESSION_TTL_SECONDS = 2 * 60 * 60
+
 
 class LoginRequest(BaseModel):
-    email: str
-    password: str
+    password: str = Field(min_length=1, max_length=256)
+
+
+def _secret() -> str:
+    secret = os.getenv("JWT_SECRET", "")
+    if len(secret) < 32:
+        raise HTTPException(status_code=503, detail="Admin authentication is not configured.")
+    return secret
+
+
+def verify_admin_session(request: Request) -> dict:
+    password = os.getenv("ADMIN_PASSWORD", "")
+    token = request.cookies.get(SESSION_COOKIE)
+    if not password or not token:
+        raise HTTPException(status_code=401, detail="Admin authentication required.")
+    try:
+        payload = jwt.decode(token, _secret(), algorithms=["HS256"], issuer="falctrust-admin")
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(status_code=401, detail="Admin session is invalid or expired.") from exc
+    if payload.get("role") != "superadmin":
+        raise HTTPException(status_code=403, detail="Admin privileges required.")
+    return payload
+
 
 @router.post("/login")
 async def admin_login(data: LoginRequest, response: Response):
-    supabase = database_service.get_supabase_client()
-    
-    # 1. Fetch Admin from Database
-    res = supabase.table('admin_users').select('*').eq('email', data.email).execute()
-    
-    if not res.data:
-        raise HTTPException(status_code=401, detail="Invalid Credentials")
-        
-    stored_hash = res.data[0]['password_hash'].encode('utf-8')
-    
-    # 2. Verify Password (using direct bcrypt for safety)
-    password_bytes = data.password.encode('utf-8')[:72]
-    if not bcrypt.checkpw(password_bytes, stored_hash):
-        raise HTTPException(status_code=401, detail="Invalid Credentials")
-        
-    # 3. Generate JWT (Valid for 2 hours)
-    expire = datetime.utcnow() + timedelta(hours=2)
-    token = jwt.encode({"role": "superadmin", "email": data.email, "exp": expire}, JWT_SECRET, algorithm="HS256")
-    
-    # 4. Set HttpOnly Cookie (The Ultimate Security)
+    configured_password = os.getenv("ADMIN_PASSWORD", "")
+    if not configured_password or not hmac.compare_digest(data.password, configured_password):
+        raise HTTPException(status_code=401, detail="Invalid credentials.")
+    secret = _secret()
+    now = datetime.now(timezone.utc)
+    token = jwt.encode({
+        "sub": "master-admin", "role": "superadmin", "iss": "falctrust-admin",
+        "iat": now, "exp": now + timedelta(seconds=SESSION_TTL_SECONDS),
+    }, secret, algorithm="HS256")
+    secure = os.getenv("ENVIRONMENT", "production").lower() not in {"development", "dev", "test"}
     response.set_cookie(
-        key="admin_token",
-        value=token,
-        httponly=True,      # JS (F12) cannot read this!
-        secure=False,       # Set to True in production (HTTPS)
-        samesite="strict",  # Prevents CSRF attacks
-        max_age=7200        # Expires in 2 hours
+        key=SESSION_COOKIE, value=token, httponly=True, secure=secure,
+        samesite="none" if secure else "lax", max_age=SESSION_TTL_SECONDS,
+        path="/",
     )
-    
-    return {"status": "success", "message": "Authenticated successfully"}
+    return {"status": "success"}
+
+
+@router.get("/session")
+async def admin_session(request: Request):
+    verify_admin_session(request)
+    return {"authenticated": True}
+
+
+@router.post("/logout")
+async def admin_logout(response: Response):
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return {"ok": True}

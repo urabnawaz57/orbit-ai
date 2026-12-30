@@ -5,7 +5,7 @@ import { createBrowserClient } from "@supabase/ssr";
 import CombinedAnalysisPanel from "@/components/CombinedAnalysisPanel";
 
 type Status = "idle" | "uploading" | "success" | "error";
-type DocTag = "invoice" | "packing_list" | "bl" | "awb" | "lc" | "customs_declaration" | "certificate_of_origin" | "insurance_certificate" | "auto";
+type DocTag = "invoice" | "packing_list" | "bl" | "awb" | "lc" | "customs_declaration" | "certificate_of_origin" | "insurance_certificate" | "";
 
 interface UploadedFile {
   id: string;
@@ -24,7 +24,7 @@ const TAG_LABEL: Record<DocTag, string> = {
   customs_declaration: "Goods Declaration (GD)",
   certificate_of_origin: "Certificate of Origin",
   insurance_certificate: "Insurance Policy / Certificate",
-  auto: "Auto-Detect",
+  "": "Select document type",
 };
 const TAG_BADGE: Record<DocTag, string> = {
   invoice: "bg-sky-50 text-sky-700 border-sky-200",
@@ -35,9 +35,9 @@ const TAG_BADGE: Record<DocTag, string> = {
   customs_declaration: "bg-orange-50 text-orange-700 border-orange-200",
   certificate_of_origin: "bg-teal-50 text-teal-700 border-teal-200",
   insurance_certificate: "bg-rose-50 text-rose-700 border-rose-200",
-  auto: "bg-slate-50 text-slate-700 border-slate-200",
+  "": "bg-white text-slate-600 border-slate-300",
 };
-const TAG_OPTIONS: DocTag[] = ["invoice", "packing_list", "bl", "awb", "lc", "customs_declaration", "certificate_of_origin", "insurance_certificate", "auto"];
+const TAG_OPTIONS: DocTag[] = ["", "invoice", "packing_list", "bl", "awb", "lc", "customs_declaration", "certificate_of_origin", "insurance_certificate"];
 const MAX_FILES = 6;
 const MIN_FILES = 3;
 
@@ -53,7 +53,7 @@ function detectTag(name: string): DocTag {
   if (n.includes("certificate of origin") || /(^|[^a-z])coo([^a-z]|$)/.test(n)) return "certificate_of_origin";
   if (n.includes("insurance") || n.includes("marine cover") || n.includes("cargo cover")) return "insurance_certificate";
   if (n.includes("goods declaration") || n.includes("customs declaration") || /(^|[^a-z])gd([^a-z]|$)/.test(n)) return "customs_declaration";
-  return "auto";
+  return "";
 }
 
 function fmtSize(bytes: number): string {
@@ -94,7 +94,8 @@ export default function AIDocsPage() {
 
   const uploadedCount = files.length;
   const hasLC = files.some((f) => f.tag === "lc");
-  const canAnalyze = uploadedCount >= MIN_FILES && uploadedCount <= MAX_FILES && status !== "uploading";
+  const canAnalyze = uploadedCount >= MIN_FILES && uploadedCount <= MAX_FILES &&
+    files.every((file) => file.tag !== "") && status !== "uploading";
 
   useEffect(() => {
     return () => { if (abortControllerRef.current) abortControllerRef.current.abort(); };
@@ -281,9 +282,8 @@ export default function AIDocsPage() {
               <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <p className="text-xs leading-5 text-amber-800">
                 <span className="font-bold">Upload 3–6 documents in one drop: </span>
-                Commercial Invoice, Packing List, a Bill of Lading or Air Waybill, and optional L/C, Goods Declaration, or Certificate of Origin.
-                FalcTrust suggests a tag or Auto-Detect; you can adjust any tag from the list below. A mis-tagged or wrong-slot document
-                can produce an invalid report; FalcTrust is not liable for mis-uploaded files.
+                Select the exact type for every file: Commercial Invoice, Packing List, Bill of Lading, Air Waybill, Letter of Credit,
+                Goods Declaration (GD), Certificate of Origin, or Insurance Policy / Certificate. No document is analyzed until every type is selected.
               </p>
             </div>
 
@@ -333,7 +333,7 @@ export default function AIDocsPage() {
               {files.length > 0 && (
                 <ul className="mt-4 space-y-2" onClick={(e) => e.stopPropagation()}>
                   {files.map((f) => (
-                    <li key={f.id} className="flex items-center gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2">
+                    <li key={f.id} className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 sm:flex-nowrap">
                       <FileText size={16} className="shrink-0 text-slate-400" strokeWidth={1.6} />
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium text-slate-800">{f.file.name}</p>
@@ -346,7 +346,8 @@ export default function AIDocsPage() {
                         value={f.tag}
                         onChange={(e) => retag(f.id, e.target.value as DocTag)}
                         aria-label={`Document type for ${f.file.name}`}
-                        className={`shrink-0 rounded-md border px-2 py-1 text-[11px] font-semibold focus:outline-none focus:ring-1 focus:ring-sky-300 ${TAG_BADGE[f.tag]}`}
+                        onClick={(e) => e.stopPropagation()}
+                        className={`w-full max-w-full min-w-0 basis-full sm:w-auto sm:basis-auto sm:shrink-0 rounded-md border px-2 py-1 text-[11px] font-semibold focus:outline-none focus:ring-1 focus:ring-sky-300 ${TAG_BADGE[f.tag]}`}
                       >
                         {TAG_OPTIONS.map((t) => (
                           <option key={t} value={t}>{TAG_LABEL[t]}</option>
@@ -355,7 +356,7 @@ export default function AIDocsPage() {
                       <button
                         onClick={() => removeFile(f.id)}
                         aria-label={`Remove ${f.file.name}`}
-                        className="shrink-0 rounded-full p-1 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600"
+                        className="self-end sm:self-auto shrink-0 rounded-full p-1 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600"
                       >
                         <X size={14} />
                       </button>

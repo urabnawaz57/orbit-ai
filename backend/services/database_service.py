@@ -130,7 +130,24 @@ def sanitize_data(result: dict) -> dict:
     inv_no = str(get_val(invoice.get("invoice_number", "")) or "")
     vessel = get_val(bl.get("vessel_name", ""))
     route = get_val(bl.get("port_of_loading", ""))
-    docmap = {"invoice": "INVOICE", "packing_list": "PL", "bill_of_lading": "BL"}
+    docmap = {
+        "invoice": "COMMERCIAL_INVOICE", "packing_list": "PACKING_LIST",
+        "bill_of_lading": "BILL_OF_LADING", "air_waybill": "AIR_WAYBILL",
+        "letter_of_credit": "LETTER_OF_CREDIT",
+        "customs_declaration": "CUSTOMS_DECLARATION",
+        "certificate_of_origin": "CERTIFICATE_OF_ORIGIN",
+        "insurance_certificate": "INSURANCE_CERTIFICATE",
+    }
+    executive_summary = cross_match.get("executive_summary") or {}
+    rule_findings = [
+        {
+            "rule_id": str(check.get("code") or check.get("rule_id") or "UNKNOWN"),
+            "title": str(check.get("rule") or check.get("name") or check.get("code") or "Compliance check"),
+            "status": str(check.get("status") or "REVIEW").upper(),
+        }
+        for check in (cross_match.get("checks") or [])
+        if isinstance(check, dict)
+    ]
 
     inv_gw = _kg(_first(extracted, "invoice", "gross_weight", "gross_weight_kg", "total_gross_weight"))
     pl_gw = _kg(_first(extracted, "packing_list", "gross_weight", "gross_weight_kg", "total_gross_weight"))
@@ -213,7 +230,14 @@ def sanitize_data(result: dict) -> dict:
         "pol": get_val(bl.get("port_of_loading", "")) or get_val(invoice.get("port_of_loading", "")),
         "pod": get_val(bl.get("port_of_discharge", "")) or get_val(invoice.get("port_of_discharge", "")),
         "shipping_line": _shipping_line(extracted),
-        "doc_types_checked": [docmap[k] for k in ("invoice", "packing_list", "bill_of_lading") if extracted.get(k)],
+        "doc_types_checked": [doc_type for slot, doc_type in docmap.items() if extracted.get(slot)],
+        "documents_count": int(result.get("documents_count") or len(extracted)),
+        "summary_counts": {
+            "passed": int(executive_summary.get("passed") or 0),
+            "warnings": int(executive_summary.get("warnings") or 0),
+            "failures": int(executive_summary.get("failures") or 0),
+        },
+        "rule_findings": rule_findings,
         "vessel_route": f"{vessel} -> {route}".strip(" -> "),
         "hashed_entity_id": hashlib.sha256(buyer_name.encode()).hexdigest(),
         "profile": result.get("profile", {}),
@@ -268,7 +292,7 @@ def get_verification_record(analysis_id: str) -> Optional[Dict[str, Any]]:
         supabase = get_supabase_client()
         if not supabase: return None
         response = supabase.table('global_trade_intelligence').select(
-            "verification_hash, created_at, risk_score, masked_9_columns, status, user_id"
+            "analysis_id, verification_hash, created_at, risk_score, masked_9_columns, status, user_id"
         ).eq("analysis_id", analysis_id).execute()
         return response.data[0] if response.data else None
     except Exception as e:

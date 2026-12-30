@@ -1,27 +1,11 @@
-﻿import os
-import jwt
-from fastapi import APIRouter, Depends, HTTPException, Request
+﻿from fastapi import APIRouter, Depends, HTTPException, Request
 from backend.services import database_service
+from backend.api.admin_auth import verify_admin_session
 
 router = APIRouter()
-JWT_SECRET = os.getenv("JWT_SECRET", "super-secret-enterprise-jwt-key")
 
-# STRICT JWT VERIFICATION DEPENDENCY
 async def verify_superadmin(request: Request):
-    token = request.cookies.get("admin_token")
-    
-    if not token:
-        raise HTTPException(status_code=403, detail="Access Denied: No Token Provided")
-        
-    try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
-        if payload.get("role") != "superadmin":
-            raise HTTPException(status_code=403, detail="Access Denied: Invalid Role")
-        return payload
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=403, detail="Access Denied: Token Expired")
-    except Exception:
-        raise HTTPException(status_code=403, detail="Access Denied: Invalid Token")
+    return verify_admin_session(request)
 
 # Apply dependency to ALL admin routes
 @router.get("/secret-dashboard")

@@ -8,7 +8,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from backend.core.limiter import limiter
 from backend.api import (
     ai_trade_integration, download, superadmin,
-    user_system, dashboard, admin_payments, compliance, admin_auth
+    user_system, dashboard, admin_payments, compliance, admin_auth, verify
 )
 
 logger = logging.getLogger(__name__)
@@ -46,6 +46,7 @@ app.include_router(user_system.router, prefix="/api/user")
 app.include_router(dashboard.router, prefix="/api/dashboard-stats")
 app.include_router(admin_payments.router, prefix="/api/admin")
 app.include_router(compliance.router, prefix="/api/compliance")
+app.include_router(verify.router, prefix="/api/verify", tags=["Public Verification"])
 
 @app.on_event("startup")
 async def startup_event():

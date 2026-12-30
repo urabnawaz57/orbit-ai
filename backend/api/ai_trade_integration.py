@@ -31,7 +31,7 @@ import re
 import shutil
 import tempfile
 import uuid
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import (APIRouter, BackgroundTasks, Depends, File, Form, Header,
                      HTTPException, Request, Response, UploadFile)
@@ -53,9 +53,17 @@ router = APIRouter()
 MAX_FILE_SIZE = 12 * 1024 * 1024          # aligns with document_parser_v2.MAX_FILE_BYTES
 _CHUNK = 1024 * 1024
 _ALLOWED_EXTS = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff", ".html", ".htm"}
-PLAN_LIMITS = {"free": 50, "starter": 50, "basic": 100, "pro": 300,
-               "business": 1000, "annual_pro": 3600}
-IS_DEV = os.getenv("ENVIRONMENT", "development").lower() == "development"
+_EXPLICIT_DOCUMENT_TAGS = {
+    "invoice", "packing_list", "bill_of_lading", "bl", "awb", "air_waybill",
+    "lc", "letter_of_credit", "customs_declaration", "certificate_of_origin",
+    "insurance_certificate",
+}
+PLAN_LIMITS = {
+    "free_trial": 15, "starter_pack": 50, "standard_pack": 150,
+    "business_pro": 400, "clearing_agency": 1000,
+    "annual_corporate": 3000, "annual_enterprise": 6000,
+}
+IS_DEV = os.getenv("ENVIRONMENT", "production").lower() in {"development", "dev", "test"}
 DEV_USER_ID = "00000000-0000-0000-0000-000000000000"
 _PII_FIELDS = {
     "buyer_name": "[BUYER_NAME]", "seller_name": "[SELLER_NAME]",
@@ -77,6 +85,22 @@ def _sse(payload: Dict[str, Any]) -> str:
     """One Server-Sent-Event frame."""
     return f"data: {json.dumps(payload, default=str)}\n\n"
 
+def _cleanup_temp_paths(paths: Dict[str, str]) -> None:
+    """Remove every request-owned upload, including files marked for retry."""
+    failed = []
+    for name, path in paths.items():
+        try:
+            if os.path.isfile(path):
+                os.remove(path)
+        except OSError as exc:
+            failed.append((name, path, exc))
+            logger.exception("[router] source=cleanup confidence=0.00 "
+                             "decision_reason=temporary upload deletion failed | %s:%s",
+                             name, path)
+    if failed:
+        name, path, error = failed[0]
+        raise RuntimeError(f"Could not delete temporary upload {name}: {path}") from error
+
 
 async def get_current_user(authorization: Optional[str] = Header(None)) -> str:
     """Verify the Supabase bearer token; dev bypass only when no token is sent."""
@@ -92,6 +116,8 @@ async def get_current_user(authorization: Optional[str] = Header(None)) -> str:
             user_response = auth_client.auth.get_user(token)
             if not user_response or not user_response.user:
                 raise HTTPException(status_code=401, detail="Invalid token")
+            if not getattr(user_response.user, "email_confirmed_at", None):
+                raise HTTPException(status_code=403, detail="Verify your email before using the service.")
             return user_response.user.id
         except HTTPException:
             raise
@@ -199,6 +225,13 @@ async def analyze_documents_stream(
         return StreamingResponse(
             iter([_sse({"error": "Upload between 3 and 6 documents per analysis batch."})]),
             media_type="text/event-stream")
+    if documents and (
+        not document_tags or len(document_tags) != len(documents)
+        or any(tag.strip().lower() not in _EXPLICIT_DOCUMENT_TAGS for tag in document_tags)
+    ):
+        return StreamingResponse(
+            iter([_sse({"error": "Select an explicit document type for every uploaded file."})]),
+            media_type="text/event-stream")
     is_allowed, error_msg = await verify_subscription_and_limits(user_id)
     if not is_allowed:
         return StreamingResponse(iter([_sse({"error": error_msg})]),
@@ -222,11 +255,7 @@ async def analyze_documents_stream(
             continue
         path, err = await run_in_threadpool(_save_upload, file)
         if err:
-            for p in temp_paths.values():
-                try:
-                    os.remove(p)
-                except Exception:
-                    pass
+            _cleanup_temp_paths(temp_paths)
             return StreamingResponse(iter([_sse({"error": err})]),
                                      media_type="text/event-stream")
         temp_paths[name] = path
@@ -234,14 +263,10 @@ async def analyze_documents_stream(
     additional_documents: List[Dict[str, str]] = []
     for index, file in enumerate(documents or []):
         document_id = f"upload-{index}-{uuid.uuid4().hex[:8]}"
-        tag = (document_tags[index] if document_tags and index < len(document_tags) else "auto")
+        tag = document_tags[index].strip().lower()
         path, err = await run_in_threadpool(_save_upload, file)
         if err:
-            for p in temp_paths.values():
-                try:
-                    os.remove(p)
-                except Exception:
-                    pass
+            _cleanup_temp_paths(temp_paths)
             return StreamingResponse(iter([_sse({"error": err})]),
                                      media_type="text/event-stream")
         temp_paths[document_id] = path
@@ -262,10 +287,8 @@ async def analyze_documents_stream(
               "digital PDFs still process with zero AWS")
 
     async def event_generator():
-        preserved: Set[str] = set()
         try:
             yield _sse({"progress": 10, "message": "Files uploaded. Processing..."})
-            # Accepted files are purged; queued/rejected files remain available for review.
             analysis_task = asyncio.create_task(run_in_threadpool(
                 combined_analysis_service.analyze_documents,
                 invoice_path=temp_paths.get("invoice"),
@@ -286,11 +309,10 @@ async def analyze_documents_stream(
                     break
                 except asyncio.TimeoutError:
                     yield _sse({"progress": 15, "message": "Documents are still being processed."})
-            profile = (result or {}).get("profile", {}) or {}
-            preserved = set(profile.get("preserved_files") or [])
             _emit(logging.INFO, "commander", float((result or {}).get("confidence", 0.0) or 0.0),
                   f"overall={(result or {}).get('overall')} risk={(result or {}).get('risk_score')}",
-                  f"docs={(result or {}).get('documents_count')} preserved={len(preserved)}")
+                  f"docs={(result or {}).get('documents_count')}")
+            _cleanup_temp_paths(temp_paths)
             logger.info("\n===== 🔍 EXTRACTED DATA =====\n%s",
                         json.dumps((result or {}).get("extracted", {}), indent=2, default=str))
 
@@ -310,7 +332,12 @@ async def analyze_documents_stream(
             try:
                 usage_after = await run_in_threadpool(usage_service.consume_scan, user_id, analysis_id)
             except Exception as quota_err:
-                _emit(logging.ERROR, "quota", 0.0, f"consume failed (fail-open): {quota_err}", user_id)
+                _emit(logging.ERROR, "quota", 0.0, f"atomic consume failed (fail-closed): {quota_err}", user_id)
+                yield _sse({"error": "Credit balance could not be confirmed. No report was issued; retry shortly."})
+                return
+            if not usage_after:
+                yield _sse({"error": "Credit balance could not be confirmed. No report was issued; retry shortly."})
+                return
             if usage_after and usage_after.get("blocked"):
                 yield _sse({"error": "Scan limit reached. Please upgrade your plan to continue."})
                 return
@@ -330,16 +357,7 @@ async def analyze_documents_stream(
             logger.exception("[router] pipeline error")
             yield _sse({"error": str(e)})
         finally:
-            # Keep files the commander preserved for batch review / retry.
-            for name, path in temp_paths.items():
-                if os.path.basename(path) in preserved:
-                    _emit(logging.INFO, "cleanup", 1.0, "preserved for batch retry", f"{name}:{path}")
-                    continue
-                try:
-                    if os.path.exists(path):
-                        os.remove(path)
-                except Exception:
-                    pass
+            _cleanup_temp_paths(temp_paths)
 
     return StreamingResponse(event_generator(), media_type="text/event-stream",
                              headers={"X-Accel-Buffering": "no"})
