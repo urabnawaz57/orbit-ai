@@ -60,6 +60,10 @@ async def send_verification_email(to_email, full_name, user_id, verification_lin
     body = f"<p>Hi {escape(full_name)},</p><p>Click to verify:</p><p style='margin:24px 0;'><a href='{safe}' style='background:#111;color:#fff;padding:12px 20px;border-radius:6px;text-decoration:none;'>Verify Email</a></p><p style='font-size:12px;color:#666;word-break:break-all;'>{safe}</p>"
     return await _send(to_email, s, _wrap(s, body), "send_verification_email", user_id)
 
+async def send_admin_notification(to_email, subject, message):
+    body = f"<p>{escape(str(message))}</p>"
+    return await _send(to_email, subject, _wrap(subject, body), "send_admin_notification")
+
 async def send_seller_invitation(to_email, seller_name, buyer_name, transaction_id, amount_cents, currency, view_link, seller_user_id):
     s = "New escrow transaction â€” action required"; safe = escape(view_link)
     body = f"<p>Hi {escape(seller_name)},</p><p><b>{escape(buyer_name)}</b> wants to start an escrow with you.</p><ul><li><b>Ref:</b> {escape(transaction_id)}</li><li><b>Amount:</b> {_fmt_amount(amount_cents, currency)}</li></ul><p><a href='{safe}' style='background:#111;color:#fff;padding:12px 20px;border-radius:6px;text-decoration:none;'>View & Accept</a></p>"

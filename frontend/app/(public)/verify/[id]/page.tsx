@@ -6,8 +6,13 @@ interface VerifyData {
   status: string;
   analysis_id: string;
   hash: string;
-  timestamp: string;
+  timestamp: string | null;
+  document_count: number;
+  document_types: string[];
+  verdict: "PASSED" | "REVIEW" | "FAILED";
   risk_score: string;
+  summary_counts: { passed: number; warnings: number; failures: number };
+  rule_findings: Array<{ rule_id: string; title: string; status: string }>;
 }
 
 type PageState = 'loading' | 'authentic' | 'invalid';
@@ -111,8 +116,8 @@ export default function VerifyPage({ params }: { params: { id: string } }) {
                   <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                 </svg>
               </div>
-              <h1 className="text-2xl sm:text-3xl font-bold text-emerald-400 tracking-tight">
-                AUTHENTIC DOCUMENT
+              <h1 className="text-xl sm:text-3xl font-bold text-emerald-400 tracking-tight">
+                VERIFIED BY FALCTRUST PROTOCOL
               </h1>
               <p className="text-sm text-slate-400 mt-2">
                 This document has been verified against our secure database.
@@ -135,7 +140,19 @@ export default function VerifyPage({ params }: { params: { id: string } }) {
                 <div className="px-4 sm:px-6 py-3 grid grid-cols-3 gap-2">
                   <dt className="text-sm text-slate-500">Timestamp</dt>
                   <dd className="col-span-2 text-sm text-slate-200 print:text-black">
-                    {data.timestamp}
+                    {data.timestamp ? new Date(data.timestamp).toISOString() : "Unavailable"}
+                  </dd>
+                </div>
+                <div className="px-4 sm:px-6 py-3 grid grid-cols-3 gap-2">
+                  <dt className="text-sm text-slate-500">Documents</dt>
+                  <dd className="col-span-2 text-sm text-slate-200 print:text-black">
+                    {data.document_count}{data.document_types.length ? ` · ${data.document_types.join(", ")}` : ""}
+                  </dd>
+                </div>
+                <div className="px-4 sm:px-6 py-3 grid grid-cols-3 gap-2">
+                  <dt className="text-sm text-slate-500">Verdict</dt>
+                  <dd className={`col-span-2 text-sm font-bold ${data.verdict === "PASSED" ? "text-emerald-400" : data.verdict === "FAILED" ? "text-rose-400" : "text-amber-300"}`}>
+                    {data.verdict}
                   </dd>
                 </div>
                 <div className="px-4 sm:px-6 py-3 grid grid-cols-3 gap-2 items-center">
@@ -148,6 +165,29 @@ export default function VerifyPage({ params }: { params: { id: string } }) {
                   </dd>
                 </div>
               </dl>
+            </div>
+
+            <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden print:bg-white print:border-slate-300">
+              <div className="px-4 sm:px-6 py-3 border-b border-slate-800">
+                <h2 className="text-sm font-semibold text-slate-300 uppercase tracking-wider print:text-black">
+                  Compliance Summary
+                </h2>
+              </div>
+              <dl className="grid grid-cols-3 gap-2 p-4 text-center">
+                <div className="rounded-lg bg-emerald-500/10 p-3"><dt className="text-xs text-emerald-300">PASSED</dt><dd className="text-xl font-bold text-emerald-300">{data.summary_counts.passed}</dd></div>
+                <div className="rounded-lg bg-amber-500/10 p-3"><dt className="text-xs text-amber-300">WARNINGS</dt><dd className="text-xl font-bold text-amber-300">{data.summary_counts.warnings}</dd></div>
+                <div className="rounded-lg bg-rose-500/10 p-3"><dt className="text-xs text-rose-300">FAILURES</dt><dd className="text-xl font-bold text-rose-300">{data.summary_counts.failures}</dd></div>
+              </dl>
+              {data.rule_findings.length > 0 && (
+                <div className="max-h-72 overflow-y-auto border-t border-slate-800">
+                  {data.rule_findings.map((finding, index) => (
+                    <div key={`${finding.rule_id}-${index}`} className="flex items-center justify-between gap-3 px-4 sm:px-6 py-2 border-b border-slate-800/70 last:border-0">
+                      <span className="min-w-0 text-xs text-slate-300"><span className="font-mono text-slate-500">{finding.rule_id}</span> · {finding.title}</span>
+                      <span className="shrink-0 text-[10px] font-bold text-slate-200">{finding.status}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden print:bg-white print:border-slate-300">

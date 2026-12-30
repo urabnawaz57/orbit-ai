@@ -92,7 +92,8 @@ def generate_report(analysis_data: dict, output_path: str = None):
         # QR Code
         try:
             qr = qrcode.QRCode(version=1, box_size=10, border=1)
-            qr.add_data(f"https://falctrust.com/verify/{analysis_id}")
+            frontend_url = os.getenv("FRONTEND_URL", "https://falctrust.com").rstrip("/")
+            qr.add_data(f"{frontend_url}/verify/{analysis_id}")
             qr.make(fit=True)
             img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
             qr_buf = io.BytesIO()

@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import Sidebar from "./Sidebar";
 import TopBar from "./TopBar";
 import SupportWidget from "./SupportWidget";
+import NotificationBanner from "./NotificationBanner";
 
 export default function Shell({ children }: { children: React.ReactNode }) {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -31,6 +32,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
       </div>
       
       {!pathname?.startsWith("/admin") && <SupportWidget />}
+      {!pathname?.startsWith("/admin") && <NotificationBanner />}
     </div>
   );
 }

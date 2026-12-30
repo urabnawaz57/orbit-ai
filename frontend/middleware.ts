@@ -1,24 +1,40 @@
+import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-const PUBLIC = ["/login", "/terms", "/privacy", "/disclaimer", "/verify"];
-function hasSession(req: NextRequest): boolean {
-  return req.cookies.getAll().some((c) => c.name.includes("auth-token") && !!c.value && c.value.length > 20);
-}
-export function middleware(req: NextRequest) {
-  const { pathname } = req.nextUrl;
-  const isPublic = PUBLIC.some((p) => pathname === p || pathname.startsWith(p + "/"));
-  const logged = hasSession(req);
-  if (isPublic) {
-    if (pathname === "/login" && logged) return NextResponse.redirect(new URL("/dashboard", req.url));
+
+const PUBLIC = ["/login", "/terms", "/privacy", "/disclaimer", "/verify", "/verify-email", "/auth/callback"];
+
+export async function middleware(request: NextRequest) {
+  const { pathname } = request.nextUrl;
+  const isPublic = PUBLIC.some((path) => pathname === path || pathname.startsWith(path + "/"));
+  if (isPublic) return NextResponse.next();
+
+  if (pathname === "/admin/master" || pathname.startsWith("/admin/master/")) {
     return NextResponse.next();
   }
-  if (!logged) {
-    const url = req.nextUrl.clone();
-    url.pathname = "/login";
-    url.search = "";
-    return NextResponse.redirect(url);
+
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!supabaseUrl || !supabaseKey) {
+    return NextResponse.redirect(new URL("/login", request.url));
   }
-  return NextResponse.next();
+
+  let response = NextResponse.next({ request });
+  const supabase = createServerClient(supabaseUrl, supabaseKey, {
+    cookies: {
+      getAll: () => request.cookies.getAll(),
+      setAll: (cookiesToSet) => {
+        cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
+        response = NextResponse.next({ request });
+        cookiesToSet.forEach(({ name, value, options }) => response.cookies.set(name, value, options));
+      },
+    },
+  });
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return NextResponse.redirect(new URL("/login", request.url));
+  if (!user.email_confirmed_at) return NextResponse.redirect(new URL("/verify-email", request.url));
+  return response;
 }
+
 export const config = {
   matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)"],
 };

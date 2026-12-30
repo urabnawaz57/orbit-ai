@@ -259,9 +259,16 @@ export default function AdminDashboard() {
   const [busy, setBusy] = useState("");
   const PAGE = 8;
   const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-  const H = useCallback((k: string) => ({ "Content-Type": "application/json", "x-admin-key": k }) as Record<string, string>, []);
+  const H = useCallback((_k?: string) => ({ "Content-Type": "application/json" }) as Record<string, string>, []);
 
-  useEffect(() => { setKey(sessionStorage.getItem("orbit_master_key") || ""); setMounted(true); }, []);
+  useEffect(() => {
+    let alive = true;
+    fetch(`${API}/api/admin/session`, { credentials: "include" })
+      .then((response) => { if (alive) setKey(response.ok ? "authenticated" : ""); })
+      .catch(() => { if (alive) setKey(""); })
+      .finally(() => { if (alive) setMounted(true); });
+    return () => { alive = false; };
+  }, [API]);
   useEffect(() => { if (toast) { const t = setTimeout(() => setToast(null), 3200); return () => clearTimeout(t); } }, [toast]);
 
   const load = useCallback(async (k: string, silent = false) => {
@@ -270,12 +277,12 @@ export default function AdminDashboard() {
     setLoadError("");
     try {
       const [ov, tr, th, pa] = await Promise.all([
-        fetch(`${API}/api/master-admin/overview`, { headers: H(k) }),
-        fetch(`${API}/api/master-admin/trades`, { headers: H(k) }),
-        fetch(`${API}/api/master-admin/support/threads`, { headers: H(k) }),
-        fetch(`${API}/api/master-admin/payments`, { headers: H(k) }),
+        fetch(`${API}/api/master-admin/overview`, { headers: H(k), credentials: "include" }),
+        fetch(`${API}/api/master-admin/trades`, { headers: H(k), credentials: "include" }),
+        fetch(`${API}/api/master-admin/support/threads`, { headers: H(k), credentials: "include" }),
+        fetch(`${API}/api/master-admin/payments`, { headers: H(k), credentials: "include" }),
       ]);
-      if (ov.status === 403 || tr.status === 403) { sessionStorage.removeItem("orbit_master_key"); setKey(""); setLoading(false); return; }
+      if (ov.status === 401 || tr.status === 401) { setKey(""); setLoading(false); return; }
       if (ov.ok) { const j = await ov.json(); setUsers(j.users || []); setStats(j.stats || null); }
       if (tr.ok) { const j = await tr.json(); setTrades(j.trades || []); }
       if (th.ok) { const j = await th.json(); setThreads(j.threads || []); }
@@ -336,19 +343,19 @@ export default function AdminDashboard() {
   const act = async (url: string, body: any, msg: string) => {
     setBusy(url);
     try {
-      const r = await fetch(`${API}${url}`, { method: "POST", headers: H(key), body: JSON.stringify(body) });
+      const r = await fetch(`${API}${url}`, { method: "POST", headers: H(key), body: JSON.stringify(body), credentials: "include" });
       if (r.ok) { setToast(msg); load(key, true); } else setToast("Action failed");
     } catch { setToast("Network error"); }
     setBusy("");
   };
   const openTh = async (t: any) => {
     setOpenThread(t);
-    try { const r = await fetch(`${API}/api/master-admin/support/threads/${t.id}/messages`, { headers: H(key) }); if (r.ok) setMsgs((await r.json()).messages || []); } catch { setMsgs([]); }
+    try { const r = await fetch(`${API}/api/master-admin/support/threads/${t.id}/messages`, { headers: H(key), credentials: "include" }); if (r.ok) setMsgs((await r.json()).messages || []); } catch { setMsgs([]); }
   };
   const sendReply = async () => {
     if (!reply.trim() || !openThread) return;
     setBusy("reply");
-    await fetch(`${API}/api/master-admin/support/threads/${openThread.id}/reply`, { method: "POST", headers: H(key), body: JSON.stringify({ body: reply }) });
+    await fetch(`${API}/api/master-admin/support/threads/${openThread.id}/reply`, { method: "POST", headers: H(key), body: JSON.stringify({ body: reply }), credentials: "include" });
     setReply(""); openTh(openThread); load(key, true); setBusy("");
   };
   const exportCsv = () => {
@@ -359,6 +366,22 @@ export default function AdminDashboard() {
     const a = document.createElement("a"); a.href = u; a.download = `falctrust-trades-${Date.now()}.csv`; a.click(); URL.revokeObjectURL(u);
     setToast(`Exported ${filteredTrades.length} rows`);
   };
+  const loginAdmin = async () => {
+    setBusy("admin-login");
+    try {
+      const response = await fetch(`${API}/api/admin/login`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        credentials: "include", body: JSON.stringify({ password: pw }),
+      });
+      if (!response.ok) throw new Error("Invalid password or admin service unavailable.");
+      setPw("");
+      setKey("authenticated");
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "Admin sign-in failed.");
+    } finally {
+      setBusy("");
+    }
+  };
 
   if (!mounted) return <div className="fixed inset-0 z-[60]" style={{ background: C.bg }} />;
   if (!key)
@@ -368,10 +391,10 @@ export default function AdminDashboard() {
         <div className="ftc-card w-full max-w-sm p-8 ftc-rise">
           <div className="flex items-center gap-2.5 mb-6"><ShieldCheck className="w-6 h-6" style={{ color: C.cyan }} /><h1 className="text-xl font-black text-white">MASTER ADMIN</h1></div>
           <input type="password" value={pw} onChange={(e) => setPw(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && pw && (sessionStorage.setItem("orbit_master_key", pw), setKey(pw))}
+            onKeyDown={(e) => e.key === "Enter" && pw && loginAdmin()}
             placeholder="Master password" className="ftc-focus w-full px-4 py-3 rounded-xl text-sm text-white outline-none mb-3"
             style={{ background: "#070f1c", border: `1px solid ${C.line2}` }} />
-          <button onClick={() => pw && (sessionStorage.setItem("orbit_master_key", pw), setKey(pw))} disabled={!pw}
+          <button onClick={loginAdmin} disabled={!pw || busy === "admin-login"}
             className="ftc-focus w-full py-3 rounded-xl text-sm font-black text-[#04121a] disabled:opacity-40" style={{ background: "linear-gradient(90deg,#22d3ee,#2dd4bf)" }}>Unlock</button>
         </div>
       </div>
@@ -420,7 +443,7 @@ export default function AdminDashboard() {
           </a>
         </nav>
         <div className="p-3">
-          <button onClick={() => { sessionStorage.removeItem("orbit_master_key"); setKey(""); }}
+          <button onClick={async () => { await fetch(`${API}/api/admin/logout`, { method: "POST", credentials: "include" }); setKey(""); }}
             className="ftc-focus w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-[12px] font-black"
             style={{ background: "rgba(244,63,94,.1)", border: "1px solid rgba(244,63,94,.38)", color: "#fb7185" }}>
             <LogOut className="w-4 h-4" /> LOGOUT
@@ -588,7 +611,7 @@ export default function AdminDashboard() {
                     <tbody>{tSlice.map((t, i) => (
                       <tr key={i} className="ftc-row" style={{ borderTop: `1px solid ${C.line}` }}>
                         <td className="px-4 py-3 tabular-nums" style={{ color: C.dim }}>{(Math.min(tPage, tPages) - 1) * PAGE + i + 1}</td>
-                        <td className="px-4 py-3 font-mono font-bold" style={{ color: "#a5f3fc" }}>{String(t.hashed_entity_id || t.analysis_id).slice(0, 14)}…</td>
+                        <td className="px-4 py-3 font-mono font-bold" style={{ color: "#a5f3fc" }} title={t.verification_hash || ""}>{String(t.hashed_entity_id || t.analysis_id).slice(0, 14)}…</td>
                         <td className="px-4 py-3 font-bold text-white whitespace-nowrap">{t.pol} → {t.pod}</td>
                         <td className="px-4 py-3 font-mono" style={{ color: C.mute }}>{t.hs_code}</td>
                         <td className="px-4 py-3 tabular-nums font-bold" style={{ color: t.risk_score > 50 ? "#fb7185" : C.mute }}>{t.risk_score}</td>
@@ -676,6 +699,7 @@ export default function AdminDashboard() {
                     {msgs.map((m) => (
                       <div key={m.id} className="max-w-[80%] p-3 rounded-2xl text-[12.5px]"
                         style={m.sender === "admin" ? { marginLeft: "auto", background: "rgba(34,211,238,.16)", color: C.ink } : { background: "#08111f", border: `1px solid ${C.line}`, color: C.mute }}>
+                        {m.attachment_url && <a href={m.attachment_url} target="_blank" rel="noreferrer"><img src={m.attachment_url} alt="Customer support attachment" className="mb-2 max-h-56 rounded-lg object-contain" /></a>}
                         {m.body}<p className="text-[9.5px] opacity-60 mt-1">{ago(m.created_at)}</p>
                       </div>))}
                     {!msgs.length && <Empty msg="No messages yet" />}
@@ -696,7 +720,7 @@ export default function AdminDashboard() {
               {payments.length ? payments.map((p) => (
                 <div key={p.id} className="ftc-card p-4 flex flex-wrap items-center gap-4">
                   <div className="flex-1 min-w-[220px]">
-                    <p className="text-[13.5px] font-bold text-white">{p.user_email} · <span style={{ color: C.cyan }}>{p.plan_name}</span> · ${p.amount_usd}</p>
+                    <p className="text-[13.5px] font-bold text-white">{p.user_email} · <span style={{ color: C.cyan }}>{p.plan_name}</span> · PKR {nf(p.amount_pkr || 0)}</p>
                     <p className="text-[11px] mt-1" style={{ color: C.dim }}>{p.method} · TID <span className="font-mono" style={{ color: C.mute }}>{p.transaction_id}</span> · {ago(p.created_at)}</p>
                   </div>
                   {p.screenshot && <button onClick={() => setShot(p.screenshot)} className="ftc-focus px-3 py-1.5 rounded-lg text-[11px] font-black" style={{ border: `1px solid ${C.line2}`, color: C.cyan }}>Screenshot</button>}
