@@ -1364,6 +1364,35 @@ def _self_test() -> None:
     g = _run(merged, "INVOICE", True)["fields"]
     assert g.get("seller_name", {}).get("value", "").startswith("ALPINE VALVE SA"), g.get("seller_name")
 
+    importer_invoice = (
+        "COMMERCIAL INVOICE\nInvoice No: INV-1\n"
+        "IMPORTER / CONSIGNEE: VAN DIJK APPAREL & TEXTILES B.V.\n"
+        "Total Amount: USD 100.00\n")
+    importer_fields = _run(importer_invoice, "INVOICE", False, slot="invoice")["fields"]
+    assert importer_fields["buyer_name"]["value"] == "VAN DIJK APPAREL & TEXTILES B.V."
+    aliased = _alias_fields({
+        "consignee_name": {"value": "VAN DIJK APPAREL & TEXTILES B.V.",
+                           "confidence": 0.99, "source": "self-test"},
+    }, "INVOICE")
+    assert aliased["buyer_name"]["value"] == "VAN DIJK APPAREL & TEXTILES B.V."
+
+    packing_pages = (
+        "PACKING LIST\nDescription | Quantity | Dim (cm) | Net Weight | Gross Weight | CBM\n"
+        "Cotton fabric | 60 BALES | 120x100x100 | 3200.00 KGS | 3375.00 KGS | 9.20 CBM\n"
+        "\fPAGE 2\n"
+        "TOTAL | 120 BALES | 100% COTTON DYED WOVEN POPLIN FABRIC | "
+        "20,000 MTR | | 6,400.00 KGS | 6,750.00 KGS | 18.40 CBM\n"
+        "TOTAL SHIPMENT VALUE: USD 50,000.00\n")
+    for scanned in (False, True):
+        packing_fields = _run(
+            packing_pages, "PACKING_LIST", scanned, slot="packing_list")["fields"]
+        assert packing_fields["net_weight"]["value"] == "6400.00"
+        assert packing_fields["gross_weight"]["value"] == "6750.00"
+        assert packing_fields["cbm"]["value"] == "18.40"
+        assert packing_fields["goods_description"]["value"] == (
+            "100% COTTON DYED WOVEN POPLIN FABRIC")
+    assert _SI_DESC_SUMMARY.match("TOTAL SHIPMENT VALUE: USD 50,000.00")
+
     for junk in (None, 123, "x", {"text": 5}, {"detection": []}, {"vision_fields": "bad"}):
         out = extract_document(parsed=junk)
         assert isinstance(out, dict) and "fields" in out
@@ -2043,6 +2072,12 @@ def _alias_fields(merged, doc_type, text=""):
         if "port_of_discharge" not in result and "airport_of_destination" in result:
             result["port_of_discharge"] = dict(result["airport_of_destination"])
             result["port_of_discharge"]["aliased_from"] = "airport_of_destination"
+    if doc_type == "INVOICE" and "buyer_name" not in result:
+        source = "consignee_name" if result.get("consignee_name") else "consignee"
+        consignee = result.get(source)
+        if isinstance(consignee, dict) and consignee.get("value"):
+            result["buyer_name"] = dict(consignee)
+            result["buyer_name"]["aliased_from"] = source
     return result
 
 
@@ -6017,6 +6052,7 @@ _SI_SIG = re.compile(r"(?i)\bSIGNED[ \t]+(?:FOR[ \t]+AND[ \t]+)?ON[ \t]+BEHALF[ 
 _SI_ISO = re.compile(r"^[A-Z]{4}\d{7}$")
 _SI_SUFFIX = re.compile(r"(?i)\b(AB|LTD|LIMITED|LLC|INC|GMBH|AG|AS|A/S|OY|BV|NV|SA|SRL|SPA|PLC|PVT)\b")
 _SI_DESCBAD = re.compile(r"(?i)^[\d\s.,x×*/%\-]*(PCS|UNITS|SETS|KGS|CBM|CTNS|CARTONS)?[\d\s.,x×*/%\-]*$")
+_SI_DESC_SUMMARY = re.compile(r"(?i)^\s*(?:GRAND\s+)?TOTAL\s+SHIPMENT\s+VALUE\b")
 _SI_LC44C = re.compile(r"(?s):44C:\s*\|?\s*(\d{6})")
 _SI_LC31D = re.compile(r"(?s):31D:\s*\|?\s*(\d{6})")
 _SI_LC48 = re.compile(r"(?s):48:\s*\|?\s*(\d+)\s*DAYS")
@@ -6104,7 +6140,9 @@ def _si_totals(fields, text, allowed):
         if q:
             vals["quantity"] = str(int(_si_num(q.group(1))))
         for c in _si_cells(last):
-            if len(c) > 25 and not _SI_DESCBAD.match(c) and len(re.findall(r"[A-Za-z]{3,}", c)) >= 4:
+            if (len(c) > 25 and not _SI_DESCBAD.match(c)
+                    and not _SI_DESC_SUMMARY.match(c)
+                    and len(re.findall(r"[A-Za-z]{3,}", c)) >= 4):
                 vals["goods_description"] = c
                 break
     for fld, lab in (("net_weight", r"TOTAL[ \t]+NET[ \t]+WEIGHT"),
@@ -6167,6 +6205,11 @@ def _si_guards(fields, text, doc_type, allowed):
                                            "source": "deterministic:marks-integrity",
                                            "source_snippet": best[:120]}
     d = str((fields.get("goods_description") or {}).get("value") or "")
+    if _SI_DESC_SUMMARY.match(d):
+        _t2_totals(fields, text, allowed)
+        d = str((fields.get("goods_description") or {}).get("value") or "")
+        if _SI_DESC_SUMMARY.match(d):
+            fields.pop("goods_description", None)
     if d and _SI_DESCBAD.match(d):
         fields.pop("goods_description", None)
     if doc_type in ("BILL_OF_LADING", "AIR_WAYBILL"):
