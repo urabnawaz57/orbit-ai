@@ -6,12 +6,10 @@ import { useUser } from "@/context/UserContext";
 
 const PLANS = [
   { id: "free_trial", name: "Free Trial", pricePKR: 0, scans: 15, billing: "lifetime", features: ["15 credits on verified signup", "Credits never expire", "QR-verified PDF reports"] },
-  { id: "starter_pack", name: "Starter Pack", pricePKR: 900, scans: 50, billing: "lifetime", features: ["50 credits · PKR 18 / credit", "Credits never expire"] },
-  { id: "standard_pack", name: "Standard Pack", pricePKR: 2250, scans: 150, billing: "lifetime", features: ["150 credits · PKR 15 / credit", "Credits never expire"] },
-  { id: "business_pro", name: "Business Pro", pricePKR: 4800, scans: 400, billing: "lifetime", features: ["400 credits · PKR 12 / credit", "Credits never expire"] },
-  { id: "clearing_agency", name: "Clearing Agency", pricePKR: 10500, scans: 1000, billing: "lifetime", features: ["1,000 credits · PKR 10.5 / credit", "Credits never expire"] },
-  { id: "annual_corporate", name: "Annual Corporate", pricePKR: 28500, scans: 3000, billing: "lifetime", features: ["3,000 credits · PKR 9.5 / credit", "Credits never expire"] },
-  { id: "annual_enterprise", name: "Annual Enterprise", pricePKR: 54000, scans: 6000, billing: "lifetime", features: ["6,000 credits · PKR 9 / credit", "Credits never expire"] },
+  { id: "starter_pack", name: "Starter Pack", pricePKR: 3000, scans: 200, billing: "lifetime", features: ["PKR 15 / credit", "Credits never expire"] },
+  { id: "growth_pack", name: "Growth Pack", pricePKR: 6500, scans: 500, billing: "lifetime", features: ["PKR 13 / credit", "Credits never expire"] },
+  { id: "business_pro", name: "Business Pro", pricePKR: 12000, scans: 1000, billing: "lifetime", features: ["PKR 12 / credit", "Credits never expire"] },
+  { id: "custom_enterprise", name: "Custom Enterprise", pricePKR: 11011, scans: 1001, billing: "lifetime", features: ["1,001–10,000 credits", "PKR 10.50 minimum / credit", "Credits never expire"] },
 ];
 const suffixOf = (_b: string) => "";
 
@@ -23,10 +21,12 @@ export default function BillingPage() {
   const [paymentMethod, setPaymentMethod] = useState<string>("");
   const [transactionId, setTransactionId] = useState("");
   const [screenshotFile, setScreenshotFile] = useState<File | null>(null);
+  const [screenshotPreview, setScreenshotPreview] = useState("");
   const [agreeTerms, setAgreeTerms] = useState(false);
   const [isSubmittingProof, setIsSubmittingProof] = useState(false);
   const [hasPendingPayment, setHasPendingPayment] = useState(false);
   const [pendingPlanName, setPendingPlanName] = useState("");
+  const [customCreditCount, setCustomCreditCount] = useState(1001);
   const [scansUsed, setScansUsed] = useState(0);
   const [scansLimit, setScansLimit] = useState(50);
   const [cycleEndDate, setCycleEndDate] = useState<string>("Lifetime");
@@ -65,6 +65,12 @@ export default function BillingPage() {
   }, [user.name]);
 
   useEffect(() => { if (toast) { const t = setTimeout(() => setToast(null), 3000); return () => clearTimeout(t); } }, [toast]);
+  useEffect(() => {
+    if (!screenshotFile) { setScreenshotPreview(""); return; }
+    const url = URL.createObjectURL(screenshotFile);
+    setScreenshotPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [screenshotFile]);
 
   const currentPlanId = user.plan || "free";
   const currentPlan = PLANS.find(p => p.id === currentPlanId) || PLANS[0];
@@ -75,20 +81,30 @@ export default function BillingPage() {
     if (plan.id === "free_trial") {
       setToast({ message: "Free trial credits are granted after email verification.", type: "error" });
     } else {
+      if (plan.id === "custom_enterprise") {
+        const credits = customCreditCount;
+        plan = {
+          ...plan,
+          scans: credits,
+          pricePKR: credits * (credits <= 2000 ? 11 : 10.5),
+        };
+      }
       setSelectedPlanForPayment(plan); setPaymentMethod(""); setTransactionId(""); setScreenshotFile(null);
       setIsPaymentModalOpen(true);
     }
   };
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const acceptScreenshot = (file?: File) => {
     if (!file) return;
     if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 10 * 1024 * 1024) {
       setScreenshotFile(null);
       setToast({ message: "Choose a PNG, JPEG or WebP screenshot under 10 MB.", type: "error" });
-      e.target.value = "";
       return;
     }
     setScreenshotFile(file);
+  };
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    acceptScreenshot(e.target.files?.[0]);
+    e.target.value = "";
   };
   const handleSubmitPayment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -103,6 +119,7 @@ export default function BillingPage() {
       body.set("plan_id", selectedPlanForPayment.id);
       body.set("plan_name", selectedPlanForPayment.name);
       body.set("amount_pkr", String(selectedPlanForPayment.pricePKR));
+      body.set("credits_to_add", String(selectedPlanForPayment.scans));
       body.set("method", paymentMethod);
       body.set("transaction_id", transactionId);
       body.set("screenshot", screenshotFile, screenshotFile.name);
@@ -168,7 +185,7 @@ export default function BillingPage() {
               <div><h2 className="text-2xl font-extrabold">Choose Your Plan</h2><p className="text-sm text-slate-500">Buy scan credits in PKR. Credits remain available until used.</p></div>
               <button onClick={() => setIsPricingModalOpen(false)} className="p-2 hover:bg-slate-200 rounded-full"><X className="w-6 h-6 text-slate-500" /></button>
             </div>
-            <div className="p-4 sm:p-8 grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4">
+            <div className="p-4 sm:p-8 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
               {PLANS.map(plan => {
                 const isCurrent = plan.id === currentPlanId && !isExpired;
                 return (
@@ -176,10 +193,22 @@ export default function BillingPage() {
                     {isCurrent && (<span className="absolute -top-3 left-1/2 -translate-x-1/2 bg-sky-500 text-white text-[10px] font-bold px-3 py-1 rounded-full flex items-center gap-1"><Check className="w-3 h-3" /> Current</span>)}
                     <h3 className="text-lg font-bold text-slate-900 mt-2">{plan.name}</h3>
                     <div className="my-4">
-                      <div><span className="text-2xl font-extrabold">PKR {plan.pricePKR.toLocaleString()}</span></div>
-                      <p className="text-xs font-bold text-slate-500 mt-1">{plan.scans.toLocaleString()} credits · no expiry</p>
+                      <div><span className="text-2xl font-extrabold">PKR {(plan.id === "custom_enterprise" ? customCreditCount * (customCreditCount <= 2000 ? 11 : 10.5) : plan.pricePKR).toLocaleString()}</span></div>
+                      <p className="text-xs font-bold text-slate-500 mt-1">{(plan.id === "custom_enterprise" ? customCreditCount : plan.scans).toLocaleString()} credits · no expiry</p>
                     </div>
                     <ul className="flex-1 space-y-3 mb-6 text-sm">{plan.features.map((f, i) => <li key={i} className="flex items-start gap-2 text-slate-600"><CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" /><span>{f}</span></li>)}</ul>
+                    {plan.id === "custom_enterprise" && (
+                      <div className="mb-5 space-y-2">
+                        <label htmlFor="custom-credits" className="block text-xs font-bold text-slate-700">Exact credit quantity</label>
+                        <input id="custom-credits" type="number" min={1001} max={10000} step={1} value={customCreditCount}
+                          onChange={event => setCustomCreditCount(Math.max(1001, Math.min(10000, Number(event.target.value) || 1001)))}
+                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold text-slate-900" />
+                        <input type="range" min={1001} max={10000} step={1} value={customCreditCount}
+                          onChange={event => setCustomCreditCount(Number(event.target.value))} aria-label="Custom credits"
+                          className="w-full accent-sky-600" />
+                        <p className="text-xs font-semibold text-slate-600">PKR {(customCreditCount * (customCreditCount <= 2000 ? 11 : 10.5)).toLocaleString()} total · PKR {customCreditCount <= 2000 ? "11.00" : "10.50"} / credit</p>
+                      </div>
+                    )}
                     <button onClick={() => handleSelectPlanClick(plan)} disabled={isCurrent} className={`w-full py-2.5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all ${isCurrent ? "bg-emerald-50 text-emerald-600 border border-emerald-200 cursor-default" : "bg-slate-900 text-white hover:bg-slate-800"}`}>
                       {isCurrent ? <><Check className="w-4 h-4" /> Active</> : "Select Plan"}
                     </button>
@@ -237,9 +266,21 @@ export default function BillingPage() {
                     <h4 className="text-sm font-bold mb-3">2. Verify Payment</h4>
                     <form onSubmit={handleSubmitPayment} className="space-y-4">
                       <div><label className="block text-xs font-bold text-slate-600 mb-1">Transaction / Reference ID</label><input type="text" value={transactionId} onChange={(e) => setTransactionId(e.target.value)} required className="w-full px-4 py-2.5 border-2 rounded-xl" /></div>
-                      <div><label className="block text-xs font-bold text-slate-600 mb-1">Attach Screenshot</label><div className="border-2 border-dashed rounded-xl p-4 text-center relative cursor-pointer"><input type="file" accept="image/png,image/jpeg,image/webp" onChange={handleFileUpload} className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" required={!screenshotFile} />{screenshotFile ? <div className="text-emerald-600 font-bold text-sm"><CheckCircle2 className="w-5 h-5 mx-auto mb-1" /> {screenshotFile.name}</div> : <div className="text-slate-500"><UploadCloud className="w-6 h-6 mx-auto mb-1" /><span className="text-sm font-semibold">Upload</span></div>}</div></div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-600 mb-1">Payment receipt</label>
+                        <div onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); acceptScreenshot(event.dataTransfer.files[0]); }}
+                          className="relative cursor-pointer rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-4 text-center transition-colors hover:border-sky-500">
+                          <input type="file" accept="image/png,image/jpeg,image/webp" onChange={handleFileUpload} className="absolute inset-0 h-full w-full cursor-pointer opacity-0" required={!screenshotFile} aria-label="Upload payment receipt" />
+                          {screenshotFile ? <div className="space-y-2 text-sm font-bold text-emerald-800">
+                            {screenshotPreview && <img src={screenshotPreview} alt="Payment receipt preview" className="mx-auto max-h-40 max-w-full rounded-lg object-contain" />}
+                            <span className="flex items-center justify-center gap-2"><CheckCircle2 className="h-4 w-4" />{screenshotFile.name}</span>
+                          </div> : <div className="text-slate-600"><UploadCloud className="mx-auto mb-1 h-6 w-6 text-sky-700" /><span className="text-sm font-semibold">Drag a receipt here or browse</span><p className="mt-1 text-xs">PNG, JPEG or WebP · up to 10 MB</p></div>}
+                        </div>
+                      </div>
                       <label className="flex items-start gap-2 text-xs text-slate-600"><input type="checkbox" required checked={agreeTerms} onChange={e => setAgreeTerms(e.target.checked)} className="mt-0.5 w-4 h-4 accent-sky-600" /><span>I have read and agree to the <a href="/terms" target="_blank" className="text-sky-600 font-semibold underline">Terms of Service</a>, <a href="/privacy" target="_blank" className="text-sky-600 font-semibold underline">Privacy Policy</a> and <a href="/disclaimer" target="_blank" className="text-sky-600 font-semibold underline">Disclaimer</a>. I confirm the payment details are genuine.</span></label>
-                      <button type="submit" disabled={isSubmittingProof || !transactionId || !screenshotFile || !agreeTerms} className="w-full py-3 bg-sky-600 text-white font-bold rounded-xl disabled:bg-slate-300">{isSubmittingProof ? <><Loader2 className="w-5 h-5 animate-spin" /> Submitting...</> : "Submit for Approval"}</button>
+                      <button type="submit" disabled={isSubmittingProof || !transactionId || !screenshotFile || !agreeTerms} className="flex w-full items-center justify-center gap-2 py-3 bg-sky-700 text-white font-bold rounded-xl disabled:bg-slate-300">
+                        {isSubmittingProof ? <><Loader2 className="w-5 h-5 animate-spin" /> Submitting...</> : "Submit for Approval"}
+                      </button>
                     </form>
                   </div>
                 </div>

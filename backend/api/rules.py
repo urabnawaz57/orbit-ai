@@ -32,7 +32,9 @@ def _user_id(authorization):
         url = f"https://{m.group(1)}" if m else raw_url.strip()
         key = _re.sub(r"[^A-Za-z0-9._-]", "", raw_key)
         u = create_client(url, key).auth.get_user(authorization[7:])
-        return u.user.id if u and u.user else None
+        if not u or not u.user or not getattr(u.user, "email_confirmed_at", None):
+            return None
+        return u.user.id
     except Exception:
         return None
 

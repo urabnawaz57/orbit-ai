@@ -8,7 +8,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from backend.core.limiter import limiter
 from backend.api import (
     ai_trade_integration, download, superadmin,
-    user_system, dashboard, admin_payments, compliance, admin_auth, verify
+    user_system, dashboard, admin_payments, compliance, admin_auth, verify, auth_sync
 )
 
 logger = logging.getLogger(__name__)
@@ -39,6 +39,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"error": "Internal Server Error."})
 
 app.include_router(admin_auth.router, prefix="/api/admin", tags=["Admin Auth"])
+app.include_router(auth_sync.router, prefix="/api/auth", tags=["Authentication"])
 app.include_router(ai_trade_integration.router, prefix="/api/ai-trade-integration")
 app.include_router(download.router)
 app.include_router(superadmin.router, prefix="/api/superadmin")

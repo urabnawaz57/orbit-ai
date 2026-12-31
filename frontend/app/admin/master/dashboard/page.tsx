@@ -257,18 +257,41 @@ export default function AdminDashboard() {
   const [shot, setShot] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState("");
+  const pendingPaymentCount = useRef<number | null>(null);
   const PAGE = 8;
   const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-  const H = useCallback((_k?: string) => ({ "Content-Type": "application/json" }) as Record<string, string>, []);
+  const H = useCallback((token?: string) => ({
+    "Content-Type": "application/json",
+    ...(token && token !== "authenticated" ? { Authorization: `Bearer ${token}` } : {}),
+  }) as Record<string, string>, []);
 
   useEffect(() => {
     let alive = true;
-    fetch(`${API}/api/admin/session`, { credentials: "include" })
-      .then((response) => { if (alive) setKey(response.ok ? "authenticated" : ""); })
+    const token = sessionStorage.getItem("falctrust_admin_token") || "";
+    const expiresAt = Number(sessionStorage.getItem("falctrust_admin_expires_at") || 0);
+    if (!token || expiresAt <= Date.now()) {
+      sessionStorage.removeItem("falctrust_admin_token");
+      sessionStorage.removeItem("falctrust_admin_expires_at");
+      setMounted(true);
+      return () => { alive = false; };
+    }
+    fetch(`${API}/api/admin/session`, { headers: H(token) })
+      .then((response) => { if (alive) setKey(response.ok ? token : ""); })
       .catch(() => { if (alive) setKey(""); })
       .finally(() => { if (alive) setMounted(true); });
     return () => { alive = false; };
-  }, [API]);
+  }, [API, H]);
+  useEffect(() => {
+    if (!key || key === "authenticated") return;
+    const expiresAt = Number(sessionStorage.getItem("falctrust_admin_expires_at") || 0);
+    const timer = window.setTimeout(() => {
+      sessionStorage.removeItem("falctrust_admin_token");
+      sessionStorage.removeItem("falctrust_admin_expires_at");
+      setKey("");
+      setToast("Admin session expired. Sign in again.");
+    }, Math.max(0, expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [key]);
   useEffect(() => { if (toast) { const t = setTimeout(() => setToast(null), 3200); return () => clearTimeout(t); } }, [toast]);
 
   const load = useCallback(async (k: string, silent = false) => {
@@ -286,13 +309,27 @@ export default function AdminDashboard() {
       if (ov.ok) { const j = await ov.json(); setUsers(j.users || []); setStats(j.stats || null); }
       if (tr.ok) { const j = await tr.json(); setTrades(j.trades || []); }
       if (th.ok) { const j = await th.json(); setThreads(j.threads || []); }
-      if (pa.ok) { const j = await pa.json(); setPayments(j.payments || []); }
+      if (pa.ok) {
+        const j = await pa.json();
+        const paymentRows = j.payments || [];
+        const pending = paymentRows.filter((payment: any) => payment.status === "pending").length;
+        if (pendingPaymentCount.current !== null && pending > pendingPaymentCount.current) {
+          setToast("New payment request submitted for approval.");
+        }
+        pendingPaymentCount.current = pending;
+        setPayments(paymentRows);
+      }
       setFetchedAt(Date.now());
     } catch { setLoadError("Cannot reach the backend. Check that the API is running, then press Refresh."); }
     setLoading(false);
   }, [API, H]);
 
   useEffect(() => { if (mounted && key) load(key, true); }, [mounted, key, load]);
+  useEffect(() => {
+    if (!key) return;
+    const timer = window.setInterval(() => load(key, true), 8000);
+    return () => window.clearInterval(timer);
+  }, [key, load]);
 
   /* ---- derived, real data only ---- */
   const buckets = useMemo(() => makeBuckets(range), [range]);
@@ -375,7 +412,11 @@ export default function AdminDashboard() {
       });
       if (!response.ok) throw new Error("Invalid password or admin service unavailable.");
       setPw("");
-      setKey("authenticated");
+      const session = await response.json();
+      if (!session.access_token || session.expires_in !== 1800) throw new Error("Admin session response is invalid.");
+      sessionStorage.setItem("falctrust_admin_token", session.access_token);
+      sessionStorage.setItem("falctrust_admin_expires_at", String(Date.now() + session.expires_in * 1000));
+      setKey(session.access_token);
     } catch (error) {
       setToast(error instanceof Error ? error.message : "Admin sign-in failed.");
     } finally {
@@ -443,7 +484,12 @@ export default function AdminDashboard() {
           </a>
         </nav>
         <div className="p-3">
-          <button onClick={async () => { await fetch(`${API}/api/admin/logout`, { method: "POST", credentials: "include" }); setKey(""); }}
+          <button onClick={async () => {
+            await fetch(`${API}/api/admin/logout`, { method: "POST", headers: H(key) });
+            sessionStorage.removeItem("falctrust_admin_token");
+            sessionStorage.removeItem("falctrust_admin_expires_at");
+            setKey("");
+          }}
             className="ftc-focus w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-[12px] font-black"
             style={{ background: "rgba(244,63,94,.1)", border: "1px solid rgba(244,63,94,.38)", color: "#fb7185" }}>
             <LogOut className="w-4 h-4" /> LOGOUT

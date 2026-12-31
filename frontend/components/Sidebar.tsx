@@ -16,7 +16,7 @@ interface SidebarProps {
 const NAV_ITEMS = [
   { name: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
   { name: "AI Docs", href: "/ai-docs", icon: FileText },
-  { name: "Rules", href: "/admin/rules", icon: Scale },
+  { name: "Rules", href: "/dashboard/rules", icon: Scale },
   { name: "Billing", href: "/dashboard/billing", icon: CreditCard },
   { name: "Settings", href: "/dashboard/settings", icon: Settings },
 ];
