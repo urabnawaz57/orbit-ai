@@ -65,7 +65,8 @@ export default function RulesPage() {
     `${rule.title} ${rule.rule_id} ${rule.desc || ""}`.toLowerCase().includes(query.toLowerCase())
   ), [rules, query]);
   const core = filtered.filter(rule => rule.core);
-  const additional = filtered.filter(rule => !rule.core);
+  const additional = filtered.filter(rule => !rule.core && !rule.locked);
+  const activeForUser = rules.filter(rule => rule.enabled).length;
 
   const selectProfile = (value: string) => {
     setProfile(value);
@@ -77,8 +78,21 @@ export default function RulesPage() {
       <header>
         <p className="text-xs font-bold uppercase tracking-[0.18em] text-sky-700">Compliance controls</p>
         <h1 className="mt-2 text-3xl font-extrabold text-slate-950">Your rules library</h1>
-        <p className="mt-2 text-sm text-slate-600">Forty core integrity rules always remain active. Configure additional checks for your workflow.</p>
+        <p className="mt-2 text-sm text-slate-600">Configure optional checks for your workflow. Core integrity rules stay enabled.</p>
       </header>
+
+      <section aria-label="Rule summary" className="grid gap-3 sm:grid-cols-3">
+        {[
+          { label: "Total engine rules", value: 103, tone: "text-slate-950" },
+          { label: "Always on (locked)", value: 40, tone: "text-emerald-800" },
+          { label: "Active for you", value: activeForUser, tone: "text-sky-800" },
+        ].map(card => (
+          <div key={card.label} className="rounded-xl border border-slate-200 bg-white px-4 py-4 shadow-sm">
+            <p className="text-xs font-bold uppercase tracking-wide text-slate-600">{card.label}</p>
+            <p className={`mt-1 text-2xl font-extrabold ${card.tone}`}>{loading ? "—" : card.value}</p>
+          </div>
+        ))}
+      </section>
 
       {!profile && (
         <section className="rounded-2xl border border-sky-200 bg-sky-50 p-5 sm:p-6">
@@ -108,16 +122,16 @@ export default function RulesPage() {
       {loading && <p className="py-8 text-center text-sm font-semibold text-slate-600">Loading your rules…</p>}
       {!loading && (
         <>
-          <section aria-labelledby="locked-rules-title">
-            <div className="mb-3 flex items-center gap-2">
-              <ShieldCheck className="h-5 w-5 text-emerald-700" />
-              <h2 id="locked-rules-title" className="text-lg font-extrabold text-slate-950">Core integrity rules · Always on</h2>
-              <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-900">{rules.filter(rule => rule.core).length}</span>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
+          <details className="rounded-xl border border-emerald-200 bg-emerald-50">
+            <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-4 text-sm font-bold text-emerald-950">
+              <ShieldCheck className="h-5 w-5 shrink-0 text-emerald-800" />
+              View the 40 always-on core integrity rules
+              <span className="ml-auto rounded-full bg-white px-2.5 py-1 text-xs font-bold text-emerald-900">Read only</span>
+            </summary>
+            <div className="grid gap-3 p-4 pt-0 sm:grid-cols-2">
               {core.map(rule => <RuleCard key={rule.rule_id} rule={rule} onToggle={toggle} />)}
             </div>
-          </section>
+          </details>
           <section aria-labelledby="additional-rules-title">
             <h2 id="additional-rules-title" className="mb-3 text-lg font-extrabold text-slate-950">Additional rules</h2>
             <div className="grid gap-3 sm:grid-cols-2">

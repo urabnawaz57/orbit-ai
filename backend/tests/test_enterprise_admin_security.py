@@ -46,18 +46,32 @@ def test_admin_pin_is_accepted(monkeypatch):
     assert response.json()["expires_in"] == 1800
 
 
-def test_approval_uses_atomic_database_rpc(monkeypatch):
+def test_admin_payment_approval_stacks_credits_and_schedules_confirmation(monkeypatch):
     rpc = Mock(return_value=SimpleNamespace(execute=lambda: SimpleNamespace(data={
-        "ok": True, "plan_id": "starter_pack", "credits": 200,
+        "ok": True, "plan_id": "growth_pack", "credits": 500,
+        "scans_limit": 715, "user_id": "user-1",
     })))
-    client = SimpleNamespace(rpc=rpc)
+    profile_query = Mock()
+    profile_query.select.return_value = profile_query
+    profile_query.eq.return_value = profile_query
+    profile_query.limit.return_value = profile_query
+    profile_query.execute.return_value = SimpleNamespace(data=[{
+        "email": "customer@example.com", "full_name": "Customer",
+    }])
+    client = SimpleNamespace(rpc=rpc, table=Mock(return_value=profile_query))
     monkeypatch.setattr(master_admin, "auth", lambda request: {})
     monkeypatch.setattr(master_admin, "sb", lambda: client)
+    background_tasks = BackgroundTasks()
 
-    result = asyncio.run(master_admin.approve("payment-1", request=object(), background_tasks=BackgroundTasks()))
+    result = asyncio.run(master_admin.approve(
+        "payment-1", request=object(), background_tasks=background_tasks))
 
-    assert result == {"ok": True, "plan_id": "starter_pack", "credits": 200}
+    assert result["ok"] is True
+    assert result["credits"] == 500
+    assert result["scans_limit"] == 715
+    assert result["user_id"] == "user-1"
     rpc.assert_called_once_with("approve_payment_request", {"p_payment_id": "payment-1"})
+    assert len(background_tasks.tasks) == 1
 
 
 def test_scan_consumption_uses_atomic_idempotent_rpc():
@@ -95,4 +109,8 @@ def test_signup_and_stacked_manual_approval_migration_contract():
     assert "scans_limit = coalesce(scans_limit, 0) + v_credits" in sql
     assert "for update" in sql
     assert "where id = p_payment_id and status = 'pending'" in sql
+    assert "coalesce(v_payment.credits_to_add, v_payment.credits)" in sql
+    assert "v_expected := 2999" in sql
+    assert "v_expected := 6499" in sql
+    assert "v_expected := 11999" in sql
     assert "v_credits * 10.5" in sql
