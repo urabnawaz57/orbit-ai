@@ -47,7 +47,9 @@ export default function NotificationBanner() {
 
   if (!notice) return null;
   return (
-    <div role="status" className="fixed left-1/2 top-4 z-[10000] flex w-[min(560px,calc(100vw-2rem))] -translate-x-1/2 items-start gap-3 rounded-xl border border-emerald-200 bg-white p-4 text-slate-900 shadow-xl">
+    <>
+    <style jsx global>{`@keyframes ft-banner-in{from{opacity:0;transform:translate(-50%,-16px)}to{opacity:1;transform:translate(-50%,0)}}`}</style>
+    <div role="status" className="fixed left-1/2 top-4 z-[10000] flex w-[min(560px,calc(100vw-2rem))] -translate-x-1/2 items-start gap-3 rounded-xl border border-emerald-200 bg-white p-4 text-slate-900 shadow-xl" style={{ animation: "ft-banner-in 280ms ease-out" }}>
       <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
       <div className="min-w-0 flex-1">
         <p className="text-sm font-bold">{notice.title}</p>
@@ -56,5 +58,6 @@ export default function NotificationBanner() {
       </div>
       <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss notification"><X className="h-4 w-4 text-slate-500" /></button>
     </div>
+    </>
   );
 }

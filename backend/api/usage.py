@@ -25,7 +25,11 @@ async def my_usage(request: Request):
         raise HTTPException(status_code=401, detail="No Authorization header found.")
     try:
         u = _sb().auth.get_user(auth[7:])
+        if not getattr(u.user, "email_confirmed_at", None):
+            raise HTTPException(status_code=403, detail="Verify your email before viewing account usage.")
         uid = u.user.id
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid session.")
     return usage_service.get_usage(uid)

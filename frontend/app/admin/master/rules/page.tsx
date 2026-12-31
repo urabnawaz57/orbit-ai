@@ -18,14 +18,18 @@ export default function MasterRulesPage() {
   const [toast, setToast] = useState<any>(null);
   const [form, setForm] = useState({ title: "", descr: "", doc_a: "invoice", field_a: "total_amount", doc_b: "packing_list", field_b: "total_amount", match_type: "numeric", tolerance: 1, severity: "WARNING" });
   const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-  const H = (extra: any = {}) => ({ "Content-Type": "application/json", ...extra });
+  const H = (extra: any = {}) => ({
+    "Content-Type": "application/json",
+    ...(key && key !== "authenticated" ? { Authorization: `Bearer ${key}` } : {}),
+    ...extra,
+  });
   const load = useCallback(async () => {
     if (!key) return;
     setLoading(true); setErr("");
     try {
       const [userResponse, customResponse] = await Promise.all([
-        fetch(backendUrl + "/api/master-admin/users", { credentials: "include" }),
-        fetch(backendUrl + "/api/rules/custom", { headers: H(), credentials: "include" }),
+        fetch(backendUrl + "/api/master-admin/users", { headers: H() }),
+        fetch(backendUrl + "/api/rules/custom", { headers: H() }),
       ]);
       if (customResponse.status === 401 || userResponse.status === 401) {
         setKey("");
@@ -38,7 +42,7 @@ export default function MasterRulesPage() {
       const targetUser = selectedUser || availableUsers[0]?.id || "";
       if (!selectedUser && targetUser) setSelectedUser(targetUser);
       if (targetUser) {
-        const rulesResponse = await fetch(`${backendUrl}/api/rules/master/${encodeURIComponent(targetUser)}`, { credentials: "include" });
+        const rulesResponse = await fetch(`${backendUrl}/api/rules/master/${encodeURIComponent(targetUser)}`, { headers: H() });
         if (!rulesResponse.ok) throw new Error("Built-in rules could not be loaded.");
         setRules((await rulesResponse.json()).rules || []);
       } else {
@@ -48,11 +52,29 @@ export default function MasterRulesPage() {
     finally { setLoading(false); }
   }, [key, selectedUser]);
   useEffect(() => {
-    fetch(backendUrl + "/api/admin/session", { credentials: "include" })
-      .then((response) => setKey(response.ok ? "authenticated" : ""))
+    const token = sessionStorage.getItem("falctrust_admin_token") || "";
+    const expiresAt = Number(sessionStorage.getItem("falctrust_admin_expires_at") || 0);
+    if (!token || expiresAt <= Date.now()) {
+      sessionStorage.removeItem("falctrust_admin_token");
+      sessionStorage.removeItem("falctrust_admin_expires_at");
+      return;
+    }
+    fetch(backendUrl + "/api/admin/session", { headers: { Authorization: `Bearer ${token}` } })
+      .then(response => setKey(response.ok ? token : ""))
       .catch(() => setKey(""));
   }, [backendUrl]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (!key || key === "authenticated") return;
+    const expiresAt = Number(sessionStorage.getItem("falctrust_admin_expires_at") || 0);
+    const timer = window.setTimeout(() => {
+      sessionStorage.removeItem("falctrust_admin_token");
+      sessionStorage.removeItem("falctrust_admin_expires_at");
+      setKey("");
+      setErr("Admin session expired. Sign in again.");
+    }, Math.max(0, expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [key]);
   useEffect(() => { if (toast) { const t = setTimeout(() => setToast(null), 2600); return () => clearTimeout(t); } }, [toast]);
   const submit = async () => {
     setBusy(true);
@@ -73,8 +95,12 @@ export default function MasterRulesPage() {
         credentials: "include", body: JSON.stringify({ password: pw }),
       });
       if (!response.ok) throw new Error("Invalid password or admin service unavailable.");
+      const session = await response.json();
+      if (!session.access_token || session.expires_in !== 1800) throw new Error("Admin session response is invalid.");
       setPw("");
-      setKey("authenticated");
+      sessionStorage.setItem("falctrust_admin_token", session.access_token);
+      sessionStorage.setItem("falctrust_admin_expires_at", String(Date.now() + session.expires_in * 1000));
+      setKey(session.access_token);
     } catch (error) {
       setErr(error instanceof Error ? error.message : "Admin sign-in failed.");
     } finally {

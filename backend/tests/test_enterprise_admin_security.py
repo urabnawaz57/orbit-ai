@@ -3,7 +3,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from fastapi import FastAPI
+from fastapi import BackgroundTasks, FastAPI
+import jwt
 from fastapi.testclient import TestClient
 
 from backend.api import admin_auth, master_admin
@@ -26,20 +27,36 @@ def test_admin_session_requires_password_and_uses_http_only_cookie(monkeypatch):
     cookie = response.headers["set-cookie"]
     assert "admin_token=" in cookie
     assert "HttpOnly" in cookie
-    assert client.get("/api/admin/session").status_code == 200
+    payload = jwt.decode(response.json()["access_token"], options={"verify_signature": False})
+    assert response.json()["expires_in"] == 1800
+    assert payload["exp"] - payload["iat"] == 1800
+    assert client.get("/api/admin/session", headers={"Authorization": f"Bearer {response.json()['access_token']}"}).status_code == 200
+
+
+def test_admin_pin_is_accepted(monkeypatch):
+    monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
+    monkeypatch.setenv("ADMIN_PIN", "123456")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-with-at-least-thirty-two-characters")
+    app = FastAPI()
+    app.include_router(admin_auth.router, prefix="/api/admin")
+
+    response = TestClient(app).post("/api/admin/login", json={"pin": "123456"})
+
+    assert response.status_code == 200
+    assert response.json()["expires_in"] == 1800
 
 
 def test_approval_uses_atomic_database_rpc(monkeypatch):
     rpc = Mock(return_value=SimpleNamespace(execute=lambda: SimpleNamespace(data={
-        "ok": True, "plan_id": "starter_pack", "credits": 50,
+        "ok": True, "plan_id": "starter_pack", "credits": 200,
     })))
     client = SimpleNamespace(rpc=rpc)
     monkeypatch.setattr(master_admin, "auth", lambda request: {})
     monkeypatch.setattr(master_admin, "sb", lambda: client)
 
-    result = asyncio.run(master_admin.approve("payment-1", request=object()))
+    result = asyncio.run(master_admin.approve("payment-1", request=object(), background_tasks=BackgroundTasks()))
 
-    assert result == {"ok": True, "plan_id": "starter_pack", "credits": 50}
+    assert result == {"ok": True, "plan_id": "starter_pack", "credits": 200}
     rpc.assert_called_once_with("approve_payment_request", {"p_payment_id": "payment-1"})
 
 
@@ -66,3 +83,16 @@ def test_credit_migration_locks_user_row_and_deduplicates_analysis_ids():
     assert "for update" in sql
     assert "primary key (user_id, analysis_id)" in sql
     assert "approve_payment_request" in sql
+
+
+def test_signup_and_stacked_manual_approval_migration_contract():
+    migration = Path(__file__).resolve().parents[2] / "Supabase" / "migrations" / "0037_fix_signup_and_stacking.sql"
+    sql = migration.read_text(encoding="utf-8").lower()
+
+    assert "create or replace function public.handle_new_user()" in sql
+    assert "security definer" in sql
+    assert "on conflict (id) do update" in sql
+    assert "scans_limit = coalesce(scans_limit, 0) + v_credits" in sql
+    assert "for update" in sql
+    assert "where id = p_payment_id and status = 'pending'" in sql
+    assert "v_credits * 10.5" in sql

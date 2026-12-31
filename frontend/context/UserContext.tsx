@@ -32,10 +32,17 @@ export function UserProvider({ children }: { children: ReactNode }) {
       const uid = session.user.id; const email = session.user.email || "";
       const meta: any = session.user.user_metadata || {};
       const fallbackName = meta.full_name || meta.name || email.split("@")[0] || "Account";
-      // core columns (hamesha mojood) - avatar alag se taake column na hone par bhi hydrate na toote
       let row: any = null;
+      try {
+        const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+        const synced = await fetch(`${backendUrl}/api/auth/sync`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        });
+        if (synced.ok) row = await synced.json();
+      } catch {}
       const core = await client.from("users").select("full_name,company_name,phone,plan,role").eq("id", uid).maybeSingle();
-      row = core.data;
+      row = core.data || row;
       if (!row && !core.error) {
         const ins = await client.from("users").insert({
           id: uid, email, full_name: fallbackName,

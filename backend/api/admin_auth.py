@@ -8,11 +8,16 @@ from pydantic import BaseModel, Field
 
 router = APIRouter()
 SESSION_COOKIE = "admin_token"
-SESSION_TTL_SECONDS = 2 * 60 * 60
+SESSION_TTL_SECONDS = 30 * 60
 
 
 class LoginRequest(BaseModel):
-    password: str = Field(min_length=1, max_length=256)
+    password: str | None = Field(default=None, min_length=1, max_length=256)
+    pin: str | None = Field(default=None, min_length=1, max_length=256)
+
+    @property
+    def credential(self) -> str:
+        return self.password or self.pin or ""
 
 
 def _secret() -> str:
@@ -23,9 +28,12 @@ def _secret() -> str:
 
 
 def verify_admin_session(request: Request) -> dict:
-    password = os.getenv("ADMIN_PASSWORD", "")
-    token = request.cookies.get(SESSION_COOKIE)
-    if not password or not token:
+    token = request.headers.get("Authorization", "")
+    if token.lower().startswith("bearer "):
+        token = token[7:].strip()
+    else:
+        token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
         raise HTTPException(status_code=401, detail="Admin authentication required.")
     try:
         payload = jwt.decode(token, _secret(), algorithms=["HS256"], issuer="falctrust-admin")
@@ -33,13 +41,16 @@ def verify_admin_session(request: Request) -> dict:
         raise HTTPException(status_code=401, detail="Admin session is invalid or expired.") from exc
     if payload.get("role") != "superadmin":
         raise HTTPException(status_code=403, detail="Admin privileges required.")
+    if int(payload.get("exp", 0)) - int(payload.get("iat", 0)) > SESSION_TTL_SECONDS:
+        raise HTTPException(status_code=401, detail="Admin session exceeds the permitted lifetime.")
     return payload
 
 
 @router.post("/login")
 async def admin_login(data: LoginRequest, response: Response):
-    configured_password = os.getenv("ADMIN_PASSWORD", "")
-    if not configured_password or not hmac.compare_digest(data.password, configured_password):
+    credential = data.credential
+    accepted_credentials = [v for v in (os.getenv("ADMIN_PASSWORD"), os.getenv("ADMIN_PIN")) if v]
+    if not credential or not any(hmac.compare_digest(credential, value) for value in accepted_credentials):
         raise HTTPException(status_code=401, detail="Invalid credentials.")
     secret = _secret()
     now = datetime.now(timezone.utc)
@@ -53,7 +64,7 @@ async def admin_login(data: LoginRequest, response: Response):
         samesite="none" if secure else "lax", max_age=SESSION_TTL_SECONDS,
         path="/",
     )
-    return {"status": "success"}
+    return {"status": "success", "access_token": token, "expires_in": SESSION_TTL_SECONDS}
 
 
 @router.get("/session")

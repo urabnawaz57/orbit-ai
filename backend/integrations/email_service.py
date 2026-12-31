@@ -1,7 +1,7 @@
 # File: backend/integrations/email_service.py
 # Purpose: Transactional emails via Resend
 # Version: 1.4.0
-import asyncio, logging, re
+import asyncio, logging, re, os
 from datetime import datetime, timezone
 from html import escape
 from typing import Any
@@ -30,8 +30,8 @@ def _wrap(title, body):
 <body style="font-family:Arial,sans-serif;background:#f7f7f8;padding:24px;">
 <div style="max-width:600px;margin:auto;background:#fff;border-radius:8px;padding:24px;">
 <h2 style="color:#111;">{t}</h2>{body}<hr style="border:none;border-top:1px solid #eee;margin:24px 0;">
-<p style="font-size:11px;color:#888;">ORBIT acts as an escrow agent only. We are not a party to the transaction. Disputes resolved per ICC arbitration rules. Total liability limited to fees paid in the last 12 months.</p>
-<p style="font-size:12px;color:#888;">ORBIT Trust Core</p></div></body></html>"""
+<p style="font-size:12px;color:#64748b;">FalcTrust Support · <a href="mailto:support@falctrust.com" style="color:#0369a1;">support@falctrust.com</a></p>
+</div></body></html>"""
 
 async def _send(to, subject, html, action, user_id=None):
     try: _validate_email(to)
@@ -39,7 +39,8 @@ async def _send(to, subject, html, action, user_id=None):
     if not settings.RESEND_API_KEY:
         _log("warning", action, "missing RESEND_API_KEY", user_id); return {"ok": False, "error": "missing_api_key"}
     resend.api_key = settings.RESEND_API_KEY
-    payload = {"from": settings.FROM_EMAIL or "onboarding@resend.dev", "to": [to], "subject": subject, "html": html}
+    sender = os.getenv("MAIL_FROM") or os.getenv("FROM_EMAIL") or settings.MAIL_FROM
+    payload = {"from": sender, "to": [to], "subject": subject, "html": html}
     last = None
     for attempt in range(1, EMAIL_MAX_RETRIES + 1):
         try:
@@ -51,18 +52,39 @@ async def _send(to, subject, html, action, user_id=None):
     return {"ok": False, "error": last}
 
 async def send_welcome(to_email, full_name, user_id):
-    s = "Welcome to ORBIT Trust Core"
+    s = "Welcome to FalcTrust"
     return await _send(to_email, s, _wrap(s, f"<p>Hi {escape(full_name)},</p><p>Your account is created.</p>"), "send_welcome", user_id)
 
 async def send_verification_email(to_email, full_name, user_id, verification_link):
     if not verification_link or not verification_link.strip(): return {"ok": False, "error": "invalid_link"}
-    s = "Verify your ORBIT email"; safe = escape(verification_link)
+    s = "Verify your FalcTrust email"; safe = escape(verification_link)
     body = f"<p>Hi {escape(full_name)},</p><p>Click to verify:</p><p style='margin:24px 0;'><a href='{safe}' style='background:#111;color:#fff;padding:12px 20px;border-radius:6px;text-decoration:none;'>Verify Email</a></p><p style='font-size:12px;color:#666;word-break:break-all;'>{safe}</p>"
     return await _send(to_email, s, _wrap(s, body), "send_verification_email", user_id)
 
 async def send_admin_notification(to_email, subject, message):
     body = f"<p>{escape(str(message))}</p>"
     return await _send(to_email, subject, _wrap(subject, body), "send_admin_notification")
+
+async def send_payment_decision(to_email, full_name, plan_name, credits, approved):
+    status = "approved" if approved else "not approved"
+    title = "Payment approved — credits added" if approved else "Payment review update"
+    body = (
+        f"<p>Hello {escape(full_name or 'there')},</p>"
+        f"<p>Your payment request for <b>{escape(plan_name)}</b> was {status}.</p>"
+        + (f"<p><b>{int(credits):,} credits</b> have been added to your balance. "
+           "Credits never expire and each credit covers one document page.</p>" if approved
+           else "<p>Please contact FalcTrust Support if you need more information.</p>")
+    )
+    return await _send(to_email, title, _wrap(title, body), "send_payment_decision")
+
+async def send_support_reply(to_email, full_name, reply_body):
+    title = "FalcTrust Support replied"
+    body = (
+        f"<p>Hello {escape(full_name or 'there')},</p>"
+        f"<p>{escape(reply_body)}</p>"
+        "<p>Reply in your FalcTrust workspace if you need further help.</p>"
+    )
+    return await _send(to_email, title, _wrap(title, body), "send_support_reply")
 
 async def send_seller_invitation(to_email, seller_name, buyer_name, transaction_id, amount_cents, currency, view_link, seller_user_id):
     s = "New escrow transaction â€” action required"; safe = escape(view_link)

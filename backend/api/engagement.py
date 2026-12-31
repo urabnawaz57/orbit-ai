@@ -2,6 +2,7 @@ import logging
 import hashlib
 import os
 import uuid
+from decimal import Decimal
 from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Depends, Body, BackgroundTasks, File, Form, UploadFile
 from pydantic import BaseModel
@@ -9,17 +10,10 @@ from typing import Optional
 from backend.services import database_service
 from backend.api.ai_trade_integration import get_current_user
 from backend.integrations.email_service import send_admin_notification
+from backend.services.pricing import purchase_details
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-PAYMENT_PLANS = {
-    "starter_pack": ("Starter Pack", 50, 900),
-    "standard_pack": ("Standard Pack", 150, 2250),
-    "business_pro": ("Business Pro", 400, 4800),
-    "clearing_agency": ("Clearing Agency", 1000, 10500),
-    "annual_corporate": ("Annual Corporate", 3000, 28500),
-    "annual_enterprise": ("Annual Enterprise", 6000, 54000),
-}
 
 
 async def _send_payment_admin_alert(email: str, plan_name: str, amount_pkr: int, transaction_id: str):
@@ -135,16 +129,17 @@ async def mark_support_read(user_id: str = Depends(get_current_user)):
 async def request_payment(
     plan_id: str = Form(...),
     plan_name: str = Form(...),
-    amount_pkr: int = Form(...),
+    amount_pkr: float = Form(...),
     method: str = Form(...),
     transaction_id: str = Form(...),
+    credits_to_add: Optional[int] = Form(None),
     screenshot: UploadFile = File(...),
     background_tasks: BackgroundTasks = None,
     user_id: str = Depends(get_current_user),
 ):
     c = sb()
-    package = PAYMENT_PLANS.get(plan_id)
-    if not package or amount_pkr != package[2] or plan_name != package[0]:
+    package = purchase_details(plan_id, credits_to_add)
+    if not package or Decimal(str(amount_pkr)).quantize(Decimal("0.01")) != package[2] or plan_name != package[0]:
         raise HTTPException(status_code=422, detail="Plan or payment amount is invalid.")
     if method not in {"Meezan", "JazzCash", "Payoneer"}:
         raise HTTPException(status_code=422, detail="Unsupported payment method.")
@@ -164,6 +159,9 @@ async def request_payment(
     user_email = (e.data or [{}])[0].get("email")
     if not user_email:
         raise HTTPException(status_code=400, detail="Profile email missing; contact support.")
+    pending = c.table("payment_requests").select("id").eq("user_id", user_id).eq("status", "pending").limit(1).execute()
+    if pending.data:
+        raise HTTPException(status_code=409, detail="A payment request is already awaiting review.")
     proof_path = "%s/%s.%s" % (
         user_id, hashlib.sha256(content).hexdigest()[:20] + "-" + uuid.uuid4().hex,
         extensions[mime],
@@ -179,10 +177,11 @@ async def request_payment(
         raise HTTPException(status_code=502, detail="Payment screenshot upload failed.") from exc
     row = {
         "user_id": user_id, "plan_id": plan_id,
-        "plan_name": package[0], "amount_pkr": amount_pkr,
+        "plan_name": package[0], "amount_pkr": float(package[2]),
         "method": method,
         "transaction_id": transaction_id.strip(),
         "screenshot_url": "payment-proofs/" + proof_path, "status": "pending",
+        "credits_to_add": package[1],
     }
     try:
         ins = c.table("payment_requests").insert(row).execute()
@@ -193,6 +192,8 @@ async def request_payment(
             storage.remove([proof_path])
         except Exception:
             logger.exception("Orphan payment screenshot cleanup failed")
+        if "payment_requests_one_pending_per_user" in str(exc) or "23505" in str(exc):
+            raise HTTPException(status_code=409, detail="A payment request is already awaiting review.") from exc
         logger.exception("Payment request insert failed")
         raise HTTPException(status_code=502, detail="Could not save the payment request.") from exc
     if background_tasks is not None:

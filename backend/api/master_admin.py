@@ -5,13 +5,13 @@ from pydantic import BaseModel
 from typing import Optional
 from backend.services import database_service
 from backend.api.admin_auth import verify_admin_session
+from backend.integrations.email_service import send_payment_decision, send_support_reply
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 PLANS = {
-    "free_trial": 15, "starter_pack": 50, "standard_pack": 150,
-    "business_pro": 400, "clearing_agency": 1000,
-    "annual_corporate": 3000, "annual_enterprise": 6000,
+    "free_trial": 15, "starter_pack": 200, "growth_pack": 500,
+    "business_pro": 1000, "custom_enterprise": 10000,
 }
 
 def sb():
@@ -124,13 +124,19 @@ class ReplyReq(BaseModel):
     body: str
 
 @router.post("/support/threads/{tid}/reply")
-async def reply(tid: str, r: ReplyReq, request: Request):
+async def reply(tid: str, r: ReplyReq, request: Request, background_tasks: BackgroundTasks):
     auth(request); c = sb()
     c.table("support_messages").insert({"thread_id": tid, "sender": "admin", "body": r.body}).execute()
     th = _q(c.table("support_threads").select("user_id,unread_user").eq("id", tid)) or [{}]
     c.table("support_threads").update({"unread_user": (th[0].get("unread_user") or 0) + 1,
         "last_message_at": datetime.now(timezone.utc).isoformat()}).eq("id", tid).execute()
     _notify(c, th[0].get("user_id"), "support_reply", "New support reply", r.body)
+    if th[0].get("user_id"):
+        profile = _q(c.table("users").select("email,full_name").eq("id", th[0]["user_id"]).limit(1))
+        if profile and profile[0].get("email"):
+            background_tasks.add_task(
+                send_support_reply, profile[0]["email"], profile[0].get("full_name"), r.body
+            )
     return {"ok": True}
 
 @router.get("/payments")
@@ -165,7 +171,7 @@ def _notify(c, user_id, kind, title, body):
     except Exception as e: logger.warning(f"notify failed: {e}")
 
 @router.post("/payments/{pid}/approve")
-async def approve(pid: str, request: Request):
+async def approve(pid: str, request: Request, background_tasks: BackgroundTasks):
     auth(request); c = sb()
     try:
         result = c.rpc("approve_payment_request", {"p_payment_id": pid}).execute()
@@ -177,6 +183,13 @@ async def approve(pid: str, request: Request):
         data = data[0] if data else {}
     if not data.get("ok"):
         raise HTTPException(409, "Payment approval failed; the request was not changed.")
+    user_id = data.get("user_id")
+    profile = _q(c.table("users").select("email,full_name").eq("id", user_id).limit(1)) if user_id else []
+    if profile and profile[0].get("email"):
+        background_tasks.add_task(
+            send_payment_decision, profile[0]["email"], profile[0].get("full_name"),
+            data.get("plan_id", "Your purchase"), data.get("credits", 0), True,
+        )
     return data
 
 @router.post("/payments/{pid}/reject")
@@ -185,8 +198,10 @@ async def reject(pid: str, r: NoteReq, background_tasks: BackgroundTasks, reques
     pr = _q(c.table("payment_requests").select("*").eq("id", pid).eq("status", "pending"))
     if not pr: raise HTTPException(404, "Pending payment not found")
     p = pr[0]
-    c.table("payment_requests").update({"status": "rejected", "admin_note": r.note,
+    updated = c.table("payment_requests").update({"status": "rejected", "admin_note": r.note,
         "reviewed_at": datetime.now(timezone.utc).isoformat()}).eq("id", pid).eq("status", "pending").execute()
+    if not updated.data:
+        raise HTTPException(409, "Payment request was already reviewed.")
     background_tasks.add_task(_notify, c, p.get("user_id"), "rejection", "Payment Rejected",
         f"Your payment for {p.get('plan_id')} was rejected. {r.note or 'Contact support.'}")
     return {"ok": True}
