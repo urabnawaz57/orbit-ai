@@ -8,27 +8,27 @@ import {
 
 /* ---------------- palette ---------------- */
 const C = {
-  bg: "#05090f", panel: "#0a1220", line: "#16273f", line2: "#1e3350",
-  ink: "#e8f0fb", mute: "#8ba3c4", dim: "#5f7794",
-  cyan: "#22d3ee", teal: "#2dd4bf", violet: "#8b5cf6",
-  emerald: "#10b981", amber: "#f5a524", rose: "#f43f5e",
+  bg: "#111827", panel: "#1f2937", line: "#374151", line2: "#475569",
+  ink: "#f8fafc", mute: "#cbd5e1", dim: "#a8b4c3",
+  cyan: "#7dd3fc", teal: "#6ee7d2", violet: "#c4b5fd",
+  emerald: "#6ee7b7", amber: "#fcd34d", rose: "#fda4af",
 };
 const CSS = `
 .ftc-scroll::-webkit-scrollbar{width:10px;height:10px}
-.ftc-scroll::-webkit-scrollbar-track{background:#070d17}
-.ftc-scroll::-webkit-scrollbar-thumb{background:linear-gradient(180deg,#155e75,#22d3ee);border-radius:99px;border:2px solid #070d17}
-.ftc-scroll{scrollbar-width:thin;scrollbar-color:#22d3ee #070d17}
+.ftc-scroll::-webkit-scrollbar-track{background:#111827}
+.ftc-scroll::-webkit-scrollbar-thumb{background:#64748b;border-radius:99px;border:2px solid #111827}
+.ftc-scroll{scrollbar-width:thin;scrollbar-color:#64748b #111827}
 .ftc-thin::-webkit-scrollbar{width:6px;height:6px}
-.ftc-thin::-webkit-scrollbar-thumb{background:#1e3350;border-radius:99px}
+.ftc-thin::-webkit-scrollbar-thumb{background:#64748b;border-radius:99px}
 @keyframes ftcRise{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
 @keyframes ftcDraw{from{stroke-dashoffset:1400}to{stroke-dashoffset:0}}
 .ftc-rise{animation:ftcRise .45s cubic-bezier(.2,.7,.3,1) both}
 .ftc-draw{stroke-dasharray:1400;animation:ftcDraw 1.4s cubic-bezier(.3,.7,.3,1) both}
-.ftc-card{background:linear-gradient(160deg,#0b1424,#0a1120 60%,#0b1526);border:1px solid #16273f;border-radius:16px;transition:border-color .2s,transform .2s}
-.ftc-card:hover{border-color:#24506b;transform:translateY(-2px)}
+.ftc-card{background:#1f2937;border:1px solid #374151;border-radius:16px;transition:border-color .2s}
+.ftc-card:hover{border-color:#64748b}
 .ftc-row{transition:background .15s}
-.ftc-row:hover{background:rgba(34,211,238,.05)}
-.ftc-focus:focus-visible{outline:2px solid #22d3ee;outline-offset:2px;border-radius:8px}
+.ftc-row:hover{background:rgba(148,163,184,.08)}
+.ftc-focus:focus-visible{outline:2px solid #7dd3fc;outline-offset:2px;border-radius:8px}
 @media (prefers-reduced-motion:reduce){.ftc-rise,.ftc-draw{animation:none}}
 `;
 
@@ -44,10 +44,10 @@ const ago = (iso: string) => {
 };
 const pill = (s: Status) =>
   s === "PASSED"
-    ? { bg: "rgba(16,185,129,.14)", fg: "#34d399", bd: "rgba(16,185,129,.4)" }
+    ? { bg: "rgba(110,231,183,.12)", fg: C.emerald, bd: "rgba(110,231,183,.3)" }
     : s === "WARNING"
-    ? { bg: "rgba(245,165,36,.14)", fg: "#fbbf24", bd: "rgba(245,165,36,.4)" }
-    : { bg: "rgba(244,63,94,.14)", fg: "#fb7185", bd: "rgba(244,63,94,.4)" };
+    ? { bg: "rgba(252,211,77,.12)", fg: C.amber, bd: "rgba(252,211,77,.3)" }
+    : { bg: "rgba(253,164,175,.12)", fg: C.rose, bd: "rgba(253,164,175,.3)" };
 
 function StatusPill({ s }: { s: Status }) {
   const p = pill(s);
@@ -139,7 +139,7 @@ function GrowthChart({ labels, a, b, nameA, nameB }: { labels: string[]; a: numb
         </defs>
         {[0, .25, .5, .75, 1].map((g) => (
           <g key={g}>
-            <line x1={PL} x2={W - PR} y1={PT + g * (H - PT - PB)} y2={PT + g * (H - PT - PB)} stroke="#122036" strokeDasharray="4 6" />
+            <line x1={PL} x2={W - PR} y1={PT + g * (H - PT - PB)} y2={PT + g * (H - PT - PB)} stroke="#374151" strokeDasharray="4 6" />
             <text x={PL - 8} y={PT + g * (H - PT - PB) + 4} textAnchor="end" fontSize="10" fill={C.dim}>{nf(Math.round(max * (1 - g)))}</text>
           </g>
         ))}
@@ -158,7 +158,7 @@ function GrowthChart({ labels, a, b, nameA, nameB }: { labels: string[]; a: numb
       </svg>
       {empty && (
         <div className="absolute inset-0 grid place-items-center">
-          <p className="text-[12px] font-bold px-4 py-2 rounded-lg" style={{ color: C.dim, background: "#08111f", border: `1px solid ${C.line}` }}>
+          <p className="text-[12px] font-bold px-4 py-2 rounded-lg" style={{ color: C.dim, background: C.panel, border: `1px solid ${C.line}` }}>
             No scans recorded in this period yet
           </p>
         </div>
@@ -168,7 +168,7 @@ function GrowthChart({ labels, a, b, nameA, nameB }: { labels: string[]; a: numb
           style={{ left: `${(x(hi) / W) * 100}%`, background: "#0d1c2e", border: `1px solid ${C.cyan}66`, boxShadow: "0 12px 30px -14px #000" }}>
           <p className="text-[11px] font-black text-white whitespace-nowrap">{labels[hi]}</p>
           <p className="text-[10.5px] whitespace-nowrap" style={{ color: C.cyan }}>{nameA}: {nf(a[hi])}</p>
-          <p className="text-[10.5px] whitespace-nowrap" style={{ color: "#fb7185" }}>{nameB}: {nf(b[hi])}</p>
+          <p className="text-[10.5px] whitespace-nowrap" style={{ color: C.rose }}>{nameB}: {nf(b[hi])}</p>
         </div>
       )}
       <div className="flex items-center gap-4 mt-1 text-[11px] font-bold">
@@ -195,7 +195,7 @@ function Donut({ pass, fail }: { pass: number; fail: number }) {
   return (
     <div className="relative w-[112px] h-[112px] shrink-0">
       <svg width="112" height="112" className="-rotate-90">
-        <circle cx="56" cy="56" r={r} fill="none" stroke="#122036" strokeWidth="13" />
+        <circle cx="56" cy="56" r={r} fill="none" stroke="#374151" strokeWidth="13" />
         <circle cx="56" cy="56" r={r} fill="none" stroke={C.emerald} strokeWidth="13" strokeDasharray={`${(p / 100) * circ} ${circ}`} style={{ transition: "stroke-dasharray .6s" }} />
         <circle cx="56" cy="56" r={r} fill="none" stroke={C.rose} strokeWidth="13" strokeDasharray={`${((100 - p) / 100) * circ} ${circ}`} strokeDashoffset={-(p / 100) * circ} style={{ transition: "all .6s" }} />
       </svg>
@@ -212,7 +212,7 @@ function RangeToggle({ value, onChange }: { value: Range; onChange: (r: Range) =
       {(["daily", "weekly", "monthly"] as Range[]).map((r) => (
         <button key={r} onClick={() => onChange(r)}
           className="ftc-focus px-3 py-1.5 text-[11px] font-black capitalize transition-colors"
-          style={{ background: value === r ? "linear-gradient(90deg,#0e7490,#22d3ee)" : "transparent", color: value === r ? "#04121a" : C.mute }}>
+          style={{ background: value === r ? "#36566c" : "transparent", color: value === r ? "#f8fafc" : C.mute }}>
           {r}
         </button>
       ))}
@@ -381,8 +381,19 @@ export default function AdminDashboard() {
     setBusy(url);
     try {
       const r = await fetch(`${API}${url}`, { method: "POST", headers: H(key), body: JSON.stringify(body), credentials: "include" });
-      if (r.ok) { setToast(msg); load(key, true); } else setToast("Action failed");
-    } catch { setToast("Network error"); }
+      const payload = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(payload.detail || `The action failed (${r.status}).`);
+      if (url.includes("/payments/") && url.endsWith("/approve")) {
+        const paymentId = url.split("/").at(-2);
+        setPayments(current => current.map(payment =>
+          payment.id === paymentId ? { ...payment, status: "approved" } : payment
+        ));
+      }
+      setToast(msg);
+      void load(key, true);
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "The action could not be completed.");
+    }
     setBusy("");
   };
   const openTh = async (t: any) => {
@@ -436,7 +447,7 @@ export default function AdminDashboard() {
             placeholder="Master password" className="ftc-focus w-full px-4 py-3 rounded-xl text-sm text-white outline-none mb-3"
             style={{ background: "#070f1c", border: `1px solid ${C.line2}` }} />
           <button onClick={loginAdmin} disabled={!pw || busy === "admin-login"}
-            className="ftc-focus w-full py-3 rounded-xl text-sm font-black text-[#04121a] disabled:opacity-40" style={{ background: "linear-gradient(90deg,#22d3ee,#2dd4bf)" }}>Unlock</button>
+            className="ftc-focus w-full py-3 rounded-xl text-sm font-black text-white disabled:opacity-40" style={{ background: "#36566c" }}>Unlock</button>
         </div>
       </div>
     );
@@ -460,10 +471,10 @@ export default function AdminDashboard() {
       <style>{CSS}</style>
 
       {/* sidebar */}
-      <aside className="hidden md:flex w-[236px] shrink-0 flex-col" style={{ background: "linear-gradient(180deg,#08111f,#060c16)", borderRight: `1px solid ${C.line}` }}>
+      <aside className="hidden md:flex w-[236px] shrink-0 flex-col" style={{ background: "#1b2430", borderRight: `1px solid ${C.line}` }}>
         <div className="px-5 py-6 flex items-center gap-2.5">
-          <ShieldCheck className="w-5 h-5" style={{ color: "#34d399" }} />
-          <span className="text-[15px] font-black tracking-tight" style={{ color: "#34d399" }}>MASTER ADMIN</span>
+          <ShieldCheck className="w-5 h-5" style={{ color: C.teal }} />
+          <span className="text-[15px] font-black tracking-tight" style={{ color: C.teal }}>MASTER ADMIN</span>
         </div>
         <nav className="px-3 space-y-1.5 flex-1">
           {NAV.map((n) => {
@@ -471,8 +482,8 @@ export default function AdminDashboard() {
             return (
               <button key={n.id} onClick={() => { setView(n.id); setQ(""); }}
                 className="ftc-focus w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left"
-                style={{ background: on ? "rgba(16,185,129,.12)" : "transparent", border: `1px solid ${on ? "rgba(16,185,129,.4)" : "transparent"}`, boxShadow: on ? "inset 3px 0 0 #34d399" : "none" }}>
-                <n.Icon className="w-4 h-4" style={{ color: on ? "#34d399" : C.mute }} />
+                style={{ background: on ? "rgba(110,231,183,.12)" : "transparent", border: `1px solid ${on ? "rgba(110,231,183,.28)" : "transparent"}`, boxShadow: on ? "inset 3px 0 0 #6ee7b7" : "none" }}>
+                <n.Icon className="w-4 h-4" style={{ color: on ? C.emerald : C.mute }} />
                 <span className="text-[13px] font-bold" style={{ color: on ? "#fff" : C.mute }}>{n.label}</span>
               </button>
             );
@@ -491,7 +502,7 @@ export default function AdminDashboard() {
             setKey("");
           }}
             className="ftc-focus w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-[12px] font-black"
-            style={{ background: "rgba(244,63,94,.1)", border: "1px solid rgba(244,63,94,.38)", color: "#fb7185" }}>
+            style={{ background: "rgba(253,164,175,.1)", border: "1px solid rgba(253,164,175,.3)", color: C.rose }}>
             <LogOut className="w-4 h-4" /> LOGOUT
           </button>
         </div>
@@ -501,11 +512,11 @@ export default function AdminDashboard() {
       <div className="flex-1 overflow-y-auto ftc-scroll">
         {/* top bar */}
         <header className="sticky top-0 z-30 backdrop-blur-xl px-4 sm:px-6 py-3.5 flex items-center gap-3"
-          style={{ background: "rgba(5,9,15,.92)", borderBottom: `1px solid ${C.line}` }}>
+          style={{ background: "rgba(17,24,39,.96)", borderBottom: `1px solid ${C.line}` }}>
           <div className="md:hidden flex items-center gap-1">
             {NAV.map((n) => (
               <button key={n.id} onClick={() => setView(n.id)} className="ftc-focus p-2 rounded-lg"
-                style={{ background: view === n.id ? "rgba(16,185,129,.14)" : "transparent", color: view === n.id ? "#34d399" : C.mute }}>
+                style={{ background: view === n.id ? "rgba(110,231,183,.12)" : "transparent", color: view === n.id ? C.emerald : C.mute }}>
                 <n.Icon className="w-4 h-4" />
               </button>
             ))}
@@ -517,7 +528,7 @@ export default function AdminDashboard() {
               <input value={q} onChange={(e) => setQ(e.target.value)}
                 placeholder={view === "trades" ? "Search hash ID, route, HS code…" : "Search email or name…"}
                 className="ftc-focus w-full pl-9 pr-3 py-2 rounded-xl text-[12px] text-white outline-none"
-                style={{ background: "#08111f", border: `1px solid ${C.line2}` }} />
+                style={{ background: C.panel, border: `1px solid ${C.line2}` }} />
             </div>
           )}
           <span className="text-[10.5px] font-bold hidden lg:block" style={{ color: C.dim }}>
@@ -531,8 +542,8 @@ export default function AdminDashboard() {
         <main className="p-4 sm:p-6 space-y-5 pb-16 max-w-[1500px] mx-auto">
           {loadError && (
             <div className="ftc-card p-4 flex items-center gap-3" style={{ borderColor: "rgba(244,63,94,.4)" }}>
-              <AlertTriangle className="w-4 h-4 shrink-0" style={{ color: "#fb7185" }} />
-              <p className="text-[12.5px] font-bold flex-1" style={{ color: "#fb7185" }}>{loadError}</p>
+              <AlertTriangle className="w-4 h-4 shrink-0" style={{ color: C.rose }} />
+              <p className="text-[12.5px] font-bold flex-1" style={{ color: C.rose }}>{loadError}</p>
               <button onClick={() => load(key)} className="ftc-focus px-3 py-1.5 rounded-lg text-[11px] font-black" style={{ border: `1px solid ${C.line2}`, color: C.mute }}>Retry</button>
             </div>
           )}
@@ -548,7 +559,7 @@ export default function AdminDashboard() {
                   <div className="flex items-start justify-between">
                     <p className="text-[12px] font-bold" style={{ color: C.mute }}>{k.t}</p>
                     <span className="px-2 py-0.5 rounded-md text-[10px] font-black flex items-center gap-1"
-                      style={{ background: k.d >= 0 ? "rgba(16,185,129,.14)" : "rgba(244,63,94,.14)", color: k.d >= 0 ? "#34d399" : "#fb7185" }}>
+                      style={{ background: k.d >= 0 ? "rgba(110,231,183,.12)" : "rgba(253,164,175,.12)", color: k.d >= 0 ? C.emerald : C.rose }}>
                       <TrendingUp className={`w-3 h-3 ${k.d < 0 ? "rotate-180" : ""}`} />{k.d >= 0 ? "+" : ""}{k.d}%
                     </span>
                   </div>
@@ -584,7 +595,7 @@ export default function AdminDashboard() {
                 {topRules.length ? topRules.map((r, i) => (
                   <div key={r.name} className="mb-3">
                     <div className="flex justify-between text-[12px]"><span className="font-bold text-white">{r.name}</span><b style={{ color: [C.cyan, C.amber, C.violet, C.rose][i] }}>{r.pct}%</b></div>
-                    <div className="h-1.5 rounded-full mt-1.5" style={{ background: "#122036" }}>
+                    <div className="h-1.5 rounded-full mt-1.5" style={{ background: "#374151" }}>
                       <div className="h-full rounded-full" style={{ width: `${r.pct}%`, background: [C.cyan, C.amber, C.violet, C.rose][i] }} />
                     </div>
                   </div>
@@ -595,8 +606,8 @@ export default function AdminDashboard() {
                 {topRoutes.length ? topRoutes.map((r) => (
                   <div key={r.route} className="mb-3">
                     <div className="flex justify-between text-[12px]"><span className="font-bold text-white">{r.route}</span><b style={{ color: C.cyan }}>{r.n}</b></div>
-                    <div className="h-1.5 rounded-full mt-1.5" style={{ background: "#122036" }}>
-                      <div className="h-full rounded-full" style={{ width: `${(r.n / topRoutes[0].n) * 100}%`, background: `linear-gradient(90deg,${C.emerald},${C.cyan})` }} />
+                    <div className="h-1.5 rounded-full mt-1.5" style={{ background: "#374151" }}>
+                      <div className="h-full rounded-full" style={{ width: `${(r.n / topRoutes[0].n) * 100}%`, background: C.emerald }} />
                     </div>
                   </div>
                 )) : <Empty msg="No routes in this period" />}
@@ -611,12 +622,12 @@ export default function AdminDashboard() {
               {trades.length ? (
                 <div className="overflow-x-auto">
                   <table className="w-full text-[12.5px] min-w-[640px]">
-                    <thead><tr style={{ background: "#08111f" }}>
+                    <thead><tr style={{ background: C.panel }}>
                       {["Hashed User", "Route", "HS Code", "Status", "Time"].map((h) => <th key={h} className="text-left px-4 py-2.5 text-[10px] font-black tracking-wider" style={{ color: C.dim }}>{h}</th>)}
                     </tr></thead>
                     <tbody>{trades.slice(0, 5).map((t, i) => (
                       <tr key={i} className="ftc-row cursor-pointer" style={{ borderTop: `1px solid ${C.line}` }} onClick={() => setDrawer(t)}>
-                        <td className="px-4 py-2.5 font-mono font-bold" style={{ color: "#a5f3fc" }}>{String(t.hashed_entity_id || t.analysis_id).slice(0, 12)}…</td>
+                        <td className="px-4 py-2.5 font-mono font-bold" style={{ color: C.cyan }}>{String(t.hashed_entity_id || t.analysis_id).slice(0, 12)}…</td>
                         <td className="px-4 py-2.5 font-bold text-white">{t.pol} → {t.pod}</td>
                         <td className="px-4 py-2.5 font-mono" style={{ color: C.mute }}>{t.hs_code}</td>
                         <td className="px-4 py-2.5"><StatusPill s={t.status} /></td>

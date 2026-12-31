@@ -1,9 +1,9 @@
 from decimal import Decimal
 
 PACKAGES = {
-    "starter_pack": ("Starter Pack", 200, Decimal("3000.00")),
-    "growth_pack": ("Growth Pack", 500, Decimal("6500.00")),
-    "business_pro": ("Business Pro", 1000, Decimal("12000.00")),
+    "starter_pack": ("Starter Pack", 200, Decimal("2999.00")),
+    "growth_pack": ("Growth Pack", 500, Decimal("6499.00")),
+    "business_pro": ("Business Pro", 1000, Decimal("11999.00")),
 }
 
 

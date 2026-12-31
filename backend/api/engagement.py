@@ -181,7 +181,7 @@ async def request_payment(
         "method": method,
         "transaction_id": transaction_id.strip(),
         "screenshot_url": "payment-proofs/" + proof_path, "status": "pending",
-        "credits_to_add": package[1],
+        "credits_to_add": package[1], "credits": package[1],
     }
     try:
         ins = c.table("payment_requests").insert(row).execute()

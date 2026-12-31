@@ -174,15 +174,21 @@ def _notify(c, user_id, kind, title, body):
 async def approve(pid: str, request: Request, background_tasks: BackgroundTasks):
     auth(request); c = sb()
     try:
+        # The service-role client invokes a single database transaction: it locks the
+        # pending request, validates its persisted credits/price, stacks the balance,
+        # marks approval, and inserts the user notification atomically.
         result = c.rpc("approve_payment_request", {"p_payment_id": pid}).execute()
     except Exception as exc:
-        logger.exception("Atomic payment approval failed")
-        raise HTTPException(409, "Payment approval failed; the request was not changed.") from exc
+        logger.exception("Atomic payment approval failed for request %s", pid)
+        raise HTTPException(
+            409,
+            "Approval was not applied. Confirm migration 0037 is installed and the payment is still pending.",
+        ) from exc
     data = result.data or {}
     if isinstance(data, list):
         data = data[0] if data else {}
     if not data.get("ok"):
-        raise HTTPException(409, "Payment approval failed; the request was not changed.")
+        raise HTTPException(409, "Approval was not applied; the request is no longer pending or its price is invalid.")
     user_id = data.get("user_id")
     profile = _q(c.table("users").select("email,full_name").eq("id", user_id).limit(1)) if user_id else []
     if profile and profile[0].get("email"):

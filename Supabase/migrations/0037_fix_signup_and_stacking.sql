@@ -7,7 +7,13 @@ ALTER TABLE public.users
     ADD COLUMN IF NOT EXISTS scans_limit INTEGER NOT NULL DEFAULT 15;
 
 ALTER TABLE public.payment_requests
-    ADD COLUMN IF NOT EXISTS credits_to_add INTEGER;
+    ADD COLUMN IF NOT EXISTS credits_to_add INTEGER,
+    ADD COLUMN IF NOT EXISTS credits INTEGER;
+
+UPDATE public.payment_requests
+   SET credits_to_add = COALESCE(credits_to_add, credits),
+       credits = COALESCE(credits, credits_to_add)
+ WHERE credits_to_add IS NULL OR credits IS NULL;
 
 ALTER TABLE public.payment_requests
     ALTER COLUMN amount_pkr TYPE NUMERIC(12, 2)
@@ -121,15 +127,15 @@ BEGIN
     CASE v_plan
         WHEN 'starter_pack' THEN
             v_credits := 200;
-            v_expected := 3000;
+            v_expected := 2999;
         WHEN 'growth_pack' THEN
             v_credits := 500;
-            v_expected := 6500;
+            v_expected := 6499;
         WHEN 'business_pro' THEN
             v_credits := 1000;
-            v_expected := 12000;
+            v_expected := 11999;
         WHEN 'custom_enterprise' THEN
-            v_credits := v_payment.credits_to_add;
+            v_credits := COALESCE(v_payment.credits_to_add, v_payment.credits);
             IF v_credits BETWEEN 1001 AND 2000 THEN
                 v_expected := v_credits * 11;
             ELSIF v_credits BETWEEN 2001 AND 10000 THEN
@@ -143,6 +149,15 @@ BEGIN
 
     IF v_payment.amount_pkr IS DISTINCT FROM v_expected THEN
         RAISE EXCEPTION 'invalid_plan_or_price';
+    END IF;
+    IF v_payment.credits_to_add IS NOT NULL
+       AND v_payment.credits IS NOT NULL
+       AND v_payment.credits_to_add <> v_payment.credits THEN
+        RAISE EXCEPTION 'payment_credit_columns_mismatch';
+    END IF;
+    IF COALESCE(v_payment.credits_to_add, v_payment.credits) IS NOT NULL
+       AND COALESCE(v_payment.credits_to_add, v_payment.credits) <> v_credits THEN
+        RAISE EXCEPTION 'invalid_credit_quantity';
     END IF;
 
     UPDATE public.users

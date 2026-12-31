@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-const PUBLIC = ["/login", "/terms", "/privacy", "/disclaimer", "/verify", "/verify-email", "/auth/callback"];
+const PUBLIC = ["/login", "/terms", "/privacy", "/disclaimer", "/verify", "/auth/callback"];
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -31,7 +31,12 @@ export async function middleware(request: NextRequest) {
   });
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.redirect(new URL("/login", request.url));
-  if (!user.email_confirmed_at) return NextResponse.redirect(new URL("/verify-email", request.url));
+  if (!user.email_confirmed_at) {
+    const login = new URL("/login", request.url);
+    login.searchParams.set("verify", "1");
+    if (user.email) login.searchParams.set("email", user.email);
+    return NextResponse.redirect(login);
+  }
   return response;
 }
 
